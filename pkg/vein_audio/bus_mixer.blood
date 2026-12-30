@@ -1,0 +1,264 @@
+namespace vein_audio
+
+@derive(Copy)
+priv struct BusFade {
+    active: bool,
+    start_vol: f32,
+    target_vol: f32,
+    duration_s: f32,
+    elapsed_s: f32,
+}
+
+priv fn bm_inactive_fade() -> BusFade {
+    BusFade {
+        active: false,
+        start_vol: 1.0f32,
+        target_vol: 1.0f32,
+        duration_s: 0.0f32,
+        elapsed_s: 0.0f32,
+    }
+}
+
+priv fn bm_clamp01(x: f32) -> f32 {
+    if std.f32.is_nan(x) {
+        0.0f32
+    } else {
+        std.f32.clamp(x, 0.0f32, 1.0f32)
+    }
+}
+
+priv fn bm_start_fade(current_vol: f32, target: f32, duration_s: f32) -> (f32, BusFade) {
+    let clamped_target = bm_clamp01(target)
+    if !std.f32.is_finite(duration_s) || duration_s <= 0.0f32 {
+        return (clamped_target, bm_inactive_fade())
+    }
+    let fade = BusFade {
+        active: true,
+        start_vol: bm_clamp01(current_vol),
+        target_vol: clamped_target,
+        duration_s,
+        elapsed_s: 0.0f32,
+    }
+    (bm_clamp01(current_vol), fade)
+}
+
+priv fn bm_step_fade(vol: f32, fade: BusFade, dt: f32) -> (f32, BusFade) {
+    if !fade.active {
+        return (bm_clamp01(vol), fade)
+    }
+    let next_elapsed = fade.elapsed_s + dt
+    if !std.f32.is_finite(next_elapsed) || next_elapsed >= fade.duration_s {
+        return (bm_clamp01(fade.target_vol), bm_inactive_fade())
+    }
+    let t = std.f32.clamp(next_elapsed / fade.duration_s, 0.0f32, 1.0f32)
+    let next_vol = bm_clamp01(fade.start_vol + (fade.target_vol - fade.start_vol) * t)
+    let next_fade = BusFade {
+        active: true,
+        start_vol: fade.start_vol,
+        target_vol: fade.target_vol,
+        duration_s: fade.duration_s,
+        elapsed_s: next_elapsed,
+    }
+    (next_vol, next_fade)
+}
+
+priv fn bm_sync_bus(mut mixer: AudioMixer, bus: AudioBus, vol: f32, muted: bool) -> bool {
+    mixer.set_bus_muted(bus, muted)
+    mixer.set_bus_volume(bus, bm_clamp01(vol)) catch {
+        AudioError.InvalidSampleRate => {
+            return false
+        }
+        AudioError.NegativeVolume => {
+            return false
+        }
+    }
+    true
+}
+
+/// Manages `AudioBus` volumes, mute toggles, and linear fade-to-target transitions.
+///
+/// Reuses `AudioBus` (`Master`, `Sfx`, `Music`, `Ui`, where `Ui` covers UI and voice cues).
+/// All volumes and `effective_gain` outputs are clamped strictly within `[0.0, 1.0]`.
+/// Intentionally omits `Copy` because its fade state exceeds 64 bytes.
+pub struct BusController {
+    priv vol_master: f32,
+    priv vol_sfx: f32,
+    priv vol_music: f32,
+    priv vol_ui: f32,
+    priv mute_master: bool,
+    priv mute_sfx: bool,
+    priv mute_music: bool,
+    priv mute_ui: bool,
+    priv fade_master: BusFade,
+    priv fade_sfx: BusFade,
+    priv fade_music: BusFade,
+    priv fade_ui: BusFade,
+}
+
+/// Creates a `BusController` with all buses unmuted at volume `1.0` and no active fades.
+pub fn BusController.new() -> BusController {
+    BusController {
+        vol_master: 1.0f32,
+        vol_sfx: 1.0f32,
+        vol_music: 1.0f32,
+        vol_ui: 1.0f32,
+        mute_master: false,
+        mute_sfx: false,
+        mute_music: false,
+        mute_ui: false,
+        fade_master: bm_inactive_fade(),
+        fade_sfx: bm_inactive_fade(),
+        fade_music: bm_inactive_fade(),
+        fade_ui: bm_inactive_fade(),
+    }
+}
+
+/// Sets `bus` volume clamped to `[0.0, 1.0]` and cancels any active fade on `bus`.
+pub fn BusController.set_volume(mut ctrl: BusController, bus: AudioBus, vol: f32) {
+    let clamped = bm_clamp01(vol)
+    match bus {
+        .Master => {
+            ctrl.vol_master = clamped
+            ctrl.fade_master = bm_inactive_fade()
+        }
+        .Sfx => {
+            ctrl.vol_sfx = clamped
+            ctrl.fade_sfx = bm_inactive_fade()
+        }
+        .Music => {
+            ctrl.vol_music = clamped
+            ctrl.fade_music = bm_inactive_fade()
+        }
+        .Ui => {
+            ctrl.vol_ui = clamped
+            ctrl.fade_ui = bm_inactive_fade()
+        }
+    }
+}
+
+/// Returns the current raw bus volume in `[0.0, 1.0]`, ignoring mute and `Master` scaling.
+pub fn BusController.volume_of(ctrl: BusController, bus: AudioBus) -> f32 {
+    match bus {
+        .Master => bm_clamp01(ctrl.vol_master),
+        .Sfx => bm_clamp01(ctrl.vol_sfx),
+        .Music => bm_clamp01(ctrl.vol_music),
+        .Ui => bm_clamp01(ctrl.vol_ui),
+    }
+}
+
+/// Sets the mute state for `bus` without cancelling any in-progress volume fade.
+pub fn BusController.set_muted(mut ctrl: BusController, bus: AudioBus, muted: bool) {
+    match bus {
+        .Master => {
+            ctrl.mute_master = muted
+        }
+        .Sfx => {
+            ctrl.mute_sfx = muted
+        }
+        .Music => {
+            ctrl.mute_music = muted
+        }
+        .Ui => {
+            ctrl.mute_ui = muted
+        }
+    }
+}
+
+/// Returns `true` when `bus` itself is muted (independent of `Master`).
+pub fn BusController.is_muted(ctrl: BusController, bus: AudioBus) -> bool {
+    match bus {
+        .Master => ctrl.mute_master,
+        .Sfx => ctrl.mute_sfx,
+        .Music => ctrl.mute_music,
+        .Ui => ctrl.mute_ui,
+    }
+}
+
+/// Schedules a linear fade on `bus` from its current volume to `target` over `duration_s` seconds.
+///
+/// `target` is clamped to `[0.0, 1.0]`. Non-positive or non-finite `duration_s` snaps immediately.
+pub fn BusController.fade_to(
+    mut ctrl: BusController,
+    bus: AudioBus,
+    target: f32,
+    duration_s: f32,
+) {
+    match bus {
+        .Master => {
+            let (v, f) = bm_start_fade(ctrl.vol_master, target, duration_s)
+            ctrl.vol_master = v
+            ctrl.fade_master = f
+        }
+        .Sfx => {
+            let (v, f) = bm_start_fade(ctrl.vol_sfx, target, duration_s)
+            ctrl.vol_sfx = v
+            ctrl.fade_sfx = f
+        }
+        .Music => {
+            let (v, f) = bm_start_fade(ctrl.vol_music, target, duration_s)
+            ctrl.vol_music = v
+            ctrl.fade_music = f
+        }
+        .Ui => {
+            let (v, f) = bm_start_fade(ctrl.vol_ui, target, duration_s)
+            ctrl.vol_ui = v
+            ctrl.fade_ui = f
+        }
+    }
+}
+
+/// Returns `true` while `bus` has an active fade transition.
+pub fn BusController.is_fading(ctrl: BusController, bus: AudioBus) -> bool {
+    match bus {
+        .Master => ctrl.fade_master.active,
+        .Sfx => ctrl.fade_sfx.active,
+        .Music => ctrl.fade_music.active,
+        .Ui => ctrl.fade_ui.active,
+    }
+}
+
+/// Advances all active bus fades by `dt` seconds. Non-positive or non-finite `dt` is ignored.
+pub fn BusController.step_fades(mut ctrl: BusController, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return
+    }
+    let (vm, fm) = bm_step_fade(ctrl.vol_master, ctrl.fade_master, dt)
+    ctrl.vol_master = vm
+    ctrl.fade_master = fm
+
+    let (vs, fs) = bm_step_fade(ctrl.vol_sfx, ctrl.fade_sfx, dt)
+    ctrl.vol_sfx = vs
+    ctrl.fade_sfx = fs
+
+    let (vmu, fmu) = bm_step_fade(ctrl.vol_music, ctrl.fade_music, dt)
+    ctrl.vol_music = vmu
+    ctrl.fade_music = fmu
+
+    let (vu, fu) = bm_step_fade(ctrl.vol_ui, ctrl.fade_ui, dt)
+    ctrl.vol_ui = vu
+    ctrl.fade_ui = fu
+}
+
+/// Returns the effective linear gain for `bus` strictly within `[0.0, 1.0]`.
+///
+/// Returns `0.0` when `Master` or `bus` is muted; otherwise multiplies by `Master` volume.
+pub fn BusController.effective_gain(ctrl: BusController, bus: AudioBus) -> f32 {
+    if ctrl.mute_master {
+        return 0.0f32
+    }
+    let master = bm_clamp01(ctrl.vol_master)
+    match bus {
+        .Master => master,
+        .Sfx => if ctrl.mute_sfx { 0.0f32 } else { bm_clamp01(master * bm_clamp01(ctrl.vol_sfx)) },
+        .Music => if ctrl.mute_music { 0.0f32 } else { bm_clamp01(master * bm_clamp01(ctrl.vol_music)) },
+        .Ui => if ctrl.mute_ui { 0.0f32 } else { bm_clamp01(master * bm_clamp01(ctrl.vol_ui)) },
+    }
+}
+
+/// Copies all bus volumes and mute flags from `ctrl` onto `mixer`.
+pub fn BusController.apply_to_mixer(ctrl: BusController, mut mixer: AudioMixer) {
+    let _ = bm_sync_bus(mut mixer, .Master, ctrl.vol_master, ctrl.mute_master)
+    let _ = bm_sync_bus(mut mixer, .Sfx, ctrl.vol_sfx, ctrl.mute_sfx)
+    let _ = bm_sync_bus(mut mixer, .Music, ctrl.vol_music, ctrl.mute_music)
+    let _ = bm_sync_bus(mut mixer, .Ui, ctrl.vol_ui, ctrl.mute_ui)
+}

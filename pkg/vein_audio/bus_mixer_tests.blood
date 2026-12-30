@@ -1,0 +1,116 @@
+namespace vein_audio
+
+priv fn bm_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "BusController defaults, clamping, and mute toggles" {
+    let ctrl = BusController.new()
+    assert bm_approx_f32(ctrl.effective_gain(.Master), 1.0f32, 0.0f32)
+    assert bm_approx_f32(ctrl.effective_gain(.Sfx), 1.0f32, 0.0f32)
+    assert bm_approx_f32(ctrl.effective_gain(.Music), 1.0f32, 0.0f32)
+    assert bm_approx_f32(ctrl.effective_gain(.Ui), 1.0f32, 0.0f32)
+
+    ctrl.set_volume(.Master, 0.5f32)
+    ctrl.set_volume(.Music, 2.5f32)
+    ctrl.set_volume(.Sfx, -0.4f32)
+    ctrl.set_volume(.Ui, std.f32.NAN)
+    assert bm_approx_f32(ctrl.volume_of(.Music), 1.0f32, 0.0f32)
+    assert bm_approx_f32(ctrl.volume_of(.Sfx), 0.0f32, 0.0f32)
+    assert bm_approx_f32(ctrl.volume_of(.Ui), 0.0f32, 0.0f32)
+    assert bm_approx_f32(ctrl.effective_gain(.Music), 0.5f32, 1.0e-6f32)
+
+    ctrl.set_muted(.Music, true)
+    assert ctrl.is_muted(.Music)
+    assert ctrl.effective_gain(.Music) == 0.0f32
+    assert bm_approx_f32(ctrl.volume_of(.Music), 1.0f32, 0.0f32)
+
+    ctrl.set_muted(.Music, false)
+    ctrl.set_muted(.Master, true)
+    assert ctrl.effective_gain(.Master) == 0.0f32
+    assert ctrl.effective_gain(.Music) == 0.0f32
+    assert ctrl.effective_gain(.Sfx) == 0.0f32
+    assert ctrl.effective_gain(.Ui) == 0.0f32
+}
+
+test "BusController fade_to interpolates linearly, snaps on zero, and cancels on set_volume" {
+    let ctrl = BusController.new()
+    ctrl.fade_to(.Music, 0.2f32, 1.0f32)
+    assert ctrl.is_fading(.Music)
+    assert !ctrl.is_fading(.Sfx)
+
+    // Invalid dt does not progress the fade.
+    ctrl.step_fades(0.0f32)
+    ctrl.step_fades(-0.5f32)
+    ctrl.step_fades(std.f32.NAN)
+    assert bm_approx_f32(ctrl.volume_of(.Music), 1.0f32, 1.0e-6f32)
+
+    ctrl.step_fades(0.25f32)
+    assert bm_approx_f32(ctrl.volume_of(.Music), 0.8f32, 1.0e-5f32)
+    assert ctrl.is_fading(.Music)
+
+    ctrl.step_fades(0.25f32)
+    assert bm_approx_f32(ctrl.volume_of(.Music), 0.6f32, 1.0e-5f32)
+
+    // Overshooting snaps cleanly to target and clears fading flag.
+    ctrl.step_fades(2.0f32)
+    assert bm_approx_f32(ctrl.volume_of(.Music), 0.2f32, 1.0e-6f32)
+    assert !ctrl.is_fading(.Music)
+
+    // Zero or negative duration snaps immediately.
+    ctrl.fade_to(.Sfx, 0.4f32, 0.0f32)
+    assert bm_approx_f32(ctrl.volume_of(.Sfx), 0.4f32, 1.0e-6f32)
+    assert !ctrl.is_fading(.Sfx)
+
+    // Manual set_volume cancels any active fade.
+    ctrl.fade_to(.Ui, 0.0f32, 2.0f32)
+    assert ctrl.is_fading(.Ui)
+    ctrl.set_volume(.Ui, 0.75f32)
+    assert !ctrl.is_fading(.Ui)
+    ctrl.step_fades(1.0f32)
+    assert bm_approx_f32(ctrl.volume_of(.Ui), 0.75f32, 1.0e-6f32)
+}
+
+test "BusController apply_to_mixer syncs gains and mute flags" {
+    let ctrl = BusController.new()
+    ctrl.set_volume(.Master, 0.8f32)
+    ctrl.set_volume(.Music, 0.5f32)
+    ctrl.set_muted(.Sfx, true)
+    ctrl.set_volume(.Ui, 0.25f32)
+
+    let mixer = AudioMixer.new()
+    ctrl.apply_to_mixer(mut mixer)
+
+    assert bm_approx_f32(mixer.effective_bus_gain(.Master), 0.8f32, 1.0e-6f32)
+    assert bm_approx_f32(mixer.effective_bus_gain(.Music), 0.4f32, 1.0e-6f32)
+    assert mixer.effective_bus_gain(.Sfx) == 0.0f32
+    assert bm_approx_f32(mixer.effective_bus_gain(.Ui), 0.2f32, 1.0e-6f32)
+}
+
+test "prop BusController effective_gain stays strictly in [0.0, 1.0] across fades" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let ctrl = BusController.new()
+    let master_v = random.int_span(-50, 200).to_f32() * 0.01f32
+    let music_v = random.int_span(-50, 200).to_f32() * 0.01f32
+    let target_v = random.int_span(-50, 200).to_f32() * 0.01f32
+    let dur = random.int_span(-10, 100).to_f32() * 0.05f32
+    let dt = random.int_span(-10, 100).to_f32() * 0.05f32
+
+    ctrl.set_volume(.Master, master_v)
+    ctrl.set_volume(.Music, music_v)
+    ctrl.set_muted(.Master, random.uint_span(0, 3) == 0u64)
+    ctrl.set_muted(.Music, random.uint_span(0, 3) == 0u64)
+    ctrl.fade_to(.Music, target_v, dur)
+    ctrl.step_fades(dt)
+
+    let gm = ctrl.effective_gain(.Master)
+    let gs = ctrl.effective_gain(.Sfx)
+    let gmu = ctrl.effective_gain(.Music)
+    let gu = ctrl.effective_gain(.Ui)
+    assert std.f32.is_finite(gm) && gm >= 0.0f32 && gm <= 1.0f32
+    assert std.f32.is_finite(gs) && gs >= 0.0f32 && gs <= 1.0f32
+    assert std.f32.is_finite(gmu) && gmu >= 0.0f32 && gmu <= 1.0f32
+    assert std.f32.is_finite(gu) && gu >= 0.0f32 && gu <= 1.0f32
+}
