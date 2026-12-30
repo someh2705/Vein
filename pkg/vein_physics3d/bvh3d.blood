@@ -1,0 +1,925 @@
+namespace vein_physics3d
+
+/// Sentinel node index indicating no parent, child, or free-list successor.
+pub const BVH3D_NULL: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+priv const DEFAULT_FAT_MARGIN_3D: f32 = 0.1f32
+priv const MAX_COORD_3D: f32 = 1.0e18f32
+priv const SHRINK_RATIO_3D: f32 = 0.25f32
+
+/// Single node inside `Bvh3D`'s flat array-indexed pool (60 B fields + 4 B align padding = 64 B,
+/// one cache line).
+///
+/// Tight leaf bounds are kept in a parallel cold array on `Bvh3D` so tree descent
+/// only touches `fat_bounds`, child links, and `height`.
+@derive(Copy, Show)
+pub struct BvhNode3D {
+    pub fat_bounds: vein_math.Aabb3,
+    pub user_data: u64,
+    pub parent: u64,
+    pub child1: u64,
+    pub child2: u64,
+    pub height: i32,
+}
+
+/// 3D Dynamic AABB Tree broadphase using fat AABBs, consistent half-surface-area SAH insertion,
+/// AVL-style rotations, and iterative stack traversal (zero recursion).
+pub struct Bvh3D {
+    pub root: u64,
+    pub fat_margin: f32,
+    priv free_head: u64,
+    priv leaf_count: u64,
+    priv nodes: Vec<BvhNode3D>,
+    priv tight_bounds: Vec<vein_math.Aabb3>,
+}
+
+priv fn bvh_clamp_finite(v: f32) -> f32 {
+    if !std.f32.is_finite(v) {
+        0.0f32
+    } else if v > MAX_COORD_3D {
+        MAX_COORD_3D
+    } else if v < -MAX_COORD_3D {
+        -MAX_COORD_3D
+    } else {
+        v
+    }
+}
+
+priv fn bvh_sanitize_margin(m: f32) -> f32 {
+    if std.f32.is_finite(m) && m > 0.0f32 {
+        if m > MAX_COORD_3D {
+            MAX_COORD_3D
+        } else {
+            m
+        }
+    } else {
+        0.0f32
+    }
+}
+
+priv fn bvh_zero_aabb() -> vein_math.Aabb3 {
+    vein_math.Aabb3 {
+        min: vein_math.Vec3.zero(),
+        max: vein_math.Vec3.zero(),
+    }
+}
+
+priv fn bvh_normalize_aabb(b: vein_math.Aabb3) -> vein_math.Aabb3 {
+    let ax = bvh_clamp_finite(b.min.x)
+    let ay = bvh_clamp_finite(b.min.y)
+    let az = bvh_clamp_finite(b.min.z)
+    let bx = bvh_clamp_finite(b.max.x)
+    let by = bvh_clamp_finite(b.max.y)
+    let bz = bvh_clamp_finite(b.max.z)
+    vein_math.Aabb3 {
+        min: vein_math.Vec3.new(
+            if ax <= bx { ax } else { bx },
+            if ay <= by { ay } else { by },
+            if az <= bz { az } else { bz },
+        ),
+        max: vein_math.Aabb3 {
+            min: vein_math.Vec3.zero(),
+            max: vein_math.Vec3.new(
+                if ax <= bx { bx } else { ax },
+                if ay <= by { by } else { ay },
+                if az <= bz { bz } else { az },
+            ),
+        }.max,
+    }
+}
+
+priv fn bvh_inflate_aabb(b: vein_math.Aabb3, margin: f32) -> vein_math.Aabb3 {
+    vein_math.Aabb3 {
+        min: vein_math.Vec3.new(
+            bvh_clamp_finite(b.min.x - margin),
+            bvh_clamp_finite(b.min.y - margin),
+            bvh_clamp_finite(b.min.z - margin),
+        ),
+        max: vein_math.Vec3.new(
+            bvh_clamp_finite(b.max.x + margin),
+            bvh_clamp_finite(b.max.y + margin),
+            bvh_clamp_finite(b.max.z + margin),
+        ),
+    }
+}
+
+priv fn bvh_union(a: vein_math.Aabb3, b: vein_math.Aabb3) -> vein_math.Aabb3 {
+    vein_math.Aabb3 {
+        min: vein_math.Vec3.new(
+            if a.min.x <= b.min.x { a.min.x } else { b.min.x },
+            if a.min.y <= b.min.y { a.min.y } else { b.min.y },
+            if a.min.z <= b.min.z { a.min.z } else { b.min.z },
+        ),
+        max: vein_math.Vec3.new(
+            if a.max.x >= b.max.x { a.max.x } else { b.max.x },
+            if a.max.y >= b.max.y { a.max.y } else { b.max.y },
+            if a.max.z >= b.max.z { a.max.z } else { b.max.z },
+        ),
+    }
+}
+
+priv fn bvh_contains(outer: vein_math.Aabb3, inner: vein_math.Aabb3) -> bool {
+    outer.min.x <= inner.min.x
+        && outer.min.y <= inner.min.y
+        && outer.min.z <= inner.min.z
+        && outer.max.x >= inner.max.x
+        && outer.max.y >= inner.max.y
+        && outer.max.z >= inner.max.z
+}
+
+priv fn bvh_half_surface_area(a: vein_math.Aabb3) -> f32 {
+    let dx = a.max.x - a.min.x
+    let dy = a.max.y - a.min.y
+    let dz = a.max.z - a.min.z
+    let wx = if std.f32.is_finite(dx) && dx > 0.0f32 { dx } else { 0.0f32 }
+    let wy = if std.f32.is_finite(dy) && dy > 0.0f32 { dy } else { 0.0f32 }
+    let wz = if std.f32.is_finite(dz) && dz > 0.0f32 { dz } else { 0.0f32 }
+    let s = wx * wy + wy * wz + wz * wx
+    if std.f32.is_finite(s) {
+        s
+    } else {
+        3.0e36f32
+    }
+}
+
+priv fn bvh_slab_axis(
+    origin: f32,
+    dir_zero: bool,
+    inv_dir: f32,
+    lo: f32,
+    hi: f32,
+    tmin: f32,
+    tmax: f32,
+) -> Option<(f32, f32)> {
+    if dir_zero {
+        if origin < lo || origin > hi {
+            return .None
+        }
+        return .Some((tmin, tmax))
+    }
+    let t0 = (lo - origin) * inv_dir
+    let t1 = (hi - origin) * inv_dir
+    if !std.f32.is_finite(t0) || !std.f32.is_finite(t1) {
+        return .None
+    }
+    let enter = if t0 <= t1 { t0 } else { t1 }
+    let exit = if t0 <= t1 { t1 } else { t0 }
+    let next_min = if enter > tmin { enter } else { tmin }
+    let next_max = if exit < tmax { exit } else { tmax }
+    if !std.f32.is_finite(next_min) || !std.f32.is_finite(next_max) || next_min > next_max {
+        .None
+    } else {
+        .Some((next_min, next_max))
+    }
+}
+
+priv fn bvh_normalize_ray(dx: f32, dy: f32, dz: f32) -> Option<(f32, f32, f32)> {
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) || !std.f32.is_finite(dz) {
+        return .None
+    }
+    let ax = std.f32.abs(dx)
+    let ay = std.f32.abs(dy)
+    let az = std.f32.abs(dz)
+    let m0 = if ax >= ay { ax } else { ay }
+    let max_c = if m0 >= az { m0 } else { az }
+    if max_c <= 0.0f32 || !std.f32.is_finite(max_c) {
+        return .None
+    }
+    let sx = dx / max_c
+    let sy = dy / max_c
+    let sz = dz / max_c
+    let len = std.f32.sqrt(sx * sx + sy * sy + sz * sz)
+    if len <= 0.0f32 || !std.f32.is_finite(len) {
+        return .None
+    }
+    .Some((sx / len, sy / len, sz / len))
+}
+
+priv fn bvh_ray_aabb(
+    box: vein_math.Aabb3,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    zero_x: bool,
+    zero_y: bool,
+    zero_z: bool,
+    inv_dx: f32,
+    inv_dy: f32,
+    inv_dz: f32,
+    max_dist: f32,
+) -> Option<f32> {
+    let tmin = 0.0f32
+    let tmax = max_dist
+    match bvh_slab_axis(ox, zero_x, inv_dx, box.min.x, box.max.x, tmin, tmax) {
+        .Some((a, b)) => {
+            tmin = a
+            tmax = b
+        }
+        .None => return .None,
+    }
+    match bvh_slab_axis(oy, zero_y, inv_dy, box.min.y, box.max.y, tmin, tmax) {
+        .Some((a, b)) => {
+            tmin = a
+            tmax = b
+        }
+        .None => return .None,
+    }
+    match bvh_slab_axis(oz, zero_z, inv_dz, box.min.z, box.max.z, tmin, tmax) {
+        .Some((a, _)) => {
+            if std.f32.is_finite(a) {
+                .Some(a)
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn bvh_alloc_node(mut bvh: Bvh3D) -> u64 {
+    if bvh.free_head != BVH3D_NULL {
+        let id = bvh.free_head
+        bvh.free_head = bvh.nodes[id].parent
+        bvh.nodes[id] = BvhNode3D {
+            fat_bounds: bvh_zero_aabb(),
+            user_data: 0u64,
+            parent: BVH3D_NULL,
+            child1: BVH3D_NULL,
+            child2: BVH3D_NULL,
+            height: 0,
+        }
+        bvh.tight_bounds[id] = bvh_zero_aabb()
+        return id
+    }
+    let id = bvh.nodes.len()
+    bvh.nodes.push(BvhNode3D {
+        fat_bounds: bvh_zero_aabb(),
+        user_data: 0u64,
+        parent: BVH3D_NULL,
+        child1: BVH3D_NULL,
+        child2: BVH3D_NULL,
+        height: 0,
+    })
+    bvh.tight_bounds.push(bvh_zero_aabb())
+    id
+}
+
+priv fn bvh_free_node(mut bvh: Bvh3D, id: u64) {
+    bvh.nodes[id].parent = bvh.free_head
+    bvh.nodes[id].child1 = BVH3D_NULL
+    bvh.nodes[id].child2 = BVH3D_NULL
+    bvh.nodes[id].height = -1
+    bvh.free_head = id
+}
+
+priv fn bvh_sync_internal(mut bvh: Bvh3D, id: u64) {
+    let c1 = bvh.nodes[id].child1
+    let c2 = bvh.nodes[id].child2
+    let h1 = bvh.nodes[c1].height
+    let h2 = bvh.nodes[c2].height
+    bvh.nodes[id].height = (if h1 >= h2 { h1 } else { h2 }) + 1
+    bvh.nodes[id].fat_bounds = bvh_union(bvh.nodes[c1].fat_bounds, bvh.nodes[c2].fat_bounds)
+}
+
+priv fn bvh_balance(mut bvh: Bvh3D, i_a: u64) -> u64 {
+    if bvh.nodes[i_a].height < 2 {
+        return i_a
+    }
+    let i_b = bvh.nodes[i_a].child1
+    let i_c = bvh.nodes[i_a].child2
+    let bal = bvh.nodes[i_c].height - bvh.nodes[i_b].height
+
+    if bal > 1 {
+        let i_f = bvh.nodes[i_c].child1
+        let i_g = bvh.nodes[i_c].child2
+        let parent_a = bvh.nodes[i_a].parent
+        bvh.nodes[i_c].child1 = i_a
+        bvh.nodes[i_c].parent = parent_a
+        bvh.nodes[i_a].parent = i_c
+        if parent_a != BVH3D_NULL {
+            if bvh.nodes[parent_a].child1 == i_a {
+                bvh.nodes[parent_a].child1 = i_c
+            } else {
+                bvh.nodes[parent_a].child2 = i_c
+            }
+        } else {
+            bvh.root = i_c
+        }
+        if bvh.nodes[i_f].height > bvh.nodes[i_g].height {
+            bvh.nodes[i_c].child2 = i_f
+            bvh.nodes[i_a].child2 = i_g
+            bvh.nodes[i_g].parent = i_a
+        } else {
+            bvh.nodes[i_c].child2 = i_g
+            bvh.nodes[i_a].child2 = i_f
+            bvh.nodes[i_f].parent = i_a
+        }
+        bvh_sync_internal(mut bvh, i_a)
+        bvh_sync_internal(mut bvh, i_c)
+        return i_c
+    }
+
+    if bal < -1 {
+        let i_d = bvh.nodes[i_b].child1
+        let i_e = bvh.nodes[i_b].child2
+        let parent_a = bvh.nodes[i_a].parent
+        bvh.nodes[i_b].child1 = i_a
+        bvh.nodes[i_b].parent = parent_a
+        bvh.nodes[i_a].parent = i_b
+        if parent_a != BVH3D_NULL {
+            if bvh.nodes[parent_a].child1 == i_a {
+                bvh.nodes[parent_a].child1 = i_b
+            } else {
+                bvh.nodes[parent_a].child2 = i_b
+            }
+        } else {
+            bvh.root = i_b
+        }
+        if bvh.nodes[i_d].height > bvh.nodes[i_e].height {
+            bvh.nodes[i_b].child2 = i_d
+            bvh.nodes[i_a].child1 = i_e
+            bvh.nodes[i_e].parent = i_a
+        } else {
+            bvh.nodes[i_b].child2 = i_e
+            bvh.nodes[i_a].child1 = i_d
+            bvh.nodes[i_d].parent = i_a
+        }
+        bvh_sync_internal(mut bvh, i_a)
+        bvh_sync_internal(mut bvh, i_b)
+        return i_b
+    }
+
+    i_a
+}
+
+priv fn bvh_refit_ancestors(mut bvh: Bvh3D, start: u64) {
+    let idx = start
+    while idx != BVH3D_NULL {
+        let orig = idx
+        idx = bvh_balance(mut bvh, orig)
+        if idx == orig {
+            bvh_sync_internal(mut bvh, idx)
+            idx = bvh.nodes[idx].parent
+        } else {
+            // If `orig` started with |bal| >= 3 (e.g. tall sibling + height-0 leaf),
+            // rebalance `orig` down before walking back up through its new parent.
+            let c1 = bvh.nodes[orig].child1
+            let c2 = bvh.nodes[orig].child2
+            let d = bvh.nodes[c2].height - bvh.nodes[c1].height
+            if d > 1 || d < -1 {
+                idx = orig
+            } else {
+                idx = bvh.nodes[idx].parent
+            }
+        }
+    }
+}
+
+priv fn bvh_insert_leaf(mut bvh: Bvh3D, leaf: u64) {
+    let leaf_box = bvh.nodes[leaf].fat_bounds
+    if bvh.root == BVH3D_NULL {
+        bvh.root = leaf
+        bvh.nodes[leaf].parent = BVH3D_NULL
+        return
+    }
+
+    // Consistent 1x half-surface-area delta-SAH descent with leaf_area lower bound on
+    // internal children (prevents collapsing to 0 inside bloated internal nodes).
+    let leaf_area = bvh_half_surface_area(leaf_box)
+    let index = bvh.root
+    while bvh.nodes[index].height > 0 {
+        let c1 = bvh.nodes[index].child1
+        let c2 = bvh.nodes[index].child2
+        let area = bvh_half_surface_area(bvh.nodes[index].fat_bounds)
+        let combined_area = bvh_half_surface_area(bvh_union(bvh.nodes[index].fat_bounds, leaf_box))
+        let stop_cost = combined_area
+        let inherit = combined_area - area
+
+        let u1 = bvh_union(leaf_box, bvh.nodes[c1].fat_bounds)
+        let cost1 = if bvh.nodes[c1].height == 0 {
+            bvh_half_surface_area(u1) + inherit
+        } else {
+            let delta1 = bvh_half_surface_area(u1) - bvh_half_surface_area(bvh.nodes[c1].fat_bounds)
+            leaf_area + (if delta1 > 0.0f32 { delta1 } else { 0.0f32 }) + inherit
+        }
+
+        let u2 = bvh_union(leaf_box, bvh.nodes[c2].fat_bounds)
+        let cost2 = if bvh.nodes[c2].height == 0 {
+            bvh_half_surface_area(u2) + inherit
+        } else {
+            let delta2 = bvh_half_surface_area(u2) - bvh_half_surface_area(bvh.nodes[c2].fat_bounds)
+            leaf_area + (if delta2 > 0.0f32 { delta2 } else { 0.0f32 }) + inherit
+        }
+
+        if stop_cost < cost1 && stop_cost < cost2 {
+            break
+        }
+        index = if cost1 < cost2 { c1 } else { c2 }
+    }
+
+    let sibling = index
+    let old_parent = bvh.nodes[sibling].parent
+    let new_parent = bvh_alloc_node(mut bvh)
+    bvh.nodes[new_parent].parent = old_parent
+    bvh.nodes[new_parent].child1 = sibling
+    bvh.nodes[new_parent].child2 = leaf
+    bvh.nodes[new_parent].height = bvh.nodes[sibling].height + 1
+    bvh.nodes[new_parent].fat_bounds = bvh_union(bvh.nodes[sibling].fat_bounds, leaf_box)
+
+    if old_parent != BVH3D_NULL {
+        if bvh.nodes[old_parent].child1 == sibling {
+            bvh.nodes[old_parent].child1 = new_parent
+        } else {
+            bvh.nodes[old_parent].child2 = new_parent
+        }
+    } else {
+        bvh.root = new_parent
+    }
+    bvh.nodes[sibling].parent = new_parent
+    bvh.nodes[leaf].parent = new_parent
+
+    // Start refit/rebalance AT `new_parent` so early exit on tall siblings still rotates!
+    bvh_refit_ancestors(mut bvh, new_parent)
+}
+
+priv fn bvh_remove_leaf(mut bvh: Bvh3D, leaf: u64) {
+    if leaf == bvh.root {
+        bvh.root = BVH3D_NULL
+        return
+    }
+    let parent = bvh.nodes[leaf].parent
+    let grand = bvh.nodes[parent].parent
+    let sibling = if bvh.nodes[parent].child1 == leaf {
+        bvh.nodes[parent].child2
+    } else {
+        bvh.nodes[parent].child1
+    }
+    if grand != BVH3D_NULL {
+        if bvh.nodes[grand].child1 == parent {
+            bvh.nodes[grand].child1 = sibling
+        } else {
+            bvh.nodes[grand].child2 = sibling
+        }
+        bvh.nodes[sibling].parent = grand
+        bvh_free_node(mut bvh, parent)
+        bvh_refit_ancestors(mut bvh, grand)
+    } else {
+        bvh.root = sibling
+        bvh.nodes[sibling].parent = BVH3D_NULL
+        bvh_free_node(mut bvh, parent)
+    }
+}
+
+priv fn heapsort_u64(mut xs: Vec<u64>) {
+    let n = xs.len()
+    if n < 2u64 {
+        return
+    }
+    let start = n / 2u64
+    while start > 0u64 {
+        start = start - 1u64
+        sift_down_u64(mut xs, start, n)
+    }
+    let end = n
+    while end > 1u64 {
+        end = end - 1u64
+        let tmp = xs[0]
+        xs[0] = xs[end]
+        xs[end] = tmp
+        sift_down_u64(mut xs, 0u64, end)
+    }
+}
+
+priv fn sift_down_u64(mut xs: Vec<u64>, root: u64, end: u64) {
+    let cur = root
+    while true {
+        let left = cur * 2u64 + 1u64
+        if left >= end {
+            break
+        }
+        let swap_idx = if xs[cur] < xs[left] { left } else { cur }
+        let right = left + 1u64
+        if right < end && xs[swap_idx] < xs[right] {
+            swap_idx = right
+        }
+        if swap_idx == cur {
+            break
+        }
+        let tmp = xs[cur]
+        xs[cur] = xs[swap_idx]
+        xs[swap_idx] = tmp
+        cur = swap_idx
+    }
+}
+
+priv fn pair_less(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+priv fn heapsort_pairs(mut xs: Vec<(u64, u64)>) {
+    let n = xs.len()
+    if n < 2u64 {
+        return
+    }
+    let start = n / 2u64
+    while start > 0u64 {
+        start = start - 1u64
+        sift_down_pair(mut xs, start, n)
+    }
+    let end = n
+    while end > 1u64 {
+        end = end - 1u64
+        let tmp = xs[0]
+        xs[0] = xs[end]
+        xs[end] = tmp
+        sift_down_pair(mut xs, 0u64, end)
+    }
+}
+
+priv fn sift_down_pair(mut xs: Vec<(u64, u64)>, root: u64, end: u64) {
+    let cur = root
+    while true {
+        let left = cur * 2u64 + 1u64
+        if left >= end {
+            break
+        }
+        let swap_idx = if pair_less(xs[cur], xs[left]) { left } else { cur }
+        let right = left + 1u64
+        if right < end && pair_less(xs[swap_idx], xs[right]) {
+            swap_idx = right
+        }
+        if swap_idx == cur {
+            break
+        }
+        let tmp = xs[cur]
+        xs[cur] = xs[swap_idx]
+        xs[swap_idx] = tmp
+        cur = swap_idx
+    }
+}
+
+priv fn hit_less(a: (f32, u64), b: (f32, u64)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+priv fn heapsort_hits(mut xs: Vec<(f32, u64)>) {
+    let n = xs.len()
+    if n < 2u64 {
+        return
+    }
+    let start = n / 2u64
+    while start > 0u64 {
+        start = start - 1u64
+        sift_down_hit(mut xs, start, n)
+    }
+    let end = n
+    while end > 1u64 {
+        end = end - 1u64
+        let tmp = xs[0]
+        xs[0] = xs[end]
+        xs[end] = tmp
+        sift_down_hit(mut xs, 0u64, end)
+    }
+}
+
+priv fn sift_down_hit(mut xs: Vec<(f32, u64)>, root: u64, end: u64) {
+    let cur = root
+    while true {
+        let left = cur * 2u64 + 1u64
+        if left >= end {
+            break
+        }
+        let swap_idx = if hit_less(xs[cur], xs[left]) { left } else { cur }
+        let right = left + 1u64
+        if right < end && hit_less(xs[swap_idx], xs[right]) {
+            swap_idx = right
+        }
+        if swap_idx == cur {
+            break
+        }
+        let tmp = xs[cur]
+        xs[cur] = xs[swap_idx]
+        xs[swap_idx] = tmp
+        cur = swap_idx
+    }
+}
+
+/// Creates an empty `Bvh3D` with default fat-AABB margin (`0.1`).
+pub fn Bvh3D.new() -> Bvh3D {
+    Bvh3D.with_margin(DEFAULT_FAT_MARGIN_3D)
+}
+
+/// Creates an empty `Bvh3D` with a custom non-negative `fat_margin`.
+pub fn Bvh3D.with_margin(fat_margin: f32) -> Bvh3D {
+    Bvh3D {
+        root: BVH3D_NULL,
+        fat_margin: bvh_sanitize_margin(fat_margin),
+        free_head: BVH3D_NULL,
+        leaf_count: 0u64,
+        nodes: Vec.new<BvhNode3D>(),
+        tight_bounds: Vec.new<vein_math.Aabb3>(),
+    }
+}
+
+/// Returns the number of active leaves currently stored in `bvh`.
+pub fn Bvh3D.len(bvh: Bvh3D) -> u64 {
+    bvh.leaf_count
+}
+
+/// Returns the height of the tree root (`-1` when empty, `0` for a single leaf).
+pub fn Bvh3D.tree_height(bvh: Bvh3D) -> i32 {
+    if bvh.root == BVH3D_NULL {
+        -1
+    } else {
+        bvh.nodes[bvh.root].height
+    }
+}
+
+/// Inserts a leaf with `bounds` and `user_data`, returning its stable `node_id`.
+pub fn Bvh3D.insert(mut bvh: Bvh3D, bounds: vein_math.Aabb3, user_data: u64) -> u64 {
+    let tight = bvh_normalize_aabb(bounds)
+    let id = bvh_alloc_node(mut bvh)
+    bvh.tight_bounds[id] = tight
+    bvh.nodes[id].fat_bounds = bvh_inflate_aabb(tight, bvh.fat_margin)
+    bvh.nodes[id].user_data = user_data
+    bvh.nodes[id].height = 0
+    bvh_insert_leaf(mut bvh, id)
+    bvh.leaf_count = bvh.leaf_count + 1u64
+    id
+}
+
+/// Removes an active leaf by `node_id`. Returns `false` if invalid or already freed.
+pub fn Bvh3D.remove(mut bvh: Bvh3D, node_id: u64) -> bool {
+    if node_id >= bvh.nodes.len() || bvh.nodes[node_id].height != 0 {
+        return false
+    }
+    bvh_remove_leaf(mut bvh, node_id)
+    bvh_free_node(mut bvh, node_id)
+    bvh.leaf_count = bvh.leaf_count - 1u64
+    true
+}
+
+/// Updates an active leaf's bounds. Always updates exact tight bounds; skips tree
+/// reinsertion and returns `false` when `new_bounds` remains inside `fat_bounds` and
+/// has not shrunk drastically (below 25% of the fat box's inflated surface area).
+pub fn Bvh3D.update(mut bvh: Bvh3D, node_id: u64, new_bounds: vein_math.Aabb3) -> bool {
+    if node_id >= bvh.nodes.len() || bvh.nodes[node_id].height != 0 {
+        return false
+    }
+    let tight = bvh_normalize_aabb(new_bounds)
+    let next_fat = bvh_inflate_aabb(tight, bvh.fat_margin)
+    let cur_fat = bvh.nodes[node_id].fat_bounds
+    bvh.tight_bounds[node_id] = tight
+    if bvh_contains(cur_fat, tight) {
+        let cur_area = bvh_half_surface_area(cur_fat)
+        let next_area = bvh_half_surface_area(next_fat)
+        if cur_area <= 0.0f32 || next_area >= cur_area * SHRINK_RATIO_3D {
+            return false
+        }
+    }
+    bvh_remove_leaf(mut bvh, node_id)
+    bvh.nodes[node_id].fat_bounds = next_fat
+    bvh.nodes[node_id].height = 0
+    bvh_insert_leaf(mut bvh, node_id)
+    true
+}
+
+/// Returns sorted `user_data` IDs for all leaves whose tight AABB overlaps `bounds`.
+pub fn Bvh3D.query_aabb(bvh: Bvh3D, bounds: vein_math.Aabb3) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if bvh.root == BVH3D_NULL {
+        return out
+    }
+    let q = bvh_normalize_aabb(bounds)
+    let stack = Vec.new<u64>()
+    stack.push(bvh.root)
+    while stack.len() > 0u64 {
+        let id = stack.pop() ?? continue
+        if !vein_math.Aabb3.intersects(bvh.nodes[id].fat_bounds, q) {
+            continue
+        }
+        if bvh.nodes[id].height == 0 {
+            if vein_math.Aabb3.intersects(bvh.tight_bounds[id], q) {
+                out.push(bvh.nodes[id].user_data)
+            }
+        } else {
+            stack.push(bvh.nodes[id].child1)
+            stack.push(bvh.nodes[id].child2)
+        }
+    }
+    heapsort_u64(mut out)
+    out
+}
+
+/// Returns canonical sorted `(min, max)` overlapping `user_data` pairs across all leaves.
+/// Exact parity with brute-force `Aabb3.intersects` on tight bounds.
+pub fn Bvh3D.query_pairs(bvh: Bvh3D) -> Vec<(u64, u64)> {
+    let pairs = Vec.new<(u64, u64)>()
+    if bvh.root == BVH3D_NULL || bvh.leaf_count < 2u64 {
+        return pairs
+    }
+    let stack = Vec.new<(u64, u64)>()
+    stack.push((bvh.root, bvh.root))
+    while stack.len() > 0u64 {
+        let (a, b) = stack.pop() ?? continue
+        if a == b {
+            if bvh.nodes[a].height > 0 {
+                let c1 = bvh.nodes[a].child1
+                let c2 = bvh.nodes[a].child2
+                stack.push((c1, c1))
+                stack.push((c2, c2))
+                stack.push((c1, c2))
+            }
+            continue
+        }
+        if !vein_math.Aabb3.intersects(bvh.nodes[a].fat_bounds, bvh.nodes[b].fat_bounds) {
+            continue
+        }
+        let ha = bvh.nodes[a].height
+        let hb = bvh.nodes[b].height
+        if ha == 0 && hb == 0 {
+            if vein_math.Aabb3.intersects(bvh.tight_bounds[a], bvh.tight_bounds[b]) {
+                let ua = bvh.nodes[a].user_data
+                let ub = bvh.nodes[b].user_data
+                if ua <= ub {
+                    pairs.push((ua, ub))
+                } else {
+                    pairs.push((ub, ua))
+                }
+            }
+        } else if ha > 0 && (hb == 0 || ha >= hb) {
+            stack.push((bvh.nodes[a].child1, b))
+            stack.push((bvh.nodes[a].child2, b))
+        } else {
+            stack.push((a, bvh.nodes[b].child1))
+            stack.push((a, bvh.nodes[b].child2))
+        }
+    }
+    heapsort_pairs(mut pairs)
+    pairs
+}
+
+/// Casts a normalized ray from `(ox, oy, oz)` along `(dx, dy, dz)` up to world-space
+/// distance `max_dist`, returning hit `user_data` IDs ordered front-to-back
+/// (tie-broken by ascending `user_data`).
+pub fn Bvh3D.raycast_bvh_3d(
+    bvh: Bvh3D,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_dist: f32,
+) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if bvh.root == BVH3D_NULL {
+        return out
+    }
+    if !std.f32.is_finite(ox)
+        || !std.f32.is_finite(oy)
+        || !std.f32.is_finite(oz)
+        || !std.f32.is_finite(max_dist)
+        || max_dist < 0.0f32
+    {
+        return out
+    }
+    let nd = match bvh_normalize_ray(dx, dy, dz) {
+        .Some(v) => v,
+        .None => return out,
+    }
+    let zero_x = std.f32.abs(nd.0) < 1.0e-12f32
+    let zero_y = std.f32.abs(nd.1) < 1.0e-12f32
+    let zero_z = std.f32.abs(nd.2) < 1.0e-12f32
+    let inv_dx = if zero_x { 0.0f32 } else { 1.0f32 / nd.0 }
+    let inv_dy = if zero_y { 0.0f32 } else { 1.0f32 / nd.1 }
+    let inv_dz = if zero_z { 0.0f32 } else { 1.0f32 / nd.2 }
+
+    if bvh_ray_aabb(bvh.nodes[bvh.root].fat_bounds, ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, max_dist) is .None {
+        return out
+    }
+    let hits = Vec.new<(f32, u64)>()
+    let stack = Vec.new<u64>()
+    stack.push(bvh.root)
+    while stack.len() > 0u64 {
+        let id = stack.pop() ?? continue
+        if bvh.nodes[id].height == 0 {
+            match bvh_ray_aabb(bvh.tight_bounds[id], ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, max_dist) {
+                .Some(t_hit) => hits.push((t_hit, bvh.nodes[id].user_data)),
+                .None => {}
+            }
+        } else {
+            let c1 = bvh.nodes[id].child1
+            let c2 = bvh.nodes[id].child2
+            let h1 = bvh_ray_aabb(bvh.nodes[c1].fat_bounds, ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, max_dist)
+            let h2 = bvh_ray_aabb(bvh.nodes[c2].fat_bounds, ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, max_dist)
+            match (h1, h2) {
+                (.Some(t1), .Some(t2)) => {
+                    if t1 <= t2 {
+                        stack.push(c2)
+                        stack.push(c1)
+                    } else {
+                        stack.push(c1)
+                        stack.push(c2)
+                    }
+                }
+                (.Some(_), .None) => stack.push(c1),
+                (.None, .Some(_)) => stack.push(c2),
+                (.None, .None) => {}
+            }
+        }
+    }
+    heapsort_hits(mut hits)
+    for i in 0..hits.len() {
+        out.push(hits[i].1)
+    }
+    out
+}
+
+/// Casts a normalized ray up to world-space distance `max_dist`, returning the closest
+/// `(user_data, dist)` hit on tight leaf bounds using early `best_dist` subtree pruning.
+pub fn Bvh3D.raycast_closest_3d(
+    bvh: Bvh3D,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_dist: f32,
+) -> Option<(u64, f32)> {
+    if bvh.root == BVH3D_NULL {
+        return .None
+    }
+    if !std.f32.is_finite(ox)
+        || !std.f32.is_finite(oy)
+        || !std.f32.is_finite(oz)
+        || !std.f32.is_finite(max_dist)
+        || max_dist < 0.0f32
+    {
+        return .None
+    }
+    let nd = match bvh_normalize_ray(dx, dy, dz) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let zero_x = std.f32.abs(nd.0) < 1.0e-12f32
+    let zero_y = std.f32.abs(nd.1) < 1.0e-12f32
+    let zero_z = std.f32.abs(nd.2) < 1.0e-12f32
+    let inv_dx = if zero_x { 0.0f32 } else { 1.0f32 / nd.0 }
+    let inv_dy = if zero_y { 0.0f32 } else { 1.0f32 / nd.1 }
+    let inv_dz = if zero_z { 0.0f32 } else { 1.0f32 / nd.2 }
+
+    let root_t = match bvh_ray_aabb(bvh.nodes[bvh.root].fat_bounds, ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, max_dist) {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    let best_dist = max_dist
+    let best_id = BVH3D_NULL
+    let found = false
+    let stack = Vec.new<(u64, f32)>()
+    stack.push((bvh.root, root_t))
+    while stack.len() > 0u64 {
+        let (id, entry_t) = stack.pop() ?? continue
+        if entry_t > best_dist {
+            continue
+        }
+        if bvh.nodes[id].height == 0 {
+            match bvh_ray_aabb(bvh.tight_bounds[id], ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, best_dist) {
+                .Some(t_hit) => {
+                    let ud = bvh.nodes[id].user_data
+                    if !found || t_hit < best_dist || (t_hit == best_dist && ud < best_id) {
+                        found = true
+                        best_dist = t_hit
+                        best_id = ud
+                    }
+                }
+                .None => {}
+            }
+        } else {
+            let c1 = bvh.nodes[id].child1
+            let c2 = bvh.nodes[id].child2
+            let h1 = bvh_ray_aabb(bvh.nodes[c1].fat_bounds, ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, best_dist)
+            let h2 = bvh_ray_aabb(bvh.nodes[c2].fat_bounds, ox, oy, oz, zero_x, zero_y, zero_z, inv_dx, inv_dy, inv_dz, best_dist)
+            match (h1, h2) {
+                (.Some(t1), .Some(t2)) => {
+                    if t1 <= t2 {
+                        stack.push((c2, t2))
+                        stack.push((c1, t1))
+                    } else {
+                        stack.push((c1, t1))
+                        stack.push((c2, t2))
+                    }
+                }
+                (.Some(t1), .None) => stack.push((c1, t1)),
+                (.None, .Some(t2)) => stack.push((c2, t2)),
+                (.None, .None) => {}
+            }
+        }
+    }
+    if found {
+        .Some((best_id, best_dist))
+    } else {
+        .None
+    }
+}
