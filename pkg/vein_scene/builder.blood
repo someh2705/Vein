@@ -1,0 +1,102 @@
+namespace vein_scene
+
+priv struct BuilderNode {
+    pub name: str,
+    pub parent: Option<u64>,
+    pub pos: vein_math.Vec3,
+}
+
+/// Flat, cycle-free fluent builder that constructs a `Scene` hierarchy without
+/// manual nested `SceneNode.with_child` boilerplate.
+pub struct SceneBuilder {
+    pub name: str,
+    priv nodes: Vec<BuilderNode>,
+}
+
+/// Creates a new empty `SceneBuilder` whose implicit root node is named `name`.
+pub fn SceneBuilder.new(name: str) -> SceneBuilder {
+    SceneBuilder {
+        name: name.clone(),
+        nodes: Vec.new<BuilderNode>(),
+    }
+}
+
+priv fn SceneBuilder.find_node_index(b: SceneBuilder, target: str) -> Option<u64> {
+    let count = b.nodes.len()
+    for i in 0u64..count {
+        if b.nodes[i].name == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Appends a node named `name` at local position `pos` directly under the scene root.
+pub fn SceneBuilder.add(move b: SceneBuilder, name: str, pos: vein_math.Vec3) -> SceneBuilder {
+    b.nodes.push(BuilderNode {
+        name: name.clone(),
+        parent: .None,
+        pos,
+    })
+    b
+}
+
+/// Appends a node named `child_name` at local `offset` under `parent_name`.
+///
+/// Attaches under the first existing node matching `parent_name`. If `parent_name`
+/// matches the scene root name or is not yet registered, the node attaches directly
+/// under the scene root so nodes are never dropped.
+pub fn SceneBuilder.add_child(
+    move b: SceneBuilder,
+    parent_name: str,
+    child_name: str,
+    offset: vein_math.Vec3,
+) -> SceneBuilder {
+    let parent_idx: Option<u64> = if parent_name == b.name {
+        .None
+    } else {
+        b.find_node_index(parent_name)
+    }
+    b.nodes.push(BuilderNode {
+        name: child_name.clone(),
+        parent: parent_idx,
+        pos: offset,
+    })
+    b
+}
+
+/// Returns the total number of nodes the built `Scene` will contain (including the root).
+pub fn SceneBuilder.node_count(b: SceneBuilder) -> u64 {
+    1u64 + b.nodes.len()
+}
+
+priv fn build_subtree(nodes: Vec<BuilderNode>, idx: u64) -> SceneNode {
+    let entry = nodes[idx]
+    let node = SceneNode.new(entry.name)
+        .with_xyz(entry.pos.x, entry.pos.y, entry.pos.z)
+    let count = nodes.len()
+    for i in (idx + 1u64)..count {
+        if nodes[i].parent == .Some(idx) {
+            node = node.with_child(build_subtree(nodes, i))
+        }
+    }
+    node
+}
+
+/// Materializes `b` into a reusable `Scene` graph.
+pub fn SceneBuilder.build(b: SceneBuilder) -> Scene {
+    let root = SceneNode.new(b.name)
+    let count = b.nodes.len()
+    for i in 0u64..count {
+        if b.nodes[i].parent is .None {
+            root = root.with_child(build_subtree(b.nodes, i))
+        }
+    }
+    Scene.new(b.name, move root)
+}
+
+/// Builds the scene graph and spawns it into `world`, reusing `spawn_scene`
+/// (including bottom-up `OnReady` lifecycle dispatch).
+pub fn SceneBuilder.spawn_into(b: SceneBuilder, mut world: vein_ecs.World) -> SpawnedScene {
+    spawn_scene(mut world, b.build())
+}

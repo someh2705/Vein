@@ -1,0 +1,145 @@
+namespace vein_scene
+
+priv fn assert_vec3_eq(v: vein_math.Vec3, ex: f32, ey: f32, ez: f32) {
+    assert v.x == ex
+    assert v.y == ey
+    assert v.z == ez
+}
+
+test "scene builder empty builds single root node" {
+    let sb = SceneBuilder.new("empty_room")
+    assert sb.node_count() == 1u64
+
+    let scene = sb.build()
+    assert scene.name == "empty_room"
+    assert scene.node_count() == 1u64
+
+    let world = vein_ecs.World.new()
+    let spawned = sb.spawn_into(mut world)
+    assert spawned.node_count == 1u64
+    assert world.entity_count() == 1u64
+    assert world.is_alive(spawned.root)
+    assert spawned.find_by_name("empty_room") == .Some(spawned.root)
+}
+
+test "scene builder constructs multi-level hierarchy and preserves offsets" {
+    let world = vein_ecs.World.new()
+    let spawned = SceneBuilder.new("arena")
+        .add("player", vein_math.vec3(1.0f32, 2.0f32, 3.0f32))
+        .add("lamp", vein_math.vec3(-4.0f32, 5.0f32, 0.0f32))
+        .add_child("player", "sword", vein_math.vec3(0.5f32, 0.0f32, -1.0f32))
+        .add_child("sword", "gem", vein_math.vec3(0.0f32, 0.25f32, 0.0f32))
+        .spawn_into(mut world)
+
+    assert spawned.node_count == 5u64
+    assert world.entity_count() == 5u64
+
+    let .Some(player) = spawned.find_by_name("player") else {
+        assert false
+        return
+    }
+    let .Some(lamp) = spawned.find_by_name("lamp") else {
+        assert false
+        return
+    }
+    let .Some(sword) = spawned.find_by_name("sword") else {
+        assert false
+        return
+    }
+    let .Some(gem) = spawned.find_by_name("gem") else {
+        assert false
+        return
+    }
+
+    assert world.hierarchy.parent_of(player) == .Some(spawned.root)
+    assert world.hierarchy.parent_of(lamp) == .Some(spawned.root)
+    assert world.hierarchy.parent_of(sword) == .Some(player)
+    assert world.hierarchy.parent_of(gem) == .Some(sword)
+
+    let .Some(pt) = spawned.transform_of(player) else {
+        assert false
+        return
+    }
+    assert_vec3_eq(pt.translation, 1.0f32, 2.0f32, 3.0f32)
+
+    let .Some(st) = spawned.transform_of(sword) else {
+        assert false
+        return
+    }
+    assert_vec3_eq(st.translation, 0.5f32, 0.0f32, -1.0f32)
+
+    let .Some(gt) = spawned.transform_of(gem) else {
+        assert false
+        return
+    }
+    assert_vec3_eq(gt.translation, 0.0f32, 0.25f32, 0.0f32)
+}
+
+test "scene builder reusable spawn_into and fallback parent attach to root" {
+    let sb = SceneBuilder.new("hub")
+        .add_child("hub", "portal", vein_math.vec3(2.0f32, 0.0f32, 0.0f32))
+        .add_child("missing_parent", "crate", vein_math.vec3(0.0f32, 1.0f32, 0.0f32))
+    assert sb.node_count() == 3u64
+
+    let w1 = vein_ecs.World.new()
+    let s1 = sb.spawn_into(mut w1)
+    assert s1.node_count == 3u64
+    let .Some(portal) = s1.find_by_name("portal") else {
+        assert false
+        return
+    }
+    let .Some(crate_e) = s1.find_by_name("crate") else {
+        assert false
+        return
+    }
+    assert w1.hierarchy.parent_of(portal) == .Some(s1.root)
+    assert w1.hierarchy.parent_of(crate_e) == .Some(s1.root)
+
+    // Same builder can spawn into a second independent world.
+    let w2 = vein_ecs.World.new()
+    let s2 = sb.spawn_into(mut w2)
+    assert s2.node_count == 3u64
+    assert w2.entity_count() == 3u64
+}
+
+test "prop scene builder preserves total node count and alive entities" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let sb = SceneBuilder.new("root")
+    let top_count = random.uint_span(0, 8)
+    let child_count = random.uint_span(0, 8)
+
+    for i in 0u64..top_count {
+        let px = random.int_span(-100, 100).to_f32()
+        let py = random.int_span(-100, 100).to_f32()
+        let pz = random.int_span(-100, 100).to_f32()
+        sb = (move sb).add("n_${i}", vein_math.vec3(px, py, pz))
+    }
+
+    for j in 0u64..child_count {
+        let parent_name = if top_count > 0u64 {
+            let pid = random.uint_span(0, top_count - 1u64)
+            "n_${pid}"
+        } else {
+            "root"
+        }
+        let ox = random.int_span(-50, 50).to_f32()
+        let oy = random.int_span(-50, 50).to_f32()
+        let oz = random.int_span(-50, 50).to_f32()
+        sb = (move sb).add_child(parent_name, "c_${j}", vein_math.vec3(ox, oy, oz))
+    }
+
+    let expected = 1u64 + top_count + child_count
+    assert sb.node_count() == expected
+    assert sb.build().node_count() == expected
+
+    let world = vein_ecs.World.new()
+    let spawned = sb.spawn_into(mut world)
+    assert spawned.node_count == expected
+    assert world.entity_count() == expected
+    for e in spawned.entities {
+        assert world.is_alive(e)
+    }
+    let _ = seed
+}
