@@ -1,0 +1,97 @@
+namespace vein_tilemap
+
+/// Cardinal North `(0, -1)` neighbor bit.
+pub const AUTO_N: u8 = 1u8
+/// Cardinal East `(+1, 0)` neighbor bit.
+pub const AUTO_E: u8 = 2u8
+/// Cardinal South `(0, +1)` neighbor bit.
+pub const AUTO_S: u8 = 4u8
+/// Cardinal West `(-1, 0)` neighbor bit.
+pub const AUTO_W: u8 = 8u8
+/// Diagonal North-East `(+1, -1)` neighbor bit (8-bit mode).
+pub const AUTO_NE: u8 = 16u8
+/// Diagonal South-East `(+1, +1)` neighbor bit (8-bit mode).
+pub const AUTO_SE: u8 = 32u8
+/// Diagonal South-West `(-1, +1)` neighbor bit (8-bit mode).
+pub const AUTO_SW: u8 = 64u8
+/// Diagonal North-West `(-1, -1)` neighbor bit (8-bit mode).
+pub const AUTO_NW: u8 = 128u8
+
+priv fn neighbor_matches(grid: TileGrid, x: i64, y: i64, target_tile: u16) -> bool {
+    if x < 0 || y < 0 || x >= grid.width.to_i64() || y >= grid.height.to_i64() {
+        return false
+    }
+    grid.get_tile(x.to_i32(), y.to_i32()) == .Some(target_tile)
+}
+
+/// Computes the 4-bit cardinal neighbor mask (`N=1, E=2, S=4, W=8`) of cells matching `target_tile`
+/// around `(x, y)`. Out-of-bounds neighbors count as non-matching; out-of-bounds `(x, y)` returns `0`.
+pub fn compute_bitmask4(grid: TileGrid, x: i32, y: i32, target_tile: u16) -> u8 {
+    if !grid.in_bounds(x, y) {
+        return 0u8
+    }
+    let x64 = x.to_i64()
+    let y64 = y.to_i64()
+    let mask = 0u8
+    if neighbor_matches(grid, x64, y64 - 1, target_tile) {
+        mask = mask | AUTO_N
+    }
+    if neighbor_matches(grid, x64 + 1, y64, target_tile) {
+        mask = mask | AUTO_E
+    }
+    if neighbor_matches(grid, x64, y64 + 1, target_tile) {
+        mask = mask | AUTO_S
+    }
+    if neighbor_matches(grid, x64 - 1, y64, target_tile) {
+        mask = mask | AUTO_W
+    }
+    mask
+}
+
+/// Computes the 8-bit neighbor mask (`N=1, E=2, S=4, W=8, NE=16, SE=32, SW=64, NW=128`) of cells
+/// matching `target_tile` around `(x, y)`. Out-of-bounds neighbors count as non-matching;
+/// out-of-bounds `(x, y)` returns `0`.
+pub fn compute_bitmask8(grid: TileGrid, x: i32, y: i32, target_tile: u16) -> u8 {
+    if !grid.in_bounds(x, y) {
+        return 0u8
+    }
+    let x64 = x.to_i64()
+    let y64 = y.to_i64()
+    let mask = compute_bitmask4(grid, x, y, target_tile)
+    if neighbor_matches(grid, x64 + 1, y64 - 1, target_tile) {
+        mask = mask | AUTO_NE
+    }
+    if neighbor_matches(grid, x64 + 1, y64 + 1, target_tile) {
+        mask = mask | AUTO_SE
+    }
+    if neighbor_matches(grid, x64 - 1, y64 + 1, target_tile) {
+        mask = mask | AUTO_SW
+    }
+    if neighbor_matches(grid, x64 - 1, y64 - 1, target_tile) {
+        mask = mask | AUTO_NW
+    }
+    mask
+}
+
+/// Builds a row-major autotile bitmask layer of length `grid.width * grid.height` for `target_tile`.
+///
+/// Cells not equal to `target_tile` receive `0`. When `use_8bit` is `true`, matching cells receive
+/// `compute_bitmask8`; otherwise they receive `compute_bitmask4`.
+pub fn resolve_autotile_layer(grid: TileGrid, target_tile: u16, use_8bit: bool) -> Vec<u8> {
+    let total = grid.width.to_u64() * grid.height.to_u64()
+    let out = Vec.with_capacity<u8>(total)
+    for y_u in 0..grid.height {
+        let y = y_u.to_i32()
+        for x_u in 0..grid.width {
+            let x = x_u.to_i32()
+            if grid.get_tile(x, y) != .Some(target_tile) {
+                out.push(0u8)
+            } else if use_8bit {
+                out.push(compute_bitmask8(grid, x, y, target_tile))
+            } else {
+                out.push(compute_bitmask4(grid, x, y, target_tile))
+            }
+        }
+    }
+    out
+}

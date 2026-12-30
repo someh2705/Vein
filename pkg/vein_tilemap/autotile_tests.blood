@@ -1,0 +1,94 @@
+namespace vein_tilemap
+
+test "isolated tile has mask 0 and surrounded interior tile has mask 15 and 255" {
+    let g = TileGrid.new(3u32, 3u32, 0u16, false)
+    // Single isolated tile at center (1, 1).
+    assert g.set_tile(1, 1, 7u16)
+    assert compute_bitmask4(g, 1, 1, 7u16) == 0u8
+    assert compute_bitmask8(g, 1, 1, 7u16) == 0u8
+
+    // Fill entire 3x3 with tile 7 -> center is surrounded on all 8 sides.
+    g.fill_rect(0, 0, 3u32, 3u32, 7u16, true)
+    assert compute_bitmask4(g, 1, 1, 7u16) == 15u8
+    assert compute_bitmask8(g, 1, 1, 7u16) == 255u8
+
+    // Corner (0, 0) only has E, S, SE in bounds.
+    assert compute_bitmask4(g, 0, 0, 7u16) == (AUTO_E | AUTO_S)
+    assert compute_bitmask8(g, 0, 0, 7u16) == (AUTO_E | AUTO_S | AUTO_SE)
+
+    // Out-of-bounds queries return 0.
+    assert compute_bitmask4(g, -1, 0, 7u16) == 0u8
+    assert compute_bitmask8(g, 3, 1, 7u16) == 0u8
+}
+
+test "resolve_autotile_layer produces expected 4-bit and 8-bit masks" {
+    let g = TileGrid.new(3u32, 3u32, 0u16, false)
+    // Plus shape of tile 1 centered at (1, 1).
+    assert g.set_tile(1, 1, 1u16)
+    assert g.set_tile(1, 0, 1u16)
+    assert g.set_tile(2, 1, 1u16)
+    assert g.set_tile(1, 2, 1u16)
+    assert g.set_tile(0, 1, 1u16)
+
+    let layer4 = resolve_autotile_layer(g, 1u16, false)
+    let layer8 = resolve_autotile_layer(g, 1u16, true)
+    assert layer4.len() == 9u64
+    assert layer8.len() == 9u64
+
+    // Non-matching corner cells receive 0 even though they border matching tiles.
+    assert layer4[0u64] == 0u8
+    assert layer8[0u64] == 0u8
+    // Center (1, 1) has all 4 cardinals and 0 diagonals.
+    assert layer4[4u64] == 15u8
+    assert layer8[4u64] == 15u8
+    // Top arm (1, 0) has S cardinal plus SW and SE diagonals (1, 1 is S; 0, 1 is SW; 2, 1 is SE).
+    assert layer4[1u64] == AUTO_S
+    assert layer8[1u64] == (AUTO_S | AUTO_SE | AUTO_SW)
+}
+
+test "prop autotile lower 4 bits match and interior or isolated invariants hold" (seed: u64, mut random: std.Tape) {
+    let w = random.uint_span(1, 8).to_u32()
+    let h = random.uint_span(1, 8).to_u32()
+    let target = random.uint_span(1, 5).to_u16()
+    let g = TileGrid.new(w, h, 0u16, false)
+
+    for y_u in 0..h {
+        for x_u in 0..w {
+            if random.uint_span(0, 1) == 1u64 {
+                let _ = g.set_tile(x_u.to_i32(), y_u.to_i32(), target)
+            }
+        }
+    }
+
+    let layer4 = resolve_autotile_layer(g, target, false)
+    let layer8 = resolve_autotile_layer(g, target, true)
+    assert layer4.len() == w.to_u64() * h.to_u64()
+    assert layer8.len() == layer4.len()
+
+    for y_u in 0..h {
+        let y = y_u.to_i32()
+        for x_u in 0..w {
+            let x = x_u.to_i32()
+            let idx = y_u.to_u64() * w.to_u64() + x_u.to_u64()
+            let m4 = compute_bitmask4(g, x, y, target)
+            let m8 = compute_bitmask8(g, x, y, target)
+            // Lower 4 bits of 8-bit mask always equal 4-bit mask.
+            assert (m8 & 15u8) == m4
+            assert m4 <= 15u8
+
+            if g.get_tile(x, y) != .Some(target) {
+                assert layer4[idx] == 0u8
+                assert layer8[idx] == 0u8
+            } else {
+                assert layer4[idx] == m4
+                assert layer8[idx] == m8
+                if m8 == 0u8 {
+                    assert m4 == 0u8
+                }
+                if m8 == 255u8 {
+                    assert m4 == 15u8
+                }
+            }
+        }
+    }
+}
