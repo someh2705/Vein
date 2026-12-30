@@ -1,0 +1,124 @@
+namespace vein_math
+
+priv const NOISE_GAMMA: u64 = 0x9E3779B97F4A7C15u64
+priv const NOISE_MUL1: u64 = 0xBF58476D1CE4E5B9u64
+priv const NOISE_MUL2: u64 = 0x94D049BB133111EBu64
+priv const NOISE_MIX_X: u64 = 0xD1B54A32D192ED03u64
+priv const NOISE_MIX_Z: u64 = 0xDB4F0B9175AE2165u64
+priv const NOISE_INV_2POW24: f32 = 16777216.0f32
+priv const NOISE_MAX_COORD: f32 = 1.0e9f32
+
+priv fn noise_mix64(s: u64) -> u64 {
+    let z1 = std.u64.wrapping_mul(s ^ (s >> 30u64), NOISE_MUL1)
+    let z2 = std.u64.wrapping_mul(z1 ^ (z1 >> 27u64), NOISE_MUL2)
+    z2 ^ (z2 >> 31u64)
+}
+
+priv fn noise_u64_to_unit_f32(v: u64) -> f32 {
+    (v >> 40u64).to_f32() / NOISE_INV_2POW24
+}
+
+priv fn noise_clamp01(v: f32) -> f32 {
+    if v < 0.0f32 {
+        0.0f32
+    } else if v > 1.0f32 {
+        1.0f32
+    } else {
+        v
+    }
+}
+
+priv fn noise_smoothstep(t: f32) -> f32 {
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn noise_hash2d_i64(x: i64, y: i64, seed: u64) -> f32 {
+    let h0 = std.u64.wrapping_add(seed, NOISE_GAMMA)
+    let h1 = noise_mix64(std.u64.wrapping_add(h0 ^ x.to_u64(), NOISE_MIX_X))
+    let h2 = noise_mix64(std.u64.wrapping_add(h1 ^ y.to_u64(), NOISE_MUL2))
+    noise_u64_to_unit_f32(h2)
+}
+
+priv fn noise_hash3d_i64(x: i64, y: i64, z: i64, seed: u64) -> f32 {
+    let h0 = std.u64.wrapping_add(seed, NOISE_GAMMA)
+    let h1 = noise_mix64(std.u64.wrapping_add(h0 ^ x.to_u64(), NOISE_MIX_X))
+    let h2 = noise_mix64(std.u64.wrapping_add(h1 ^ y.to_u64(), NOISE_MUL2))
+    let h3 = noise_mix64(std.u64.wrapping_add(h2 ^ z.to_u64(), NOISE_MIX_Z))
+    noise_u64_to_unit_f32(h3)
+}
+
+/// Deterministic 2D integer lattice hash returning a value in `[0.0, 1.0)`.
+pub fn hash2d(x: i32, y: i32, seed: u64) -> f32 {
+    noise_hash2d_i64(x.to_i64(), y.to_i64(), seed)
+}
+
+/// Deterministic 3D integer lattice hash returning a value in `[0.0, 1.0)`.
+pub fn hash3d(x: i32, y: i32, z: i32, seed: u64) -> f32 {
+    noise_hash3d_i64(x.to_i64(), y.to_i64(), z.to_i64(), seed)
+}
+
+/// Deterministic smoothstep-interpolated 2D value noise in `[0.0, 1.0]`.
+/// Returns `0.0` for non-finite coordinates or coordinates outside `[-1e9, 1e9]`.
+pub fn value_noise2d(x: f32, y: f32, seed: u64) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+        return 0.0f32
+    }
+    if std.f32.abs(x) >= NOISE_MAX_COORD || std.f32.abs(y) >= NOISE_MAX_COORD {
+        return 0.0f32
+    }
+    let ix_f = std.f32.floor(x)
+    let iy_f = std.f32.floor(y)
+    let ix = ix_f.to_i64()
+    let iy = iy_f.to_i64()
+    let fx = noise_clamp01(x - ix_f)
+    let fy = noise_clamp01(y - iy_f)
+    let u = noise_smoothstep(fx)
+    let v = noise_smoothstep(fy)
+
+    let v00 = noise_hash2d_i64(ix, iy, seed)
+    let v10 = noise_hash2d_i64(ix + 1, iy, seed)
+    let v01 = noise_hash2d_i64(ix, iy + 1, seed)
+    let v11 = noise_hash2d_i64(ix + 1, iy + 1, seed)
+
+    let nx0 = lerpf(v00, v10, u)
+    let nx1 = lerpf(v01, v11, u)
+    noise_clamp01(lerpf(nx0, nx1, v))
+}
+
+/// Deterministic 2D Worley (cellular) noise returning the Euclidean distance (`>= 0.0`)
+/// to the nearest jittered feature point in the surrounding 3x3 cell neighborhood.
+/// Returns `0.0` for non-finite coordinates or coordinates outside `[-1e9, 1e9]`.
+pub fn worley2d(x: f32, y: f32, seed: u64) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+        return 0.0f32
+    }
+    if std.f32.abs(x) >= NOISE_MAX_COORD || std.f32.abs(y) >= NOISE_MAX_COORD {
+        return 0.0f32
+    }
+    let ix_f = std.f32.floor(x)
+    let iy_f = std.f32.floor(y)
+    let ix = ix_f.to_i64()
+    let iy = iy_f.to_i64()
+    let fx = x - ix_f
+    let fy = y - iy_f
+
+    let min_dist_sq = 1.0e9f32
+    for oy in 0..3 {
+        let dy = oy.to_i64() - 1
+        let cy = iy + dy
+        let dy_f = dy.to_f32()
+        for ox in 0..3 {
+            let dx = ox.to_i64() - 1
+            let cx = ix + dx
+            let jx = noise_hash2d_i64(cx, cy, seed)
+            let jy = noise_hash2d_i64(cx, cy, seed ^ NOISE_MIX_Z)
+            let px = dx.to_f32() + jx - fx
+            let py = dy_f + jy - fy
+            let d2 = px * px + py * py
+            if d2 < min_dist_sq {
+                min_dist_sq = d2
+            }
+        }
+    }
+    std.f32.sqrt(min_dist_sq)
+}

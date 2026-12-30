@@ -1,0 +1,70 @@
+namespace vein_math
+
+priv fn noise_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+test "noise hash2d and hash3d determinism and bounds" {
+    let a = hash2d(3, -7, 42u64)
+    let b = hash2d(3, -7, 42u64)
+    let c = hash2d(4, -7, 42u64)
+    let d = hash2d(3, -7, 43u64)
+    assert a == b
+    assert a != c
+    assert a != d
+    assert a >= 0.0f32 && a < 1.0f32
+
+    let h3a = hash3d(-2, 5, 11, 99u64)
+    let h3b = hash3d(-2, 5, 11, 99u64)
+    let h3c = hash3d(-2, 5, 12, 99u64)
+    assert h3a == h3b
+    assert h3a != h3c
+    assert h3a >= 0.0f32 && h3a < 1.0f32
+}
+
+test "value_noise2d matches lattice hashes and guards non-finite coords" {
+    let seed = 1337u64
+    assert value_noise2d(0.0f32, 0.0f32, seed) == hash2d(0, 0, seed)
+    assert value_noise2d(5.0f32, -3.0f32, seed) == hash2d(5, -3, seed)
+    assert value_noise2d(-12.0f32, 7.0f32, seed) == hash2d(-12, 7, seed)
+
+    let nan = std.f32.NAN
+    let inf = std.f32.INFINITY
+    assert value_noise2d(nan, 1.0f32, seed) == 0.0f32
+    assert value_noise2d(1.0f32, inf, seed) == 0.0f32
+    assert value_noise2d(1.0e12f32, 0.0f32, seed) == 0.0f32
+    assert worley2d(nan, 0.0f32, seed) == 0.0f32
+    assert worley2d(0.0f32, -inf, seed) == 0.0f32
+    assert worley2d(-1.0e12f32, 0.0f32, seed) == 0.0f32
+}
+
+test "worley2d is zero at feature points and bounded everywhere" {
+    let seed = 2026u64
+    let fx = hash2d(2, -3, seed)
+    let fy = hash2d(2, -3, seed ^ 0xDB4F0B9175AE2165u64)
+    let at_feature = worley2d(2.0f32 + fx, -3.0f32 + fy, seed)
+    assert at_feature < 1.0e-5f32
+
+    let d1 = worley2d(2.5f32, -2.5f32, seed)
+    let d2 = worley2d(2.5f32, -2.5f32, seed)
+    assert d1 == d2
+    assert d1 >= 0.0f32 && d1 <= 2.9f32
+}
+
+test "property: noise primitives remain finite and bounded" (seed: u64, mut random: std.Tape) {
+    let ix = random.int_span(-10000, 10000).to_i32()
+    let iy = random.int_span(-10000, 10000).to_i32()
+    let iz = random.int_span(-10000, 10000).to_i32()
+
+    let h2 = hash2d(ix, iy, seed)
+    let h3 = hash3d(ix, iy, iz, seed)
+    assert std.f32.is_finite(h2) && h2 >= 0.0f32 && h2 < 1.0f32
+    assert std.f32.is_finite(h3) && h3 >= 0.0f32 && h3 < 1.0f32
+
+    let x = noise_draw_f32(mut random, -2000, 2000, 0.13f32)
+    let y = noise_draw_f32(mut random, -2000, 2000, 0.13f32)
+    let vn = value_noise2d(x, y, seed)
+    let wn = worley2d(x, y, seed)
+    assert std.f32.is_finite(vn) && vn >= 0.0f32 && vn <= 1.0f32
+    assert std.f32.is_finite(wn) && wn >= 0.0f32 && wn <= 2.9f32
+}
