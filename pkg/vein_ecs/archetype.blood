@@ -1,0 +1,527 @@
+namespace vein_ecs
+
+/// Dense location of a live entity inside an `ArchetypeStore`.
+@derive(Copy, Eq, Show)
+pub struct EntityLoc {
+    pub archetype_id: u64,
+    pub row: u64,
+}
+
+/// Result returned when an entity moves between archetypes so external dense
+/// component columns can mirror swap-removal and append operations in O(1).
+@derive(Copy, Eq, Show)
+pub struct MoveReceipt {
+    pub src_arch: Option<u64>,
+    pub vacated_row: Option<u64>,
+    pub moved_entity: Option<Entity>,
+    pub dst_arch: u64,
+    pub dst_row: u64,
+}
+
+/// Result returned when an entity is removed from an `ArchetypeStore` so external
+/// dense component columns can mirror the tail swap-remove in O(1).
+@derive(Copy, Eq, Show)
+pub struct RemoveReceipt {
+    pub archetype_id: u64,
+    pub vacated_row: u64,
+    pub moved_entity: Option<Entity>,
+}
+
+/// Computes sorted component IDs (`0..64`) set in `mask` using `trailing_zeros`
+/// bit-skipping in O(popcount) time.
+priv fn mask_to_sorted_ids(mask: ComponentMask) -> Vec<u32> {
+    let bits = mask.bits
+    let ids = Vec.with_capacity<u32>(mask.count_ones().to_u64())
+    while bits != 0u64 {
+        let tz = std.u64.trailing_zeros(bits)
+        ids.push(tz.to_u32())
+        bits = bits & (bits - 1u64)
+    }
+    ids
+}
+
+/// Standalone dense, swap-remove archetype table grouping entities sharing an exact
+/// `ComponentMask`.
+///
+/// Invariant: for every `row` in `0..table.len()`,
+/// `table.entity_to_row[table.entities[row].raw()] == row`.
+/// Rejects `Entity.invalid()` handles.
+pub struct ArchetypeTable {
+    priv id: u64,
+    priv mask: ComponentMask,
+    priv entities: Vec<Entity>,
+    priv entity_to_row: std.Map<u64, u64>,
+}
+
+/// Creates an empty `ArchetypeTable` for `id` and component signature `mask`.
+pub fn ArchetypeTable.new(id: u64, mask: ComponentMask) -> ArchetypeTable {
+    ArchetypeTable {
+        id,
+        mask,
+        entities: Vec.new<Entity>(),
+        entity_to_row: std.Map.new<u64, u64>(),
+    }
+}
+
+/// Returns this table's immutable archetype ID.
+pub fn ArchetypeTable.id(table: ArchetypeTable) -> u64 {
+    table.id
+}
+
+/// Returns this table's immutable `ComponentMask` signature.
+pub fn ArchetypeTable.mask(table: ArchetypeTable) -> ComponentMask {
+    table.mask
+}
+
+/// Inserts a valid `entity` into `table`, returning its dense row index,
+/// or `.None` if `entity` is invalid (`Entity.invalid()`).
+/// Duplicate inserts of an already-present entity return its existing row.
+pub fn ArchetypeTable.insert(mut table: ArchetypeTable, entity: Entity) -> Option<u64> {
+    if !entity.is_valid() {
+        return .None
+    }
+    let raw = entity.raw()
+    if table.entity_to_row.get_view(raw) is .Some(existing) {
+        return .Some(existing)
+    }
+    let row = table.entities.len()
+    table.entities.push(entity)
+    table.entity_to_row.insert(raw, row)
+    .Some(row)
+}
+
+/// Removes `entity` using O(1) swap-remove and returns the vacated row index,
+/// or `.None` if `entity` was absent or invalid.
+///
+/// Checks bounds before mutating `entity_to_row`. If `vacated_row < table.len()`
+/// after removal, the former tail entity now occupies `entities_view()[vacated_row]`.
+pub fn ArchetypeTable.remove(mut table: ArchetypeTable, entity: Entity) -> Option<u64> {
+    if !entity.is_valid() {
+        return .None
+    }
+    let raw = entity.raw()
+    let .Some(row) = table.entity_to_row.get_view(raw) else {
+        return .None
+    }
+    let len = table.entities.len()
+    if row >= len {
+        return .None
+    }
+    let last = len - 1u64
+    let _ = table.entities.swap_remove(row) catch { std.NotFound => return .None }
+    let _ = table.entity_to_row.remove(raw)
+    if row < last {
+        let moved = table.entities[row]
+        table.entity_to_row.insert(moved.raw(), row)
+    }
+    .Some(row)
+}
+
+/// Returns `true` if `entity` currently belongs to `table`.
+pub fn ArchetypeTable.contains(table: ArchetypeTable, entity: Entity) -> bool {
+    if !entity.is_valid() {
+        return false
+    }
+    table.entity_to_row.contains(entity.raw())
+}
+
+/// Returns the dense row index of `entity` in `table`, or `.None` if absent.
+pub fn ArchetypeTable.row_of(table: ArchetypeTable, entity: Entity) -> Option<u64> {
+    if !entity.is_valid() {
+        return .None
+    }
+    match table.entity_to_row.get_view(entity.raw()) {
+        .Some(row) => .Some(row),
+        .None => .None,
+    }
+}
+
+/// Returns a contiguous read-only view of all entities in dense row order.
+pub fn ArchetypeTable.entities_view(table: ArchetypeTable) -> [Entity] {
+    table.entities.view_of()
+}
+
+/// Computes the sorted list of component IDs (`0..64`) in this archetype signature.
+pub fn ArchetypeTable.component_ids(table: ArchetypeTable) -> Vec<u32> {
+    mask_to_sorted_ids(table.mask)
+}
+
+/// Returns the number of entities stored in `table`.
+pub fn ArchetypeTable.len(table: ArchetypeTable) -> u64 {
+    table.entities.len()
+}
+
+/// Returns `true` if `table` contains no entities.
+pub fn ArchetypeTable.is_empty(table: ArchetypeTable) -> bool {
+    table.entities.is_empty()
+}
+
+/// Single-indexed dense table owned by `ArchetypeStore` (no redundant per-table map;
+/// `ArchetypeStore.entity_locs` is the sole entity-to-location index).
+pub struct StoredArchetype {
+    priv id: u64,
+    priv mask: ComponentMask,
+    priv entities: Vec<Entity>,
+}
+
+/// Returns this stored archetype's immutable ID.
+pub fn StoredArchetype.id(table: StoredArchetype) -> u64 {
+    table.id
+}
+
+/// Returns this stored archetype's immutable `ComponentMask`.
+pub fn StoredArchetype.mask(table: StoredArchetype) -> ComponentMask {
+    table.mask
+}
+
+/// Returns a contiguous read-only view of all entities in dense row order.
+pub fn StoredArchetype.entities_view(table: StoredArchetype) -> [Entity] {
+    table.entities.view_of()
+}
+
+/// Computes the sorted list of component IDs (`0..64`) in this archetype signature.
+pub fn StoredArchetype.component_ids(table: StoredArchetype) -> Vec<u32> {
+    mask_to_sorted_ids(table.mask)
+}
+
+/// Returns the number of entities stored in this archetype.
+pub fn StoredArchetype.len(table: StoredArchetype) -> u64 {
+    table.entities.len()
+}
+
+/// Returns `true` if this archetype currently holds no entities.
+pub fn StoredArchetype.is_empty(table: StoredArchetype) -> bool {
+    table.entities.is_empty()
+}
+
+// Packs `(arch_id: 57b | is_add: 1b | comp_id: 6b)` into one collision-free `u64`.
+priv fn pack_edge_key(arch_id: u64, comp_id: u32, is_add: bool) -> u64 {
+    assert arch_id < (1u64 << 57u64)
+    assert comp_id < 64u32
+    let dir_bit = if is_add { 64u64 } else { 0u64 }
+    (arch_id << 7u64) | dir_bit | comp_id.to_u64()
+}
+
+/// Coordinator managing dense single-indexed `StoredArchetype` tables, a single O(1)
+/// `entity_locs` index, and a unified transition-edge cache `(arch_id, is_add, comp_id) -> next_id`.
+///
+/// Current bitmask ceiling: component IDs must be `< 64`. Out-of-range component IDs
+/// and `Entity.invalid()` handles return `.None` without mutating store state.
+/// Mutating calls return `MoveReceipt` / `RemoveReceipt` so callers storing parallel
+/// dense component columns can mirror swap-remove moves in O(1).
+pub struct ArchetypeStore {
+    priv tables: Vec<StoredArchetype>,
+    priv mask_to_id: std.Map<u64, u64>,
+    priv entity_locs: std.Map<u64, EntityLoc>,
+    priv edges: std.Map<u64, u64>,
+}
+
+/// Creates an empty `ArchetypeStore`.
+pub fn ArchetypeStore.new() -> ArchetypeStore {
+    ArchetypeStore {
+        tables: Vec.new<StoredArchetype>(),
+        mask_to_id: std.Map.new<u64, u64>(),
+        entity_locs: std.Map.new<u64, EntityLoc>(),
+        edges: std.Map.new<u64, u64>(),
+    }
+}
+
+/// Creates an empty `ArchetypeStore` preallocated for `table_cap` archetypes and
+/// `entity_cap` tracked entities.
+pub fn ArchetypeStore.with_capacity(table_cap: u64, entity_cap: u64) -> ArchetypeStore {
+    ArchetypeStore {
+        tables: Vec.with_capacity<StoredArchetype>(table_cap),
+        mask_to_id: std.Map.with_capacity<u64, u64>(table_cap),
+        entity_locs: std.Map.with_capacity<u64, EntityLoc>(entity_cap),
+        edges: std.Map.new<u64, u64>(),
+    }
+}
+
+/// Clears all entities, tables, and cached transition edges while retaining capacity.
+pub fn ArchetypeStore.clear(mut store: ArchetypeStore) {
+    store.tables.clear()
+    store.mask_to_id.clear()
+    store.entity_locs.clear()
+    store.edges.clear()
+}
+
+/// Returns the archetype ID for `mask`, creating a new empty `StoredArchetype` if absent.
+pub fn ArchetypeStore.get_or_create_table(mut store: ArchetypeStore, mask: ComponentMask) -> u64 {
+    if store.mask_to_id.get_view(mask.bits) is .Some(existing) {
+        return existing
+    }
+    let id = store.tables.len()
+    store.tables.push(StoredArchetype {
+        id,
+        mask,
+        entities: Vec.new<Entity>(),
+    })
+    store.mask_to_id.insert(mask.bits, id)
+    id
+}
+
+priv fn ArchetypeStore.swap_remove_from(
+    mut store: ArchetypeStore,
+    loc: EntityLoc,
+) -> Option<(u64, Option<Entity>)> {
+    let tables = store.tables.view_of_mut()
+    if loc.archetype_id >= tables.len() {
+        return .None
+    }
+    let len = tables[loc.archetype_id].entities.len()
+    if loc.row >= len {
+        return .None
+    }
+    let last = len - 1u64
+    let _ = tables[loc.archetype_id].entities.swap_remove(loc.row) catch {
+        std.NotFound => return .None,
+    }
+    let moved_entity: Option<Entity> = if loc.row < last {
+        let moved = tables[loc.archetype_id].entities[loc.row]
+        store.entity_locs.insert(
+            moved.raw(),
+            EntityLoc { archetype_id: loc.archetype_id, row: loc.row },
+        )
+        .Some(moved)
+    } else {
+        .None
+    }
+    .Some((loc.row, moved_entity))
+}
+
+priv fn ArchetypeStore.move_with_known_loc(
+    mut store: ArchetypeStore,
+    entity: Entity,
+    cur_opt: Option<EntityLoc>,
+    dst_id: u64,
+) -> MoveReceipt {
+    let raw = entity.raw()
+    let src_arch: Option<u64> = .None
+    let vacated_row: Option<u64> = .None
+    let moved_entity: Option<Entity> = .None
+
+    match cur_opt {
+        .Some(cur) => {
+            if cur.archetype_id == dst_id {
+                return MoveReceipt {
+                    src_arch: .Some(dst_id),
+                    vacated_row: .None,
+                    moved_entity: .None,
+                    dst_arch: dst_id,
+                    dst_row: cur.row,
+                }
+            }
+            if store.swap_remove_from(cur) is .Some((vrow, moved)) {
+                src_arch = .Some(cur.archetype_id)
+                vacated_row = .Some(vrow)
+                moved_entity = moved
+            }
+        },
+        .None => {},
+    }
+
+    let tables = store.tables.view_of_mut()
+    let dst_row = tables[dst_id].entities.len()
+    tables[dst_id].entities.push(entity)
+    store.entity_locs.insert(raw, EntityLoc { archetype_id: dst_id, row: dst_row })
+    MoveReceipt {
+        src_arch,
+        vacated_row,
+        moved_entity,
+        dst_arch: dst_id,
+        dst_row,
+    }
+}
+
+/// Moves valid `entity` to the archetype matching `new_mask` and returns a `MoveReceipt`
+/// describing any source swap-remove and destination row assignment.
+/// Returns `.None` without mutating state if `entity` is invalid.
+pub fn ArchetypeStore.move_entity_mask(
+    mut store: ArchetypeStore,
+    entity: Entity,
+    new_mask: ComponentMask,
+) -> Option<MoveReceipt> {
+    if !entity.is_valid() {
+        return .None
+    }
+    let cur_opt: Option<EntityLoc> = match store.entity_locs.get_view(entity.raw()) {
+        .Some(loc) => .Some(loc),
+        .None => .None,
+    }
+    let dst_id = store.get_or_create_table(new_mask)
+    .Some(store.move_with_known_loc(entity, cur_opt, dst_id))
+}
+
+priv fn ArchetypeStore.resolve_edge(
+    mut store: ArchetypeStore,
+    arch_id: u64,
+    comp_id: u32,
+    is_add: bool,
+) -> u64 {
+    let cur_mask = store.tables[arch_id].mask
+    let next_mask = if is_add { cur_mask.with_id(comp_id) } else { cur_mask.without_id(comp_id) }
+    // Avoid caching identity self-loop edges when the bit was already in the desired state.
+    if next_mask.bits == cur_mask.bits {
+        return arch_id
+    }
+    let key = pack_edge_key(arch_id, comp_id, is_add)
+    if store.edges.get_view(key) is .Some(cached) {
+        return cached
+    }
+    let next_id = store.get_or_create_table(next_mask)
+    store.edges.insert(key, next_id)
+    next_id
+}
+
+/// Adds component `comp_id` (`0..64`) to `entity` using the cached transition edge graph.
+/// Inserts `entity` starting from the empty archetype if it was absent.
+/// Returns `.None` without mutating state if `entity` is invalid or `comp_id >= 64`.
+pub fn ArchetypeStore.add_component(
+    mut store: ArchetypeStore,
+    entity: Entity,
+    comp_id: u32,
+) -> Option<MoveReceipt> {
+    if !entity.is_valid() || comp_id >= 64u32 {
+        return .None
+    }
+    let cur_opt: Option<EntityLoc> = match store.entity_locs.get_view(entity.raw()) {
+        .Some(loc) => .Some(loc),
+        .None => .None,
+    }
+    let cur_arch = match cur_opt {
+        .Some(loc) => loc.archetype_id,
+        .None => store.get_or_create_table(ComponentMask.empty()),
+    }
+    let dst_id = store.resolve_edge(cur_arch, comp_id, true)
+    .Some(store.move_with_known_loc(entity, cur_opt, dst_id))
+}
+
+/// Removes component `comp_id` (`0..64`) from a tracked `entity` using the cached
+/// transition edge graph.
+/// Returns `.None` without mutating state if `entity` is invalid, absent, or `comp_id >= 64`.
+pub fn ArchetypeStore.remove_component(
+    mut store: ArchetypeStore,
+    entity: Entity,
+    comp_id: u32,
+) -> Option<MoveReceipt> {
+    if !entity.is_valid() || comp_id >= 64u32 {
+        return .None
+    }
+    let .Some(cur) = store.entity_locs.get_view(entity.raw()) else {
+        return .None
+    }
+    let dst_id = store.resolve_edge(cur.archetype_id, comp_id, false)
+    .Some(store.move_with_known_loc(entity, .Some(cur), dst_id))
+}
+
+/// Removes `entity` from its current archetype and returns a `RemoveReceipt` so
+/// external columns can mirror the tail swap-remove in O(1), or `.None` if absent/invalid.
+pub fn ArchetypeStore.remove_entity(mut store: ArchetypeStore, entity: Entity) -> Option<RemoveReceipt> {
+    if !entity.is_valid() {
+        return .None
+    }
+    let raw = entity.raw()
+    let loc = match store.entity_locs.get_view(raw) {
+        .Some(l) => l.to_owned(),
+        .None => return .None,
+    }
+    let .Some((vacated_row, moved_entity)) = store.swap_remove_from(loc) else {
+        return .None
+    }
+    let _ = store.entity_locs.remove(raw)
+    .Some(RemoveReceipt {
+        archetype_id: loc.archetype_id,
+        vacated_row,
+        moved_entity,
+    })
+}
+
+/// Returns the current `EntityLoc` (`archetype_id`, dense `row`) for `entity`, if present.
+pub fn ArchetypeStore.loc_of(store: ArchetypeStore, entity: Entity) -> Option<EntityLoc> {
+    if !entity.is_valid() {
+        return .None
+    }
+    match store.entity_locs.get_view(entity.raw()) {
+        .Some(loc) => .Some(loc),
+        .None => .None,
+    }
+}
+
+/// Returns the current archetype ID for `entity`, if present.
+pub fn ArchetypeStore.archetype_of(store: ArchetypeStore, entity: Entity) -> Option<u64> {
+    match store.loc_of(entity) {
+        .Some(loc) => .Some(loc.archetype_id),
+        .None => .None,
+    }
+}
+
+/// Returns the `ComponentMask` of `entity`'s current archetype, if present.
+pub fn ArchetypeStore.mask_of(store: ArchetypeStore, entity: Entity) -> Option<ComponentMask> {
+    let .Some(loc) = store.loc_of(entity) else {
+        return .None
+    }
+    if loc.archetype_id >= store.tables.len() {
+        return .None
+    }
+    .Some(store.tables[loc.archetype_id].mask)
+}
+
+/// Clears `out` and appends every **non-empty** archetype ID matching `filter`.
+/// Reuse `out` across frames to avoid per-query heap allocations.
+pub fn ArchetypeStore.query_filter_into(
+    store: ArchetypeStore,
+    filter: EntityFilter,
+    mut out: Vec<u64>,
+) {
+    out.clear()
+    let count = store.tables.len()
+    for id in 0u64..count {
+        if !store.tables[id].entities.is_empty() && filter.matches(store.tables[id].mask) {
+            out.push(id)
+        }
+    }
+}
+
+/// Clears `out` and appends every **non-empty** archetype ID containing all bits in `required`.
+pub fn ArchetypeStore.query_tables_into(
+    store: ArchetypeStore,
+    required: ComponentMask,
+    mut out: Vec<u64>,
+) {
+    store.query_filter_into(EntityFilter.with_all(required), mut out)
+}
+
+/// Returns all **non-empty** archetype IDs matching `filter`.
+pub fn ArchetypeStore.query_filter(store: ArchetypeStore, filter: EntityFilter) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    store.query_filter_into(filter, mut out)
+    out
+}
+
+/// Returns all **non-empty** archetype IDs whose masks contain every bit in `required`.
+pub fn ArchetypeStore.query_tables(store: ArchetypeStore, required: ComponentMask) -> Vec<u64> {
+    store.query_filter(EntityFilter.with_all(required))
+}
+
+/// Borrows the dense `StoredArchetype` for `archetype_id`, or `.None` if out of range.
+pub fn ArchetypeStore.table_view(
+    store: ArchetypeStore,
+    archetype_id: u64,
+) -> Option<view StoredArchetype> {
+    store.tables.get_view(archetype_id)
+}
+
+/// Returns the number of archetypes created in `store`.
+pub fn ArchetypeStore.table_count(store: ArchetypeStore) -> u64 {
+    store.tables.len()
+}
+
+/// Returns the total number of entities tracked across all archetypes.
+pub fn ArchetypeStore.entity_count(store: ArchetypeStore) -> u64 {
+    store.entity_locs.len()
+}
+
+/// Returns the number of cached non-identity add/remove transition edges.
+pub fn ArchetypeStore.transition_cache_len(store: ArchetypeStore) -> u64 {
+    store.edges.len()
+}

@@ -1,0 +1,283 @@
+namespace vein_ecs
+
+priv fn assert_table_bijection(table: ArchetypeTable) {
+    let ents = table.entities_view()
+    assert ents.len() == table.len()
+    for row in 0u64..ents.len() {
+        let e = ents[row]
+        assert table.contains(e)
+        assert table.row_of(e) == .Some(row)
+    }
+}
+
+priv fn assert_store_bijection(store: ArchetypeStore) {
+    let total = 0u64
+    let tcount = store.table_count()
+    for tid in 0u64..tcount {
+        let .Some(table) = store.table_view(tid) else {
+            assert false
+            return
+        }
+        assert table.id() == tid
+        let ids = table.component_ids()
+        assert ids.len() == table.mask().count_ones().to_u64()
+        for k in 0u64..ids.len() {
+            assert table.mask().has_id(ids[k])
+            if k > 0u64 {
+                assert ids[k - 1u64] < ids[k]
+            }
+        }
+        let ents = table.entities_view()
+        assert ents.len() == table.len()
+        for row in 0u64..ents.len() {
+            let e = ents[row]
+            assert e.is_valid()
+            assert store.loc_of(e) == .Some(EntityLoc { archetype_id: tid, row })
+            assert store.mask_of(e) == .Some(table.mask())
+            total = total + 1u64
+        }
+    }
+    assert total == store.entity_count()
+}
+
+test "archetype table insert idempotence invalid guard and swap-remove bijection" {
+    let alloc = EntityAllocator.new()
+    let e0 = alloc.spawn()
+    let e1 = alloc.spawn()
+    let e2 = alloc.spawn()
+    let e3 = alloc.spawn()
+
+    let mask = ComponentMask.from_id(0u32).with_id(3u32).with_id(63u32)
+    let table = ArchetypeTable.new(7u64, mask)
+    assert table.id() == 7u64
+    assert table.mask() == mask
+    assert table.is_empty()
+    let cids = table.component_ids()
+    assert cids.len() == 3u64
+    assert cids[0u64] == 0u32
+    assert cids[1u64] == 3u32
+    assert cids[2u64] == 63u32
+
+    // Invalid entity handle is rejected cleanly.
+    assert table.insert(Entity.invalid()) is .None
+    assert !table.contains(Entity.invalid())
+    assert table.row_of(Entity.invalid()) is .None
+    assert table.remove(Entity.invalid()) is .None
+
+    assert table.insert(e0) == .Some(0u64)
+    assert table.insert(e1) == .Some(1u64)
+    assert table.insert(e2) == .Some(2u64)
+    assert table.insert(e3) == .Some(3u64)
+    // Duplicate insert is idempotent and returns existing row.
+    assert table.insert(e2) == .Some(2u64)
+    assert table.len() == 4u64
+    assert_table_bijection(table)
+
+    // Remove head (e0): tail (e3) swaps into row 0.
+    assert table.remove(e0) == .Some(0u64)
+    assert table.remove(e0) is .None
+    assert !table.contains(e0)
+    assert table.len() == 3u64
+    assert table.entities_view()[0u64] == e3
+    assert table.row_of(e3) == .Some(0u64)
+    assert_table_bijection(table)
+
+    // Remove tail (e2): no swap needed.
+    assert table.remove(e2) == .Some(2u64)
+    assert table.len() == 2u64
+    assert_table_bijection(table)
+}
+
+test "archetype store receipts edge cache empty skip and invalid guards" {
+    let alloc = EntityAllocator.new()
+    let e0 = alloc.spawn()
+    let e1 = alloc.spawn()
+    let e2 = alloc.spawn()
+    let e3 = alloc.spawn()
+
+    let pos = 0u32
+    let vel = 1u32
+    let dead = 2u32
+
+    let store = ArchetypeStore.with_capacity(4u64, 8u64)
+    assert store.table_count() == 0u64
+    assert store.entity_count() == 0u64
+    assert store.remove_entity(e0) is .None
+
+    // Invalid handles and out-of-range component IDs never mutate store state.
+    assert store.move_entity_mask(Entity.invalid(), ComponentMask.from_id(pos)) is .None
+    assert store.add_component(Entity.invalid(), pos) is .None
+    assert store.add_component(e0, 64u32) is .None
+    assert store.add_component(e0, 99u32) is .None
+    assert store.remove_component(e0, pos) is .None
+    assert store.remove_component(e0, 64u32) is .None
+    assert store.table_count() == 0u64
+    assert store.entity_count() == 0u64
+    assert store.transition_cache_len() == 0u64
+
+    // Build e0: {} -> {pos} -> {pos, vel}.
+    let .Some(r0a) = store.add_component(e0, pos) else {
+        assert false
+        return
+    }
+    let .Some(r0b) = store.add_component(e0, vel) else {
+        assert false
+        return
+    }
+    let a_pos = r0a.dst_arch
+    let a_pv = r0b.dst_arch
+    assert a_pos != a_pv
+    assert store.transition_cache_len() == 2u64
+
+    // Adding an already-present component is a no-op and does not cache a self-loop edge.
+    let .Some(r0_dup) = store.add_component(e0, vel) else {
+        assert false
+        return
+    }
+    assert r0_dup.dst_arch == a_pv
+    assert r0_dup.vacated_row is .None
+    assert store.transition_cache_len() == 2u64
+
+    // Put e1 and e2 in the same {pos, vel} archetype via cached edges.
+    let .Some(r1a) = store.add_component(e1, pos) else {
+        assert false
+        return
+    }
+    let .Some(r1b) = store.add_component(e1, vel) else {
+        assert false
+        return
+    }
+    assert r1a.dst_arch == a_pos && r1b.dst_arch == a_pv
+    let .Some(r2a) = store.add_component(e2, pos) else {
+        assert false
+        return
+    }
+    let .Some(r2b) = store.add_component(e2, vel) else {
+        assert false
+        return
+    }
+    assert r2a.dst_arch == a_pos && r2b.dst_arch == a_pv
+    assert store.transition_cache_len() == 2u64
+
+    // Remove head entity e0 while e1 and e2 remain in a_pv -> verifies tail e2 swaps into row 0.
+    let .Some(rem_r) = store.remove_entity(e0) else {
+        assert false
+        return
+    }
+    assert rem_r.archetype_id == a_pv
+    assert rem_r.vacated_row == 0u64
+    assert rem_r.moved_entity == .Some(e2)
+    assert store.loc_of(e0) is .None
+    assert store.loc_of(e2) == .Some(EntityLoc { archetype_id: a_pv, row: 0u64 })
+    assert store.loc_of(e1) == .Some(EntityLoc { archetype_id: a_pv, row: 1u64 })
+    assert_store_bijection(store)
+
+    // Move e3 to {pos, vel, dead} and verify bit-63 support.
+    let pvd_mask = ComponentMask.from_id(pos).with_id(vel).with_id(dead).with_id(63u32)
+    let .Some(r3) = store.move_entity_mask(e3, pvd_mask) else {
+        assert false
+        return
+    }
+    let a_pvd = r3.dst_arch
+    let pv_mask = ComponentMask.from_id(pos).with_id(vel)
+    let scratch = Vec.new<u64>()
+    store.query_tables_into(pv_mask, mut scratch)
+    assert scratch.len() == 2u64
+
+    // Empty archetypes (like {} and {pos}) are excluded from queries.
+    let empty_only = EntityFilter.with_without(ComponentMask.empty(), pv_mask)
+    store.query_filter_into(empty_only, mut scratch)
+    assert scratch.is_empty()
+
+    let alive_filter = EntityFilter.with_without(pv_mask, ComponentMask.from_id(dead))
+    let alive = store.query_filter(alive_filter)
+    assert alive.len() == 1u64 && alive[0u64] == a_pv
+
+    // Removing e3 makes a_pvd empty, so query_tables now returns only a_pv.
+    assert store.remove_entity(e3) is .Some(_)
+    assert store.query_tables(pv_mask).len() == 1u64
+    assert_store_bijection(store)
+
+    // Removing vel from e1 via cached remove edge moves back to a_pos.
+    let .Some(rm_vel) = store.remove_component(e1, vel) else {
+        assert false
+        return
+    }
+    assert rm_vel.src_arch == .Some(a_pv)
+    assert rm_vel.dst_arch == a_pos
+    assert store.archetype_of(e1) == .Some(a_pos)
+    assert_store_bijection(store)
+
+    store.clear()
+    assert store.table_count() == 0u64
+    assert store.entity_count() == 0u64
+    assert store.transition_cache_len() == 0u64
+    let _ = a_pvd
+}
+
+test "prop archetype store maintains exact entity row bijection" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let alloc = EntityAllocator.new()
+    let pool_size = random.uint_span(1, 16)
+    let entities = Vec.with_capacity<Entity>(pool_size)
+    for _ in 0u64..pool_size {
+        entities.push(alloc.spawn())
+    }
+
+    let store = ArchetypeStore.new()
+    let expected = std.Map.new<u64, ComponentMask>()
+    let ops = random.uint_span(1, 48)
+
+    for _ in 0u64..ops {
+        let idx = random.uint_span(0, pool_size - 1u64)
+        let e = entities[idx]
+        let op = random.uint_span(0, 3)
+        if op == 0u64 {
+            let mask = ComponentMask { bits: random.pick_any() }
+            assert store.move_entity_mask(e, mask) is .Some(_)
+            expected.insert(e.raw(), mask)
+        } else if op == 1u64 {
+            let comp = if random.uint_span(0, 4) == 4u64 {
+                63u32
+            } else {
+                random.uint_span(0, 4).to_u32()
+            }
+            assert store.add_component(e, comp) is .Some(_)
+            let cur = match expected.get_view(e.raw()) {
+                .Some(m) => m.to_owned(),
+                .None => ComponentMask.empty(),
+            }
+            expected.insert(e.raw(), cur.with_id(comp))
+        } else if op == 2u64 {
+            let comp = if random.uint_span(0, 4) == 4u64 {
+                63u32
+            } else {
+                random.uint_span(0, 4).to_u32()
+            }
+            let res = store.remove_component(e, comp)
+            if expected.get_view(e.raw()) is .Some(m) {
+                assert res is .Some(_)
+                expected.insert(e.raw(), m.to_owned().without_id(comp))
+            } else {
+                assert res is .None
+            }
+        } else {
+            let was_present = expected.remove(e.raw()) is .Some(_)
+            assert (store.remove_entity(e) is .Some(_)) == was_present
+        }
+    }
+
+    assert store.entity_count() == expected.len()
+    assert_store_bijection(store)
+    for i in 0u64..pool_size {
+        let e = entities[i]
+        let exp_opt: Option<ComponentMask> = match expected.get_view(e.raw()) {
+            .Some(m) => .Some(m.to_owned()),
+            .None => .None,
+        }
+        assert store.mask_of(e) == exp_opt
+    }
+    let _ = seed
+}
