@@ -1,0 +1,180 @@
+namespace vein_ecs
+
+/// Unified ECS coordinator combining generational entities, bidirectional hierarchy,
+/// required-component registry, observers/event sink, deferred commands, and monotonic ticks.
+pub struct World {
+    pub entities: EntityAllocator,
+    pub hierarchy: Hierarchy,
+    pub registry: ComponentRegistry,
+    pub observers: ObserverRegistry,
+    pub events: EventSink,
+    pub commands: CommandBuffer,
+    priv change_tick: u64,
+    priv last_tick: u64,
+}
+
+/// Creates a new empty `World` starting at `change_tick == 1` so initial mutations
+/// are immediately visible relative to `last_run == 0`.
+pub fn World.new() -> World {
+    World {
+        entities: EntityAllocator.new(),
+        hierarchy: Hierarchy.new(),
+        registry: ComponentRegistry.new(),
+        observers: ObserverRegistry.new(),
+        events: EventSink.new(),
+        commands: CommandBuffer.new(),
+        change_tick: 1,
+        last_tick: 0,
+    }
+}
+
+/// Returns the current monotonic world change tick.
+pub fn World.change_tick(w: World) -> u64 {
+    w.change_tick
+}
+
+/// Returns the previous tick captured before the last `increment_tick()` call.
+pub fn World.last_tick(w: World) -> u64 {
+    w.last_tick
+}
+
+/// Advances the world change tick by 1 and returns the new tick value.
+pub fn World.increment_tick(mut w: World) -> u64 {
+    w.last_tick = w.change_tick
+    w.change_tick = w.change_tick + 1
+    w.change_tick
+}
+
+/// Spawns a new live root entity.
+pub fn World.spawn(mut w: World) -> Entity {
+    w.entities.spawn()
+}
+
+/// Spawns a new live entity parented to `parent`. Returns `None` if `parent` is not alive.
+pub fn World.spawn_child(mut w: World, parent: Entity) -> Option<Entity> {
+    if !w.entities.is_alive(parent) {
+        return .None
+    }
+    let child = w.entities.spawn()
+    w.hierarchy.set_parent(child, parent, w.entities)
+    .Some(child)
+}
+
+/// Returns `true` if `entity` is currently alive in this world.
+pub fn World.is_alive(w: World, entity: Entity) -> bool {
+    w.entities.is_alive(entity)
+}
+
+/// Returns the number of currently live entities in this world.
+pub fn World.entity_count(w: World) -> u64 {
+    w.entities.len()
+}
+
+/// Assigns `parent` as the parent of `child` with liveness and cycle validation.
+pub fn World.set_parent(mut w: World, child: Entity, parent: Entity) -> bool {
+    w.hierarchy.set_parent(child, parent, w.entities)
+}
+
+/// Removes `child`'s parent link if present.
+pub fn World.remove_parent(mut w: World, child: Entity) -> Option<Entity> {
+    w.hierarchy.remove_parent(child)
+}
+
+/// Records `ev` in `self.events` and dispatches it to registered `self.observers`.
+pub fn World.trigger(mut w: World, ev: LifecycleEvent) {
+    w.events.push(ev)
+    w.observers.trigger(ev)
+}
+
+/// Despawns a single entity if alive, triggering `OnDespawn` and detaching hierarchy links.
+pub fn World.despawn(mut w: World, entity: Entity) -> bool {
+    if !w.entities.is_alive(entity) {
+        return false
+    }
+    w.trigger(.OnDespawn { entity })
+    w.hierarchy.detach_entity(entity)
+    w.entities.despawn(entity)
+}
+
+/// Recursively despawns `root` and all descendants in bottom-up postorder (children before parent).
+/// Returns the total number of entities despawned.
+pub fn World.despawn_recursive(mut w: World, root: Entity) -> u64 {
+    if !w.entities.is_alive(root) {
+        return 0
+    }
+    let order = w.hierarchy.descendants_postorder(root)
+    let count: u64 = 0
+    for entity in order {
+        if w.despawn(entity) {
+            count = count + 1
+        }
+    }
+    count
+}
+
+/// Bulk-despawns every live entity in `entities`, firing `OnDespawn` and detaching hierarchy links.
+/// Returns the number of entities despawned.
+pub fn World.despawn_batch(mut w: World, entities: [Entity]) -> u64 {
+    let count: u64 = 0
+    for entity in entities {
+        if w.despawn(entity) {
+            count = count + 1
+        }
+    }
+    count
+}
+
+/// Fires Bevy 0.20 bottom-up `OnReady` lifecycle events for `root` and all descendants
+/// in postorder (deepest children first, `root` last). Returns how many events fired.
+pub fn World.mark_ready_subtree(mut w: World, root: Entity) -> u64 {
+    if !w.entities.is_alive(root) {
+        return 0
+    }
+    let order = w.hierarchy.descendants_postorder(root)
+    let count: u64 = 0
+    for entity in order {
+        if w.entities.is_alive(entity) {
+            w.trigger(.OnReady { entity })
+            count = count + 1
+        }
+    }
+    count
+}
+
+/// Drains and executes all queued deferred commands in FIFO order.
+/// Returns the number of commands applied.
+pub fn World.apply_commands(mut w: World) -> u64 {
+    let cmds = w.commands.drain()
+    let count = cmds.len()
+    for cmd in move cmds {
+        match cmd {
+            .Spawn => {
+                w.spawn()
+            },
+            .Despawn(entity) => {
+                w.despawn(entity)
+            },
+            .DespawnRecursive(root) => {
+                w.despawn_recursive(root)
+            },
+            .DespawnBatch(entities) => {
+                w.despawn_batch(entities.view_of())
+            },
+            .SetParent { child, parent } => {
+                w.set_parent(child, parent)
+            },
+            .RemoveParent(child) => {
+                w.remove_parent(child)
+            },
+            .Trigger(ev) => {
+                w.trigger(ev)
+            },
+        }
+    }
+    count
+}
+
+/// Drains and returns all queued lifecycle events in exact trigger order.
+pub fn World.flush_events(mut w: World) -> Vec<LifecycleEvent> {
+    w.events.drain()
+}

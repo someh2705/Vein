@@ -1,0 +1,389 @@
+namespace vein_app
+
+/// Core component ID registered by `DefaultPlugins` for `vein_math.Transform`.
+pub const COMPONENT_TRANSFORM: u32 = 1
+/// Core component ID registered by `DefaultPlugins` for `vein_math.GlobalTransform`.
+pub const COMPONENT_GLOBAL_TRANSFORM: u32 = 2
+
+/// Modular plugin interface for configuring a Vein `App`.
+pub trait Plugin {
+    fn name(p: Self) -> str
+    fn build(p: Self, mut app: App)
+}
+
+/// Minimal plugin set registering core schedules for headless apps.
+@derive(Copy, Show)
+pub struct MinimalPlugins {}
+
+impl Plugin for MinimalPlugins {
+    fn name(_p: MinimalPlugins) -> str {
+        "MinimalPlugins"
+    }
+
+    fn build(_p: MinimalPlugins, mut app: App) {
+        ensure_core_schedules(mut app)
+    }
+}
+
+/// Standard plugin set registering core schedules and Transform / GlobalTransform component IDs.
+@derive(Copy, Show)
+pub struct DefaultPlugins {}
+
+impl Plugin for DefaultPlugins {
+    fn name(_p: DefaultPlugins) -> str {
+        "DefaultPlugins"
+    }
+
+    fn build(_p: DefaultPlugins, mut app: App) {
+        ensure_core_schedules(mut app)
+        let _ = app.world.registry.register_with_id(COMPONENT_TRANSFORM, "Transform")
+        let _ = app.world.registry.register_with_id(COMPONENT_GLOBAL_TRANSFORM, "GlobalTransform")
+        let _ = app.world.registry.require(COMPONENT_TRANSFORM, COMPONENT_GLOBAL_TRANSFORM)
+    }
+}
+
+/// Top-level Vein application owning the ECS world, timing, input, assets, transforms, and schedules.
+pub struct App {
+    pub world: vein_ecs.World,
+    pub time: Time,
+    pub fixed_time: FixedTime,
+    pub input: InputState,
+    pub assets: AssetServer,
+    pub local_transforms: vein_ecs.ComponentColumn<vein_math.Transform>,
+    pub global_transforms: vein_ecs.ComponentColumn<vein_math.GlobalTransform>,
+    pub schedules: Vec<vein_ecs.Schedule>,
+    pub plugins_loaded: Vec<str>,
+    pub startup_done: bool,
+    pub frame_limit: Option<u64>,
+    pub should_exit: bool,
+    priv last_transform_sync_tick: u64,
+    priv hierarchy_dirty: bool,
+    pub last_propagation_skipped: bool,
+}
+
+priv fn make_core_schedules() -> Vec<vein_ecs.Schedule> {
+    let out = Vec.new<vein_ecs.Schedule>()
+    out.push(vein_ecs.Schedule.for_label(.Startup))
+    out.push(vein_ecs.Schedule.for_label(.First))
+    out.push(vein_ecs.Schedule.for_label(.PreUpdate))
+    out.push(vein_ecs.Schedule.for_label(.Update))
+    out.push(vein_ecs.Schedule.for_label(.FixedUpdate))
+    out.push(vein_ecs.Schedule.for_label(.PostUpdate))
+    out.push(vein_ecs.Schedule.for_label(.Last))
+    out
+}
+
+priv fn find_schedule_idx(schedules: [vein_ecs.Schedule], label: vein_ecs.ScheduleLabel) -> Option<u64> {
+    for i in 0..schedules.len() {
+        if schedules[i].label() == label {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn ensure_core_schedules(mut app: App) {
+    let labels = Vec.new<vein_ecs.ScheduleLabel>()
+    labels.push(.Startup)
+    labels.push(.First)
+    labels.push(.PreUpdate)
+    labels.push(.Update)
+    labels.push(.FixedUpdate)
+    labels.push(.PostUpdate)
+    labels.push(.Last)
+    for i in 0..labels.len() {
+        let lbl = labels[i]
+        if find_schedule_idx(app.schedules.view_of(), lbl) is .None {
+            app.schedules.push(vein_ecs.Schedule.for_label(lbl))
+        }
+    }
+}
+
+/// Creates a new `App` pre-populated with all 7 Bevy 0.20 schedule stages and a 60 Hz `FixedTime`.
+pub fn App.new() -> App {
+    App {
+        world: vein_ecs.World.new(),
+        time: Time.new(),
+        fixed_time: FixedTime.new(DEFAULT_FIXED_HZ),
+        input: InputState.new(),
+        assets: AssetServer.new(),
+        local_transforms: vein_ecs.ComponentColumn.new<vein_math.Transform>(),
+        global_transforms: vein_ecs.ComponentColumn.new<vein_math.GlobalTransform>(),
+        schedules: make_core_schedules(),
+        plugins_loaded: Vec.new<str>(),
+        startup_done: false,
+        frame_limit: .None,
+        should_exit: false,
+        last_transform_sync_tick: 0,
+        hierarchy_dirty: false,
+        last_propagation_skipped: false,
+    }
+}
+
+/// Configures the fixed simulation rate in Hertz.
+pub fn App.with_fixed_hz(move app: App, hz: u32) -> App {
+    app.fixed_time = FixedTime.new(hz)
+    app
+}
+
+/// Limits `run_frames` to execute at most `limit` frames.
+pub fn App.with_frame_limit(move app: App, limit: u64) -> App {
+    app.frame_limit = .Some(limit)
+    app
+}
+
+/// Records a plugin name in `plugins_loaded` if not already registered.
+pub fn App.add_plugin_name(mut app: App, name: str) {
+    if !app.has_plugin(name) {
+        app.plugins_loaded.push(name.clone())
+    }
+}
+
+/// Installs a `Plugin` into `app` and records its name.
+pub fn App.add_plugin<P: Plugin>(mut app: App, plugin: P) {
+    let pname = plugin.name()
+    plugin.build(mut app)
+    app.add_plugin_name(pname)
+}
+
+/// Returns `true` if a plugin with `name` has been recorded.
+pub fn App.has_plugin(app: App, name: str) -> bool {
+    for i in 0..app.plugins_loaded.len() {
+        if app.plugins_loaded[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Registers a system descriptor into the schedule matching `label` and returns its system ID.
+pub fn App.add_system(
+    mut app: App,
+    label: vein_ecs.ScheduleLabel,
+    name: str,
+    access: vein_ecs.AccessSet,
+) -> u64 {
+    let idx = match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => i,
+        .None => {
+            let next = app.schedules.len()
+            app.schedules.push(vein_ecs.Schedule.for_label(label))
+            next
+        },
+    }
+    app.schedules[idx].add_system(name, access)
+}
+
+/// Adds a strict ordering edge `a` before `b` in the schedule matching `label`.
+pub fn App.order_before(mut app: App, label: vein_ecs.ScheduleLabel, a: u64, b: u64) {
+    match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => {
+            app.schedules[i].before(a, b)
+        },
+        .None => {},
+    }
+}
+
+/// Adds a strict ordering edge `a` after `b` in the schedule matching `label`.
+pub fn App.order_after(mut app: App, label: vein_ecs.ScheduleLabel, a: u64, b: u64) {
+    match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => {
+            app.schedules[i].after(a, b)
+        },
+        .None => {},
+    }
+}
+
+/// Chains systems sequentially with strict ordering edges in `label`.
+pub fn App.order_chain(mut app: App, label: vein_ecs.ScheduleLabel, ids: [u64]) {
+    match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => {
+            app.schedules[i].chain(ids)
+        },
+        .None => {},
+    }
+}
+
+/// Chains systems sequentially with weak ordering edges in `label`.
+pub fn App.order_chain_weak(mut app: App, label: vein_ecs.ScheduleLabel, ids: [u64]) {
+    match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => {
+            app.schedules[i].chain_weak(ids)
+        },
+        .None => {},
+    }
+}
+
+/// Sets the ambiguity-checking shuffle seed for `label`.
+pub fn App.set_shuffle_seed(mut app: App, label: vein_ecs.ScheduleLabel, seed: Option<u64>) {
+    match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => {
+            app.schedules[i].set_shuffle_seed(seed)
+        },
+        .None => {},
+    }
+}
+
+/// Resolves and returns the topological execution order for `label`.
+pub fn App.build_schedule_order(app: App, label: vein_ecs.ScheduleLabel) -> Vec<u64> fails { vein_ecs.ScheduleError } {
+    match find_schedule_idx(app.schedules.view_of(), label) {
+        .Some(i) => app.schedules[i].build_order()?,
+        .None => Vec.new<u64>(),
+    }
+}
+
+/// Sets an entity's local `Transform` stamped with the world's current change tick.
+pub fn App.set_transform(mut app: App, entity: vein_ecs.Entity, t: vein_math.Transform) {
+    let tick = app.world.change_tick()
+    app.local_transforms.insert(entity, t, tick)
+    if !app.global_transforms.contains(entity) {
+        app.global_transforms.insert(entity, vein_math.GlobalTransform.from_transform(t), tick)
+    }
+}
+
+/// Borrows an entity's local `Transform`, if present.
+pub fn App.get_transform(app: App, entity: vein_ecs.Entity) -> Option<view vein_math.Transform> {
+    app.local_transforms.get_view(entity)
+}
+
+/// Borrows an entity's propagated `GlobalTransform`, if present.
+pub fn App.get_global_transform(app: App, entity: vein_ecs.Entity) -> Option<view vein_math.GlobalTransform> {
+    app.global_transforms.get_view(entity)
+}
+
+/// Spawns a declarative `vein_scene.Scene` into `app.world`, installs every node's local `Transform`,
+/// marks the hierarchy dirty, and propagates world-space `GlobalTransform`s.
+pub fn App.spawn_scene(mut app: App, scene: vein_scene.Scene) -> vein_scene.SpawnedScene {
+    let spawned = vein_scene.spawn_scene(mut app.world, scene)
+    let tick = app.world.change_tick()
+    for i in 0..spawned.transforms.len() {
+        let (entity, t) = spawned.transforms[i]
+        app.local_transforms.insert(entity, t, tick)
+        app.global_transforms.insert(entity, vein_math.GlobalTransform.from_transform(t), tick)
+    }
+    app.hierarchy_dirty = true
+    let _ = app.propagate_transforms()
+    spawned
+}
+
+/// Propagates local `Transform`s down the `Hierarchy` into `global_transforms`.
+/// Uses summary-tick change detection (`has_changes_since`) to skip unchanged frames in O(1).
+/// Returns the number of entities updated (`0` when skipped).
+pub fn App.propagate_transforms(mut app: App) -> u64 {
+    if !app.hierarchy_dirty && !app.local_transforms.has_changes_since(app.last_transform_sync_tick) {
+        app.last_propagation_skipped = true
+        return 0
+    }
+
+    let tick = app.world.change_tick()
+    let updated: u64 = 0
+    let all_entities = app.world.entities.iter_alive()
+    let roots = app.world.hierarchy.roots(all_entities.view_of())
+
+    for r_idx in 0..roots.len() {
+        let root = roots[r_idx]
+        let order = app.world.hierarchy.descendants_preorder(root)
+        for o_idx in 0..order.len() {
+            let entity = order[o_idx]
+            let local = match app.local_transforms.get_view(entity) {
+                .Some(t) => t.to_owned(),
+                .None => vein_math.Transform.identity(),
+            }
+            let global = match app.world.hierarchy.parent_of(entity) {
+                .Some(parent) => match app.global_transforms.get_view(parent) {
+                    .Some(pg) => pg.mul_transform(local),
+                    .None => vein_math.GlobalTransform.from_transform(local),
+                },
+                .None => vein_math.GlobalTransform.from_transform(local),
+            }
+            if app.local_transforms.contains(entity) || app.global_transforms.contains(entity) {
+                app.global_transforms.insert(entity, global, tick)
+                updated = updated + 1
+            }
+        }
+    }
+
+    app.last_transform_sync_tick = tick
+    app.hierarchy_dirty = false
+    app.last_propagation_skipped = false
+    updated
+}
+
+/// Marks the app to exit at the next frame check.
+pub fn App.request_exit(mut app: App) {
+    app.should_exit = true
+}
+
+/// Runs one frame using an explicit nanosecond delta `dt_ns`.
+/// Returns the number of fixed simulation steps accumulated this frame.
+pub fn App.update_with_delta_ns(mut app: App, dt_ns: u64) -> u32 {
+    if !app.startup_done {
+        app.startup_done = true
+    }
+    let _ = app.world.increment_tick()
+    app.time.advance_ns(dt_ns)
+    let fixed_steps = app.fixed_time.accumulate(dt_ns)
+    let _ = app.propagate_transforms()
+    let _ = app.world.apply_commands()
+    app.input.advance_frame()
+    fixed_steps
+}
+
+/// Runs one frame driven by `std.sys.Clock.now()`.
+/// Returns the number of fixed simulation steps accumulated this frame.
+pub fn App.update(mut app: App) -> u32 needs { std.sys.Clock } {
+    if !app.startup_done {
+        app.startup_done = true
+    }
+    let _ = app.world.increment_tick()
+    app.time.update_from_clock()
+    let fixed_steps = app.fixed_time.accumulate(app.time.delta_ns)
+    let _ = app.propagate_transforms()
+    let _ = app.world.apply_commands()
+    app.input.advance_frame()
+    fixed_steps
+}
+
+/// Runs up to `count` frames driven by `std.sys.Clock` (also respecting `frame_limit` and `should_exit`).
+/// Returns the number of frames actually executed.
+pub fn App.run_frames(mut app: App, count: u64) -> u64 needs { std.sys.Clock } {
+    let executed: u64 = 0
+    for _ in 0..count {
+        if app.should_exit {
+            return executed
+        }
+        match app.frame_limit {
+            .Some(limit) => {
+                if app.time.frame_count >= limit {
+                    return executed
+                }
+            },
+            .None => {},
+        }
+        let _ = app.update()
+        executed = executed + 1
+    }
+    executed
+}
+
+/// Runs up to `count` deterministic frames with a fixed `dt_ns` step (respecting `frame_limit` and `should_exit`).
+/// Returns the number of frames actually executed.
+pub fn App.run_frames_fixed_dt(mut app: App, count: u64, dt_ns: u64) -> u64 {
+    let executed: u64 = 0
+    for _ in 0..count {
+        if app.should_exit {
+            return executed
+        }
+        match app.frame_limit {
+            .Some(limit) => {
+                if app.time.frame_count >= limit {
+                    return executed
+                }
+            },
+            .None => {},
+        }
+        let _ = app.update_with_delta_ns(dt_ns)
+        executed = executed + 1
+    }
+    executed
+}

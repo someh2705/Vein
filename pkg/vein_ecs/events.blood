@@ -1,0 +1,306 @@
+namespace vein_ecs
+
+/// Double-buffered frame message queue (Bevy 0.17–0.20 buffered messages).
+///
+/// Calling `swap_buffers()` once per frame keeps every sent message visible for
+/// two full frames regardless of system execution order.
+pub struct MessageQueue<T> {
+    priv a: Vec<T>,
+    priv b: Vec<T>,
+    priv cur_is_a: bool,
+}
+
+/// Creates an empty double-buffered message queue.
+pub fn MessageQueue.new<T>() -> MessageQueue<T> {
+    MessageQueue {
+        a: Vec.new<T>(),
+        b: Vec.new<T>(),
+        cur_is_a: true,
+    }
+}
+
+/// Enqueues `msg` into the current frame buffer.
+pub fn MessageQueue.send<T>(mut q: MessageQueue<T>, move msg: T) {
+    if q.cur_is_a {
+        q.a.push(move msg)
+    } else {
+        q.b.push(move msg)
+    }
+}
+
+/// Returns a cloned snapshot of all live messages in chronological order (`previous` then `current`).
+pub fn MessageQueue.read<T: std.Clone>(q: MessageQueue<T>) -> Vec<T> {
+    let out = Vec.with_capacity<T>(q.a.len() + q.b.len())
+    if q.cur_is_a {
+        for msg in q.b {
+            out.push(msg.clone())
+        }
+        for msg in q.a {
+            out.push(msg.clone())
+        }
+    } else {
+        for msg in q.a {
+            out.push(msg.clone())
+        }
+        for msg in q.b {
+            out.push(msg.clone())
+        }
+    }
+    out
+}
+
+/// Borrows the previous frame's messages without cloning.
+pub fn MessageQueue.read_previous<T>(q: MessageQueue<T>) -> [T] {
+    if q.cur_is_a { q.b.view_of() } else { q.a.view_of() }
+}
+
+/// Borrows the current frame's messages without cloning.
+pub fn MessageQueue.read_current<T>(q: MessageQueue<T>) -> [T] {
+    if q.cur_is_a { q.a.view_of() } else { q.b.view_of() }
+}
+
+/// Iterates over all live messages (`previous` then `current`) without cloning.
+pub fn MessageQueue.for_each<T>(q: MessageQueue<T>, f: |T| -> ()) {
+    if q.cur_is_a {
+        for msg in q.b { f(msg) }
+        for msg in q.a { f(msg) }
+    } else {
+        for msg in q.a { f(msg) }
+        for msg in q.b { f(msg) }
+    }
+}
+
+/// Advances the double buffer: clears the old `previous` buffer and swaps roles in O(1).
+pub fn MessageQueue.swap_buffers<T>(mut q: MessageQueue<T>) {
+    if q.cur_is_a {
+        q.b.clear()
+        q.cur_is_a = false
+    } else {
+        q.a.clear()
+        q.cur_is_a = true
+    }
+}
+
+/// Returns the total number of live messages across both buffers.
+pub fn MessageQueue.len<T>(q: MessageQueue<T>) -> u64 {
+    q.a.len() + q.b.len()
+}
+
+/// Returns the number of messages in the current frame buffer.
+pub fn MessageQueue.current_len<T>(q: MessageQueue<T>) -> u64 {
+    if q.cur_is_a { q.a.len() } else { q.b.len() }
+}
+
+/// Returns the number of messages in the previous frame buffer.
+pub fn MessageQueue.previous_len<T>(q: MessageQueue<T>) -> u64 {
+    if q.cur_is_a { q.b.len() } else { q.a.len() }
+}
+
+/// Returns `true` if both buffers are empty.
+pub fn MessageQueue.is_empty<T>(q: MessageQueue<T>) -> bool {
+    q.a.is_empty() && q.b.is_empty()
+}
+
+/// Clears both message buffers immediately.
+pub fn MessageQueue.clear<T>(mut q: MessageQueue<T>) {
+    q.a.clear()
+    q.b.clear()
+}
+
+/// Immediate ECS lifecycle event dispatched to observers (Bevy 0.17–0.20).
+///
+/// `OnReady` fires bottom-up (children before parent) via `World.mark_ready_subtree`.
+@derive(Copy, Eq, Show)
+pub enum LifecycleEvent {
+    OnAdd { entity: Entity, component: u32 },
+    OnRemove { entity: Entity, component: u32 },
+    OnReady { entity: Entity },
+    OnDespawn { entity: Entity },
+    Custom { event_id: u32, entity: Entity, payload: u64 },
+}
+
+/// Returns the target `Entity` associated with `ev`.
+pub fn LifecycleEvent.entity(ev: LifecycleEvent) -> Entity {
+    match ev {
+        .OnAdd { entity, .. } => entity,
+        .OnRemove { entity, .. } => entity,
+        .OnReady { entity } => entity,
+        .OnDespawn { entity } => entity,
+        .Custom { entity, .. } => entity,
+    }
+}
+
+/// Returns a numeric kind tag for quick grouping/filtering.
+pub fn LifecycleEvent.kind_tag(ev: LifecycleEvent) -> u32 {
+    match ev {
+        .OnAdd { .. } => 0,
+        .OnRemove { .. } => 1,
+        .OnReady { .. } => 2,
+        .OnDespawn { .. } => 3,
+        .Custom { .. } => 4,
+    }
+}
+
+/// Declarative filter matching subsets of `LifecycleEvent`.
+@derive(Copy, Eq, Show)
+pub enum EventFilter {
+    All,
+    OnAddAny,
+    OnAddComponent(u32),
+    OnRemoveAny,
+    OnRemoveComponent(u32),
+    OnReady,
+    OnDespawn,
+    Custom(u32),
+}
+
+/// Returns `true` if `ev` satisfies `filter`.
+pub fn EventFilter.matches(f: EventFilter, ev: LifecycleEvent) -> bool {
+    match (f, ev) {
+        (.All, _) => true,
+        (.OnAddAny, .OnAdd { .. }) => true,
+        (.OnAddComponent(want), .OnAdd { component, .. }) => want == component,
+        (.OnRemoveAny, .OnRemove { .. }) => true,
+        (.OnRemoveComponent(want), .OnRemove { component, .. }) => want == component,
+        (.OnReady, .OnReady { .. }) => true,
+        (.OnDespawn, .OnDespawn { .. }) => true,
+        (.Custom(want), .Custom { event_id, .. }) => want == event_id,
+        _ => false,
+    }
+}
+
+/// Registered stateless observer entry (Blood stored `fn` pointers cannot capture).
+@derive(Copy)
+pub struct ObserverEntry {
+    pub filter: EventFilter,
+    pub callback: fn(LifecycleEvent) -> (),
+}
+
+/// Registry of lifecycle observers paired with an ordered log of all triggered events.
+pub struct ObserverRegistry {
+    priv observers: Vec<ObserverEntry>,
+    priv fired_log: Vec<LifecycleEvent>,
+}
+
+/// Creates an empty observer registry.
+pub fn ObserverRegistry.new() -> ObserverRegistry {
+    ObserverRegistry {
+        observers: Vec.new<ObserverEntry>(),
+        fired_log: Vec.new<LifecycleEvent>(),
+    }
+}
+
+/// Registers an observer with a custom `EventFilter`. Returns its registration index.
+pub fn ObserverRegistry.observe(mut reg: ObserverRegistry, filter: EventFilter, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    let idx = reg.observers.len()
+    reg.observers.push(ObserverEntry { filter, callback })
+    idx
+}
+
+/// Registers an observer receiving every lifecycle event.
+pub fn ObserverRegistry.observe_all(mut reg: ObserverRegistry, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    reg.observe(.All, callback)
+}
+
+/// Registers an observer for `OnReady` events.
+pub fn ObserverRegistry.observe_ready(mut reg: ObserverRegistry, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    reg.observe(.OnReady, callback)
+}
+
+/// Registers an observer for `OnAdd` events on a specific component ID.
+pub fn ObserverRegistry.observe_add(mut reg: ObserverRegistry, component: u32, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    reg.observe(.OnAddComponent(component), callback)
+}
+
+/// Registers an observer for `OnRemove` events on a specific component ID.
+pub fn ObserverRegistry.observe_remove(mut reg: ObserverRegistry, component: u32, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    reg.observe(.OnRemoveComponent(component), callback)
+}
+
+/// Registers an observer for `OnDespawn` events.
+pub fn ObserverRegistry.observe_despawn(mut reg: ObserverRegistry, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    reg.observe(.OnDespawn, callback)
+}
+
+/// Registers an observer for `Custom` events with a specific `event_id`.
+pub fn ObserverRegistry.observe_custom(mut reg: ObserverRegistry, event_id: u32, callback: fn(LifecycleEvent) -> ()) -> u64 {
+    reg.observe(.Custom(event_id), callback)
+}
+
+/// Records `ev` in the trigger log and invokes every matching observer in registration order.
+pub fn ObserverRegistry.trigger(mut reg: ObserverRegistry, ev: LifecycleEvent) {
+    reg.fired_log.push(ev)
+    for i in 0..reg.observers.len() {
+        let entry = reg.observers[i]
+        if entry.filter.matches(ev) {
+            let cb = entry.callback
+            cb(ev)
+        }
+    }
+}
+
+/// Returns the number of registered observers.
+pub fn ObserverRegistry.observer_count(reg: ObserverRegistry) -> u64 {
+    reg.observers.len()
+}
+
+/// Returns a read-only view of all fired events recorded so far in exact trigger order.
+pub fn ObserverRegistry.log_view(reg: ObserverRegistry) -> [LifecycleEvent] {
+    reg.fired_log.view_of()
+}
+
+/// Clears the recorded trigger log without removing observers.
+pub fn ObserverRegistry.clear_log(mut reg: ObserverRegistry) {
+    reg.fired_log.clear()
+}
+
+/// Stateful event queue recording lifecycle events in exact trigger order.
+/// Allows systems and tests to inspect event ordering without capturing closures.
+pub struct EventSink {
+    priv events: Vec<LifecycleEvent>,
+}
+
+/// Creates an empty `EventSink`.
+pub fn EventSink.new() -> EventSink {
+    EventSink { events: Vec.new<LifecycleEvent>() }
+}
+
+/// Appends `ev` to the sink.
+pub fn EventSink.push(mut s: EventSink, ev: LifecycleEvent) {
+    s.events.push(ev)
+}
+
+/// Returns a read-only view of queued events in exact trigger order.
+pub fn EventSink.view(s: EventSink) -> [LifecycleEvent] {
+    s.events.view_of()
+}
+
+/// Drains and returns all queued events in exact trigger order.
+pub fn EventSink.drain(mut s: EventSink) -> Vec<LifecycleEvent> {
+    std.mem.replace(mut s.events, Vec.new<LifecycleEvent>())
+}
+
+/// Drains queued events and dispatches them into `observers` in exact order.
+pub fn EventSink.drain_into(mut s: EventSink, mut observers: ObserverRegistry) -> u64 {
+    let drained = s.drain()
+    let count = drained.len()
+    for ev in drained {
+        observers.trigger(ev)
+    }
+    count
+}
+
+/// Returns the number of queued events.
+pub fn EventSink.len(s: EventSink) -> u64 {
+    s.events.len()
+}
+
+/// Returns `true` if no events are queued.
+pub fn EventSink.is_empty(s: EventSink) -> bool {
+    s.events.is_empty()
+}
+
+/// Clears all queued events.
+pub fn EventSink.clear(mut s: EventSink) {
+    s.events.clear()
+}

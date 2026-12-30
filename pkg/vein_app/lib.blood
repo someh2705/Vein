@@ -1,0 +1,4 @@
+namespace vein_app
+
+/// Version string for vein_app.
+pub fn version() -> str { "0.1.0" }

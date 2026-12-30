@@ -1,0 +1,168 @@
+namespace vein_ecs
+
+/// Metadata describing a registered component type.
+pub struct ComponentMeta {
+    pub id: u32,
+    pub name: str,
+}
+
+/// Declarative registry mapping component names/IDs and Bevy 0.15–0.20 required-component edges.
+///
+/// Replaces legacy `Bundle` definitions with composable dependency edges resolved transitively
+/// in dependency order (deepest requirement first) with cycle protection.
+pub struct ComponentRegistry {
+    priv next_id: u32,
+    priv by_name: std.Map<str, u32>,
+    priv metas: std.Map<u32, ComponentMeta>,
+    priv edges: std.Map<u32, Vec<u32>>,
+    priv empty: Vec<u32>,
+}
+
+/// Creates an empty component registry.
+pub fn ComponentRegistry.new() -> ComponentRegistry {
+    ComponentRegistry {
+        next_id: 0,
+        by_name: std.Map.new<str, u32>(),
+        metas: std.Map.new<u32, ComponentMeta>(),
+        edges: std.Map.new<u32, Vec<u32>>(),
+        empty: Vec.new<u32>(),
+    }
+}
+
+/// Registers a component by name, returning its existing ID if already registered.
+pub fn ComponentRegistry.register(mut r: ComponentRegistry, name: str) -> u32 {
+    if r.by_name.get_view_str(name) is .Some(existing) {
+        return existing
+    }
+    let id = r.next_id
+    r.next_id = r.next_id + 1
+    r.by_name.insert(name.clone(), id)
+    r.metas.insert(id, ComponentMeta { id, name: name.clone() })
+    id
+}
+
+/// Registers a component with an explicit `id`. Returns `false` if `id` is already taken
+/// by a component with a different name.
+pub fn ComponentRegistry.register_with_id(mut r: ComponentRegistry, id: u32, name: str) -> bool {
+    if r.metas.get_view(id) is .Some(existing) {
+        return existing.name == name
+    }
+    if r.by_name.contains_str(name) {
+        return false
+    }
+    if id >= r.next_id {
+        r.next_id = id + 1
+    }
+    r.by_name.insert(name.clone(), id)
+    r.metas.insert(id, ComponentMeta { id, name: name.clone() })
+    true
+}
+
+/// Looks up a component's ID by name.
+pub fn ComponentRegistry.id_of(r: ComponentRegistry, name: str) -> Option<u32> {
+    match r.by_name.get_view_str(name) {
+        .Some(id) => .Some(id),
+        .None => .None,
+    }
+}
+
+/// Looks up a component's name by ID.
+pub fn ComponentRegistry.name_of(r: ComponentRegistry, id: u32) -> Option<str> {
+    match r.metas.get_view(id) {
+        .Some(meta) => .Some(meta.name.clone()),
+        .None => .None,
+    }
+}
+
+/// Returns metadata for `id`, or `None` if unregistered.
+pub fn ComponentRegistry.meta_of(r: ComponentRegistry, id: u32) -> Option<ComponentMeta> {
+    match r.metas.get_view(id) {
+        .Some(meta) => .Some(ComponentMeta { id: meta.id, name: meta.name.clone() }),
+        .None => .None,
+    }
+}
+
+/// Returns the number of registered components.
+pub fn ComponentRegistry.len(r: ComponentRegistry) -> u64 {
+    r.metas.len()
+}
+
+/// Declares that `component_id` requires `required_id`.
+///
+/// Rejects self-requirement (`component_id == required_id`). Duplicate edges are ignored
+/// idempotently and return `true`.
+pub fn ComponentRegistry.require(mut r: ComponentRegistry, component_id: u32, required_id: u32) -> bool {
+    if component_id == required_id {
+        return false
+    }
+    let existed = r.edges.modify(component_id) { mut list =>
+        for existing in list {
+            if existing == required_id {
+                return
+            }
+        }
+        list.push(required_id)
+    }
+    if !existed {
+        let list = Vec.new<u32>()
+        list.push(required_id)
+        r.edges.insert(component_id, move list)
+    }
+    true
+}
+
+/// Returns the direct required components declared for `component_id`.
+pub fn ComponentRegistry.direct_required(r: ComponentRegistry, component_id: u32) -> [u32] {
+    match r.edges.get_view(component_id) {
+        .Some(list) => list.view_of(),
+        .None => r.empty.view_of(),
+    }
+}
+
+priv fn dfs_resolve(
+    edges: std.Map<u32, Vec<u32>>,
+    node: u32,
+    root: u32,
+    mut state: std.Map<u32, u8>,
+    mut out: Vec<u32>,
+    mut saw_cycle: bool,
+) {
+    if state.get_view(node) is .Some(s_view) {
+        if s_view == 1u8 {
+            saw_cycle = true
+        }
+        return
+    }
+    state.insert(node, 1u8)
+    if edges.get_view(node) is .Some(deps) {
+        for dep in deps {
+            dfs_resolve(edges, dep, root, mut state, mut out, mut saw_cycle)
+        }
+    }
+    state.insert(node, 2u8)
+    if node != root {
+        out.push(node)
+    }
+}
+
+/// Resolves the transitive closure of components required by `component_id` in
+/// dependency order (deepest requirement first, excluding `component_id` itself).
+///
+/// Cycle-protected: if requirement edges contain a cycle, traversal terminates cleanly
+/// without infinite recursion or duplicate entries.
+pub fn ComponentRegistry.resolve_required(r: ComponentRegistry, component_id: u32) -> Vec<u32> {
+    let state = std.Map.new<u32, u8>()
+    let out = Vec.new<u32>()
+    let saw_cycle = false
+    dfs_resolve(r.edges, component_id, component_id, mut state, mut out, mut saw_cycle)
+    out
+}
+
+/// Returns `true` if a cycle is reachable along requirement edges starting from `component_id`.
+pub fn ComponentRegistry.has_cycle_from(r: ComponentRegistry, component_id: u32) -> bool {
+    let state = std.Map.new<u32, u8>()
+    let out = Vec.new<u32>()
+    let saw_cycle = false
+    dfs_resolve(r.edges, component_id, component_id, mut state, mut out, mut saw_cycle)
+    saw_cycle
+}

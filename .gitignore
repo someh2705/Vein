@@ -1,0 +1,50 @@
+# Blood build artifacts & caches
+.cache/
+.blood/
+blood-out/
+target/
+build/
+out/
+dist/
+
+# Compiled objects, IR, binaries & debug symbols
+*.o
+*.obj
+*.ll
+*.bc
+*.s
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.wasm
+*.dSYM/
+*.pdb
+/orbit_sim
+/examples/orbit_sim/orbit_sim
+
+# Compiler profiling & temporary traces
+*.prof
+*.trace.json
+self-profile*.json
+
+# Temporary benchmark scratch files
+*.bench.tmp
+bench*.tmp
+bench_results*.tmp
+scripts/*.tmp
+scripts/.bench_*
+tmp/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+*.swn
+*.bak
+.vscode/
+.idea/
+.zed/

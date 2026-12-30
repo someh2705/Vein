@@ -1,0 +1,214 @@
+namespace vein_math
+
+/// Local 3D transform composed of translation, rotation, and scale (Bevy right-handed Y-up, `-Z` forward).
+@derive(Copy, Show)
+pub struct Transform {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+/// World-space 3D affine transform stored as a precomputed column-major `Mat4`.
+@derive(Copy, Show)
+pub struct GlobalTransform {
+    pub matrix: Mat4,
+}
+
+/// SoA-ready 2D transform component.
+@derive(Copy, std.SoA)
+pub struct Transform2D {
+    pub x: f32,
+    pub y: f32,
+    pub angle: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+}
+
+/// SoA-ready 2D linear and angular velocity component.
+@derive(Copy, std.SoA)
+pub struct Velocity2D {
+    pub vx: f32,
+    pub vy: f32,
+    pub omega: f32,
+}
+
+/// SoA-ready 2D rigid-body kinematic state for cache-friendly batch integration.
+@derive(Copy, std.SoA)
+pub struct BodyState2D {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub angle: f32,
+    pub omega: f32,
+}
+
+/// Returns the identity `Transform` (zero translation, identity rotation, unit scale).
+pub fn Transform.identity() -> Transform {
+    Transform {
+        translation: Vec3.zero(),
+        rotation: Quat.identity(),
+        scale: Vec3.one(),
+    }
+}
+
+/// Creates a `Transform` with translation `(x, y, z)`, identity rotation, and unit scale.
+pub fn Transform.from_xyz(x: f32, y: f32, z: f32) -> Transform {
+    Transform {
+        translation: Vec3.new(x, y, z),
+        rotation: Quat.identity(),
+        scale: Vec3.one(),
+    }
+}
+
+/// Creates a `Transform` with the given translation.
+pub fn Transform.from_translation(translation: Vec3) -> Transform {
+    Transform {
+        translation,
+        rotation: Quat.identity(),
+        scale: Vec3.one(),
+    }
+}
+
+/// Creates a `Transform` with the given rotation.
+pub fn Transform.from_rotation(rotation: Quat) -> Transform {
+    Transform {
+        translation: Vec3.zero(),
+        rotation,
+        scale: Vec3.one(),
+    }
+}
+
+/// Creates a `Transform` with the given scale.
+pub fn Transform.from_scale(scale: Vec3) -> Transform {
+    Transform {
+        translation: Vec3.zero(),
+        rotation: Quat.identity(),
+        scale,
+    }
+}
+
+/// Computes the column-major affine matrix for this transform.
+pub fn Transform.compute_matrix(t: Transform) -> Mat4 {
+    Mat4.from_scale_rotation_translation(t.scale, t.rotation, t.translation)
+}
+
+/// Transforms a point from local space to parent/world space.
+pub fn Transform.transform_point(t: Transform, p: Vec3) -> Vec3 {
+    let scaled = t.scale.mul_comp(p)
+    let rotated = t.rotation.rotate_vec3(scaled)
+    t.translation.add(rotated)
+}
+
+/// Composes `self` (parent) followed by `rhs` (child) in TRS form.
+pub fn Transform.mul_transform(t: Transform, rhs: Transform) -> Transform {
+    Transform {
+        translation: t.transform_point(rhs.translation),
+        rotation: t.rotation.mul(rhs.rotation),
+        scale: t.scale.mul_comp(rhs.scale),
+    }
+}
+
+/// Returns the local forward direction (`-Z` rotated by `t.rotation`).
+pub fn Transform.forward(t: Transform) -> Vec3 {
+    t.rotation.rotate_vec3(Vec3.new(0.0f32, 0.0f32, -1.0f32))
+}
+
+/// Returns the local right direction (`+X` rotated by `t.rotation`).
+pub fn Transform.right(t: Transform) -> Vec3 {
+    t.rotation.rotate_vec3(Vec3.unit_x())
+}
+
+/// Returns the local up direction (`+Y` rotated by `t.rotation`).
+pub fn Transform.up(t: Transform) -> Vec3 {
+    t.rotation.rotate_vec3(Vec3.unit_y())
+}
+
+/// Returns `true` when translation, rotation, and scale match within `eps`.
+pub fn Transform.approx_eq(a: Transform, b: Transform, eps: f32) -> bool {
+    a.translation.approx_eq(b.translation, eps)
+        && a.rotation.approx_eq(b.rotation, eps)
+        && a.scale.approx_eq(b.scale, eps)
+}
+
+/// Returns the identity `GlobalTransform`.
+pub fn GlobalTransform.identity() -> GlobalTransform {
+    GlobalTransform { matrix: Mat4.identity() }
+}
+
+/// Builds a `GlobalTransform` from a local `Transform`.
+pub fn GlobalTransform.from_transform(t: Transform) -> GlobalTransform {
+    GlobalTransform { matrix: t.compute_matrix() }
+}
+
+/// Wraps an existing `Mat4` as a `GlobalTransform`.
+pub fn GlobalTransform.from_matrix(matrix: Mat4) -> GlobalTransform {
+    GlobalTransform { matrix }
+}
+
+/// Multiplies this `GlobalTransform` by a child `Transform`.
+pub fn GlobalTransform.mul_transform(g: GlobalTransform, child: Transform) -> GlobalTransform {
+    GlobalTransform { matrix: g.matrix.mul_mat4(child.compute_matrix()) }
+}
+
+/// Extracts the world-space translation component from `g`.
+pub fn GlobalTransform.translation(g: GlobalTransform) -> Vec3 {
+    g.matrix.w_axis.truncate()
+}
+
+/// Transforms a point from local space into world space.
+pub fn GlobalTransform.transform_point(g: GlobalTransform, p: Vec3) -> Vec3 {
+    g.matrix.transform_point3(p)
+}
+
+/// Returns `true` when the underlying matrices match within `eps`.
+pub fn GlobalTransform.approx_eq(a: GlobalTransform, b: GlobalTransform, eps: f32) -> bool {
+    a.matrix.approx_eq(b.matrix, eps)
+}
+
+/// Returns the identity `Transform2D`.
+pub fn Transform2D.identity() -> Transform2D {
+    Transform2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        angle: 0.0f32,
+        scale_x: 1.0f32,
+        scale_y: 1.0f32,
+    }
+}
+
+/// Returns the zero `Velocity2D`.
+pub fn Velocity2D.zero() -> Velocity2D {
+    Velocity2D { vx: 0.0f32, vy: 0.0f32, omega: 0.0f32 }
+}
+
+/// Integrates all 2D bodies stored in Structure-of-Arrays layout in place using disjoint column slices.
+pub fn step_bodies_soa(mut bodies: BodyState2D.SoA, dt: f32) {
+    let cols = bodies.view_of_mut()
+    let n = cols.x.len()
+    for i in 0..n {
+        cols.x[i] = cols.x[i] + cols.vx[i] * dt
+    }
+    for i in 0..n {
+        cols.y[i] = cols.y[i] + cols.vy[i] * dt
+    }
+    for i in 0..n {
+        cols.angle[i] = cols.angle[i] + cols.omega[i] * dt
+    }
+}
+
+/// Integrates all 2D bodies stored in Array-of-Structures layout in place.
+pub fn step_bodies_aos(mut bodies: Vec<BodyState2D>, dt: f32) {
+    let n = bodies.len()
+    for i in 0..n {
+        let b = bodies[i]
+        bodies[i] = BodyState2D {
+            x: b.x + b.vx * dt,
+            y: b.y + b.vy * dt,
+            vx: b.vx,
+            vy: b.vy,
+            angle: b.angle + b.omega * dt,
+            omega: b.omega,
+        }
+    }
+}

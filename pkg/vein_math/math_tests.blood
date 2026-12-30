@@ -1,0 +1,420 @@
+namespace vein_math
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    raw.to_f32() * scale
+}
+
+priv fn draw_vec3(mut t: std.Tape) -> Vec3 {
+    Vec3.new(
+        draw_f32_scaled(mut t, -1000, 1000, 0.01f32),
+        draw_f32_scaled(mut t, -1000, 1000, 0.01f32),
+        draw_f32_scaled(mut t, -1000, 1000, 0.01f32),
+    )
+}
+
+priv fn draw_unit_quat(mut t: std.Tape) -> Quat {
+    let raw_axis = Vec3.new(
+        draw_f32_scaled(mut t, -100, 100, 0.01f32),
+        draw_f32_scaled(mut t, -100, 100, 0.01f32),
+        draw_f32_scaled(mut t, -100, 100, 0.01f32),
+    )
+    let axis = if raw_axis.length_sq() < 1.0e-4f32 {
+        Vec3.unit_y()
+    } else {
+        raw_axis.normalize()
+    }
+    let angle = draw_f32_scaled(mut t, -628, 628, 0.01f32)
+    Quat.from_axis_angle(axis, angle)
+}
+
+priv fn draw_uniform_transform(mut t: std.Tape) -> Transform {
+    let s = draw_f32_scaled(mut t, 25, 400, 0.01f32)
+    Transform {
+        translation: draw_vec3(mut t),
+        rotation: draw_unit_quat(mut t),
+        scale: Vec3.splat(s),
+    }
+}
+
+test "version string" {
+    assert version() == "0.1.0"
+}
+
+test "vec2 constructors and basic ops" {
+    assert Vec2.zero().approx_eq(Vec2.new(0.0f32, 0.0f32), 0.0f32)
+    assert Vec2.one().approx_eq(Vec2.new(1.0f32, 1.0f32), 0.0f32)
+    assert Vec2.splat(3.5f32).approx_eq(Vec2.new(3.5f32, 3.5f32), 0.0f32)
+    assert Vec2.unit_x().approx_eq(Vec2.new(1.0f32, 0.0f32), 0.0f32)
+    assert Vec2.unit_y().approx_eq(Vec2.new(0.0f32, 1.0f32), 0.0f32)
+
+    let a = Vec2.new(2.0f32, -3.0f32)
+    let b = Vec2.new(-5.0f32, 7.0f32)
+    assert a.add(b).approx_eq(Vec2.new(-3.0f32, 4.0f32), DEFAULT_EPSILON)
+    assert a.sub(b).approx_eq(Vec2.new(7.0f32, -10.0f32), DEFAULT_EPSILON)
+    assert a.mul_scalar(3.0f32).approx_eq(Vec2.new(6.0f32, -9.0f32), DEFAULT_EPSILON)
+    assert a.div_scalar(2.0f32).approx_eq(Vec2.new(1.0f32, -1.5f32), DEFAULT_EPSILON)
+    assert a.mul_comp(b).approx_eq(Vec2.new(-10.0f32, -21.0f32), DEFAULT_EPSILON)
+    assert a.neg().approx_eq(Vec2.new(-2.0f32, 3.0f32), DEFAULT_EPSILON)
+    assert approx_f32(a.dot(b), -31.0f32, DEFAULT_EPSILON)
+}
+
+test "vec2 length normalize distance lerp perp from_angle" {
+    let v = Vec2.new(3.0f32, 4.0f32)
+    assert approx_f32(v.length_sq(), 25.0f32, DEFAULT_EPSILON)
+    assert approx_f32(v.length(), 5.0f32, DEFAULT_EPSILON)
+    let n = v.normalize()
+    assert approx_f32(n.length(), 1.0f32, DEFAULT_EPSILON)
+    assert n.approx_eq(Vec2.new(0.6f32, 0.8f32), DEFAULT_EPSILON)
+    assert Vec2.zero().normalize_or_zero().approx_eq(Vec2.zero(), 0.0f32)
+    assert v.normalize_or_zero().approx_eq(n, DEFAULT_EPSILON)
+    assert approx_f32(Vec2.new(1.0f32, 1.0f32).distance(Vec2.new(4.0f32, 5.0f32)), 5.0f32, DEFAULT_EPSILON)
+    assert Vec2.zero().lerp(Vec2.new(10.0f32, 20.0f32), 0.25f32).approx_eq(Vec2.new(2.5f32, 5.0f32), DEFAULT_EPSILON)
+
+    let p = v.perp()
+    assert p.approx_eq(Vec2.new(-4.0f32, 3.0f32), DEFAULT_EPSILON)
+    assert approx_f32(v.dot(p), 0.0f32, DEFAULT_EPSILON)
+
+    assert Vec2.from_angle(0.0f32).approx_eq(Vec2.unit_x(), DEFAULT_EPSILON)
+    assert Vec2.from_angle(std.f32.HALF_PI).approx_eq(Vec2.unit_y(), 1.0e-5f32)
+    assert Vec2.from_angle(std.f32.PI).approx_eq(Vec2.unit_x().neg(), 1.0e-5f32)
+}
+
+test "vec3 constructors ops and cross product" {
+    assert Vec3.zero().approx_eq(Vec3.new(0.0f32, 0.0f32, 0.0f32), 0.0f32)
+    assert Vec3.one().approx_eq(Vec3.new(1.0f32, 1.0f32, 1.0f32), 0.0f32)
+    assert Vec3.splat(-2.0f32).approx_eq(Vec3.new(-2.0f32, -2.0f32, -2.0f32), 0.0f32)
+    assert Vec3.unit_x().cross(Vec3.unit_y()).approx_eq(Vec3.unit_z(), DEFAULT_EPSILON)
+    assert Vec3.unit_y().cross(Vec3.unit_z()).approx_eq(Vec3.unit_x(), DEFAULT_EPSILON)
+    assert Vec3.unit_z().cross(Vec3.unit_x()).approx_eq(Vec3.unit_y(), DEFAULT_EPSILON)
+    assert Vec3.unit_y().cross(Vec3.unit_x()).approx_eq(Vec3.unit_z().neg(), DEFAULT_EPSILON)
+
+    let a = Vec3.new(1.0f32, 2.0f32, 3.0f32)
+    let b = Vec3.new(4.0f32, -5.0f32, 6.0f32)
+    assert a.add(b).approx_eq(Vec3.new(5.0f32, -3.0f32, 9.0f32), DEFAULT_EPSILON)
+    assert a.sub(b).approx_eq(Vec3.new(-3.0f32, 7.0f32, -3.0f32), DEFAULT_EPSILON)
+    assert a.mul_scalar(2.0f32).approx_eq(Vec3.new(2.0f32, 4.0f32, 6.0f32), DEFAULT_EPSILON)
+    assert a.div_scalar(2.0f32).approx_eq(Vec3.new(0.5f32, 1.0f32, 1.5f32), DEFAULT_EPSILON)
+    assert a.mul_comp(b).approx_eq(Vec3.new(4.0f32, -10.0f32, 18.0f32), DEFAULT_EPSILON)
+    assert a.neg().approx_eq(Vec3.new(-1.0f32, -2.0f32, -3.0f32), DEFAULT_EPSILON)
+    assert approx_f32(a.dot(b), 12.0f32, DEFAULT_EPSILON)
+}
+
+test "vec3 normalize_or_zero distance lerp truncate extend" {
+    let v = Vec3.new(2.0f32, 3.0f32, 6.0f32)
+    assert approx_f32(v.length_sq(), 49.0f32, DEFAULT_EPSILON)
+    assert approx_f32(v.length(), 7.0f32, DEFAULT_EPSILON)
+    assert approx_f32(v.normalize().length(), 1.0f32, DEFAULT_EPSILON)
+    assert Vec3.zero().normalize_or_zero().approx_eq(Vec3.zero(), 0.0f32)
+    assert approx_f32(v.distance(Vec3.zero()), 7.0f32, DEFAULT_EPSILON)
+    assert Vec3.zero().lerp(v, 0.5f32).approx_eq(Vec3.new(1.0f32, 1.5f32, 3.0f32), DEFAULT_EPSILON)
+    assert v.truncate().approx_eq(Vec2.new(2.0f32, 3.0f32), 0.0f32)
+    assert v.extend(9.0f32).approx_eq(Vec4.new(2.0f32, 3.0f32, 6.0f32, 9.0f32), 0.0f32)
+    assert Vec2.new(2.0f32, 3.0f32).extend(6.0f32).approx_eq(v, 0.0f32)
+}
+
+test "vec4 constructors ops dot normalize lerp truncate" {
+    assert Vec4.zero().approx_eq(Vec4.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), 0.0f32)
+    assert Vec4.one().approx_eq(Vec4.new(1.0f32, 1.0f32, 1.0f32, 1.0f32), 0.0f32)
+    assert Vec4.splat(4.0f32).approx_eq(Vec4.new(4.0f32, 4.0f32, 4.0f32, 4.0f32), 0.0f32)
+    assert Vec4.unit_x().approx_eq(Vec4.new(1.0f32, 0.0f32, 0.0f32, 0.0f32), 0.0f32)
+    assert Vec4.unit_y().approx_eq(Vec4.new(0.0f32, 1.0f32, 0.0f32, 0.0f32), 0.0f32)
+    assert Vec4.unit_z().approx_eq(Vec4.new(0.0f32, 0.0f32, 1.0f32, 0.0f32), 0.0f32)
+    assert Vec4.unit_w().approx_eq(Vec4.new(0.0f32, 0.0f32, 0.0f32, 1.0f32), 0.0f32)
+
+    let a = Vec4.new(1.0f32, 2.0f32, 2.0f32, 4.0f32)
+    let b = Vec4.new(2.0f32, -1.0f32, 0.0f32, 3.0f32)
+    assert approx_f32(a.length_sq(), 25.0f32, DEFAULT_EPSILON)
+    assert approx_f32(a.length(), 5.0f32, DEFAULT_EPSILON)
+    assert approx_f32(a.normalize().length(), 1.0f32, DEFAULT_EPSILON)
+    assert Vec4.zero().normalize_or_zero().approx_eq(Vec4.zero(), 0.0f32)
+    assert a.add(b).approx_eq(Vec4.new(3.0f32, 1.0f32, 2.0f32, 7.0f32), DEFAULT_EPSILON)
+    assert a.sub(b).approx_eq(Vec4.new(-1.0f32, 3.0f32, 2.0f32, 1.0f32), DEFAULT_EPSILON)
+    assert a.mul_scalar(2.0f32).approx_eq(Vec4.new(2.0f32, 4.0f32, 4.0f32, 8.0f32), DEFAULT_EPSILON)
+    assert a.div_scalar(2.0f32).approx_eq(Vec4.new(0.5f32, 1.0f32, 1.0f32, 2.0f32), DEFAULT_EPSILON)
+    assert a.mul_comp(b).approx_eq(Vec4.new(2.0f32, -2.0f32, 0.0f32, 12.0f32), DEFAULT_EPSILON)
+    assert a.neg().approx_eq(Vec4.new(-1.0f32, -2.0f32, -2.0f32, -4.0f32), DEFAULT_EPSILON)
+    assert approx_f32(a.dot(b), 12.0f32, DEFAULT_EPSILON)
+    assert approx_f32(a.distance(Vec4.zero()), 5.0f32, DEFAULT_EPSILON)
+    assert Vec4.zero().lerp(a, 0.5f32).approx_eq(Vec4.new(0.5f32, 1.0f32, 1.0f32, 2.0f32), DEFAULT_EPSILON)
+    assert a.truncate().approx_eq(Vec3.new(1.0f32, 2.0f32, 2.0f32), 0.0f32)
+}
+
+test "quat identity and axis rotations" {
+    let id = Quat.identity()
+    assert id.approx_eq(Quat.from_xyzw(0.0f32, 0.0f32, 0.0f32, 1.0f32), 0.0f32)
+    assert approx_f32(id.length(), 1.0f32, DEFAULT_EPSILON)
+    assert id.rotate_vec3(Vec3.new(1.0f32, 2.0f32, 3.0f32)).approx_eq(Vec3.new(1.0f32, 2.0f32, 3.0f32), DEFAULT_EPSILON)
+
+    // Right-handed 90-degree rotations.
+    let rx = Quat.from_rotation_x(std.f32.HALF_PI)
+    assert rx.rotate_vec3(Vec3.unit_y()).approx_eq(Vec3.unit_z(), 1.0e-5f32)
+    let ry = Quat.from_rotation_y(std.f32.HALF_PI)
+    assert ry.rotate_vec3(Vec3.unit_z()).approx_eq(Vec3.unit_x(), 1.0e-5f32)
+    let rz = Quat.from_rotation_z(std.f32.HALF_PI)
+    assert rz.rotate_vec3(Vec3.unit_x()).approx_eq(Vec3.unit_y(), 1.0e-5f32)
+
+    // Zero axis returns identity.
+    assert Quat.from_axis_angle(Vec3.zero(), 1.23f32).approx_eq(id, 0.0f32)
+    assert Quat.from_xyzw(0.0f32, 0.0f32, 0.0f32, 0.0f32).normalize_or_identity().approx_eq(id, 0.0f32)
+}
+
+test "quat mul conjugate inverse rotate_vec3" {
+    let q1 = Quat.from_rotation_y(std.f32.HALF_PI)
+    let q2 = Quat.from_rotation_x(std.f32.HALF_PI)
+    let composed = q1.mul(q2)
+    let p = Vec3.new(1.0f32, 2.0f32, 3.0f32)
+    let via_composed = composed.rotate_vec3(p)
+    let via_seq = q1.rotate_vec3(q2.rotate_vec3(p))
+    assert via_composed.approx_eq(via_seq, 1.0e-5f32)
+
+    assert q1.mul(q1.conjugate()).same_rotation(Quat.identity(), 1.0e-5f32)
+    assert q1.mul(q1.inverse()).same_rotation(Quat.identity(), 1.0e-5f32)
+
+    let unnorm = Quat.from_xyzw(0.0f32, 2.0f32, 0.0f32, 2.0f32)
+    assert approx_f32(unnorm.normalize().length(), 1.0f32, 1.0e-5f32)
+    assert unnorm.mul(unnorm.inverse()).approx_eq(Quat.identity(), 1.0e-5f32)
+}
+
+test "quat slerp and nlerp shortest path" {
+    let a = Quat.identity()
+    let b = Quat.from_rotation_y(std.f32.HALF_PI)
+    let half_expected = Quat.from_rotation_y(std.f32.HALF_PI * 0.5f32)
+    assert a.slerp(b, 0.0f32).same_rotation(a, 1.0e-5f32)
+    assert a.slerp(b, 1.0f32).same_rotation(b, 1.0e-5f32)
+    assert a.slerp(b, 0.5f32).same_rotation(half_expected, 1.0e-5f32)
+    assert a.nlerp(b, 0.5f32).same_rotation(half_expected, 1.0e-5f32)
+
+    // Negated quaternion encodes the same rotation; slerp must still take the shortest arc.
+    let neg_b = Quat.from_xyzw(-b.x, -b.y, -b.z, -b.w)
+    assert a.slerp(neg_b, 0.5f32).same_rotation(half_expected, 1.0e-5f32)
+
+    // Very close quaternions exercise the linear fallback branch.
+    let tiny = Quat.from_rotation_z(0.001f32)
+    assert a.slerp(tiny, 0.5f32).same_rotation(Quat.from_rotation_z(0.0005f32), 1.0e-5f32)
+}
+
+test "mat4 identity translation scale from_quat" {
+    let id = Mat4.identity()
+    let p = Vec3.new(3.0f32, -4.0f32, 5.0f32)
+    assert id.transform_point3(p).approx_eq(p, DEFAULT_EPSILON)
+    assert id.transform_vector3(p).approx_eq(p, DEFAULT_EPSILON)
+
+    let tr = Mat4.from_translation(Vec3.new(10.0f32, 20.0f32, 30.0f32))
+    assert tr.transform_point3(p).approx_eq(Vec3.new(13.0f32, 16.0f32, 35.0f32), DEFAULT_EPSILON)
+    assert tr.transform_vector3(p).approx_eq(p, DEFAULT_EPSILON)
+
+    let sc = Mat4.from_scale(Vec3.new(2.0f32, 3.0f32, 4.0f32))
+    assert sc.transform_point3(p).approx_eq(Vec3.new(6.0f32, -12.0f32, 20.0f32), DEFAULT_EPSILON)
+
+    let q = Quat.from_axis_angle(Vec3.new(1.0f32, 2.0f32, 3.0f32), 0.75f32)
+    let rm = Mat4.from_quat(q)
+    assert rm.transform_vector3(p).approx_eq(q.rotate_vec3(p), 1.0e-5f32)
+}
+
+test "mat4 srt mul_mat4 transform_point3 transform_vector3 transpose" {
+    let t = Vec3.new(5.0f32, -2.0f32, 8.0f32)
+    let r = Quat.from_rotation_y(std.f32.HALF_PI)
+    let s = Vec3.new(2.0f32, 3.0f32, 4.0f32)
+    let srt = Mat4.from_scale_rotation_translation(s, r, t)
+    let manual = Mat4.from_translation(t).mul_mat4(Mat4.from_quat(r).mul_mat4(Mat4.from_scale(s)))
+    assert srt.approx_eq(manual, 1.0e-5f32)
+
+    let m = Mat4.from_cols(
+        Vec4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32),
+        Vec4.new(5.0f32, 6.0f32, 7.0f32, 8.0f32),
+        Vec4.new(9.0f32, 10.0f32, 11.0f32, 12.0f32),
+        Vec4.new(13.0f32, 14.0f32, 15.0f32, 16.0f32),
+    )
+    let mt = m.transpose()
+    assert mt.x_axis.approx_eq(Vec4.new(1.0f32, 5.0f32, 9.0f32, 13.0f32), 0.0f32)
+    assert mt.w_axis.approx_eq(Vec4.new(4.0f32, 8.0f32, 12.0f32, 16.0f32), 0.0f32)
+    assert mt.transpose().approx_eq(m, 0.0f32)
+}
+
+test "transform basis vectors and point transform" {
+    let id = Transform.identity()
+    assert id.forward().approx_eq(Vec3.new(0.0f32, 0.0f32, -1.0f32), DEFAULT_EPSILON)
+    assert id.right().approx_eq(Vec3.unit_x(), DEFAULT_EPSILON)
+    assert id.up().approx_eq(Vec3.unit_y(), DEFAULT_EPSILON)
+
+    // Rotating +90 deg around +Y maps +X -> -Z and -Z -> -X.
+    let turned = Transform.from_rotation(Quat.from_rotation_y(std.f32.HALF_PI))
+    assert turned.forward().approx_eq(Vec3.new(-1.0f32, 0.0f32, 0.0f32), 1.0e-5f32)
+    assert turned.right().approx_eq(Vec3.new(0.0f32, 0.0f32, -1.0f32), 1.0e-5f32)
+    assert turned.up().approx_eq(Vec3.unit_y(), 1.0e-5f32)
+
+    let tr = Transform {
+        translation: Vec3.new(10.0f32, 0.0f32, 0.0f32),
+        rotation: Quat.from_rotation_z(std.f32.HALF_PI),
+        scale: Vec3.new(2.0f32, 2.0f32, 2.0f32),
+    }
+    let pt = Vec3.new(1.0f32, 0.0f32, 0.0f32)
+    assert tr.transform_point(pt).approx_eq(Vec3.new(10.0f32, 2.0f32, 0.0f32), 1.0e-5f32)
+    assert tr.compute_matrix().transform_point3(pt).approx_eq(Vec3.new(10.0f32, 2.0f32, 0.0f32), 1.0e-5f32)
+}
+
+test "transform mul_transform and global_transform" {
+    let parent = Transform {
+        translation: Vec3.new(1.0f32, 2.0f32, 3.0f32),
+        rotation: Quat.from_rotation_y(std.f32.HALF_PI),
+        scale: Vec3.splat(2.0f32),
+    }
+    let child = Transform.from_xyz(0.0f32, 0.0f32, 5.0f32)
+    let world_t = parent.mul_transform(child)
+    let world_g = GlobalTransform.from_transform(parent).mul_transform(child)
+    assert world_g.approx_eq(GlobalTransform.from_transform(world_t), 1.0e-4f32)
+    assert world_g.translation().approx_eq(Vec3.new(11.0f32, 2.0f32, 3.0f32), 1.0e-4f32)
+    assert world_g.transform_point(Vec3.zero()).approx_eq(world_t.translation, 1.0e-4f32)
+
+    let from_t = Transform.from_translation(Vec3.new(4.0f32, 5.0f32, 6.0f32))
+    let from_s = Transform.from_scale(Vec3.splat(3.0f32))
+    assert GlobalTransform.identity().approx_eq(GlobalTransform.from_matrix(Mat4.identity()), 0.0f32)
+    assert from_t.approx_eq(Transform.from_xyz(4.0f32, 5.0f32, 6.0f32), 0.0f32)
+    assert from_s.scale.approx_eq(Vec3.splat(3.0f32), 0.0f32)
+}
+
+test "soa 2d types and batch step parity" {
+    let t2d = Transform2D.SoA.new()
+    t2d.push(Transform2D.identity())
+    assert t2d.len() == 1
+
+    let v2d = Velocity2D.SoA.new()
+    v2d.push(Velocity2D.zero())
+    assert v2d.len() == 1
+
+    let soa = BodyState2D.SoA.new()
+    let aos = Vec.new<BodyState2D>()
+    for i in 0..8 {
+        let fi = i.to_f32()
+        let body = BodyState2D {
+            x: fi * 2.0f32,
+            y: -fi,
+            vx: 1.5f32 + fi * 0.25f32,
+            vy: -0.5f32 * fi,
+            angle: fi * 0.1f32,
+            omega: 0.2f32,
+        }
+        soa.push(body)
+        aos.push(body)
+    }
+
+    let dt = 0.016f32
+    step_bodies_soa(mut soa, dt)
+    step_bodies_aos(mut aos, dt)
+
+    let cols = soa.view_of()
+    for i in 0..aos.len() {
+        assert std.f32.to_bits(cols.x[i]) == std.f32.to_bits(aos[i].x)
+        assert std.f32.to_bits(cols.y[i]) == std.f32.to_bits(aos[i].y)
+        assert std.f32.to_bits(cols.vx[i]) == std.f32.to_bits(aos[i].vx)
+        assert std.f32.to_bits(cols.vy[i]) == std.f32.to_bits(aos[i].vy)
+        assert std.f32.to_bits(cols.angle[i]) == std.f32.to_bits(aos[i].angle)
+        assert std.f32.to_bits(cols.omega[i]) == std.f32.to_bits(aos[i].omega)
+    }
+}
+
+test "prop quat mul preserves unit length" (seed: u64, mut random: std.Tape) {
+    let q = draw_unit_quat(mut random)
+    let r = draw_unit_quat(mut random)
+    let prod = q.mul(r)
+    assert approx_f32(q.length(), 1.0f32, 1.0e-5f32)
+    assert approx_f32(r.length(), 1.0f32, 1.0e-5f32)
+    assert approx_f32(prod.length(), 1.0f32, 1.0e-4f32)
+}
+
+test "prop quat inverse rotates back" (seed: u64, mut random: std.Tape) {
+    let q = draw_unit_quat(mut random)
+    let v = draw_vec3(mut random)
+    let rotated = q.rotate_vec3(v)
+    let restored = q.inverse().rotate_vec3(rotated)
+    assert restored.approx_eq(v, 5.0e-4f32)
+    assert approx_f32(rotated.length(), v.length(), 5.0e-4f32)
+}
+
+test "prop quat slerp stays unit length and interpolates endpoints" (seed: u64, mut random: std.Tape) {
+    let a = draw_unit_quat(mut random)
+    let b = draw_unit_quat(mut random)
+    let t = draw_f32_scaled(mut random, 0, 1000, 0.001f32)
+    let mid = a.slerp(b, t)
+    assert approx_f32(mid.length(), 1.0f32, 1.0e-4f32)
+    assert a.slerp(b, 0.0f32).same_rotation(a, 1.0e-4f32)
+    assert a.slerp(b, 1.0f32).same_rotation(b, 1.0e-4f32)
+}
+
+test "prop transform mul associativity and matrix parity" (seed: u64, mut random: std.Tape) {
+    let a = draw_uniform_transform(mut random)
+    let b = draw_uniform_transform(mut random)
+    let c = draw_uniform_transform(mut random)
+    let ab_c = a.mul_transform(b).mul_transform(c)
+    let a_bc = a.mul_transform(b.mul_transform(c))
+    assert ab_c.translation.approx_eq(a_bc.translation, 2.0e-2f32)
+    assert ab_c.rotation.same_rotation(a_bc.rotation, 1.0e-3f32)
+    assert ab_c.scale.approx_eq(a_bc.scale, 1.0e-3f32)
+
+    let m_ab = a.compute_matrix().mul_mat4(b.compute_matrix())
+    let ab_m = a.mul_transform(b).compute_matrix()
+    assert ab_m.approx_eq(m_ab, 5.0e-3f32)
+}
+
+test "prop mat4 transpose involution and vec4 linearity" (seed: u64, mut random: std.Tape) {
+    let a = draw_uniform_transform(mut random).compute_matrix()
+    let b = draw_uniform_transform(mut random).compute_matrix()
+    assert a.transpose().transpose().approx_eq(a, 0.0f32)
+    assert a.mul_mat4(b).transpose().approx_eq(b.transpose().mul_mat4(a.transpose()), 5.0e-3f32)
+
+    let u = Vec4.new(
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+    )
+    let v = Vec4.new(
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+        draw_f32_scaled(mut random, -100, 100, 0.1f32),
+    )
+    assert a.mul_vec4(u.add(v)).approx_eq(a.mul_vec4(u).add(a.mul_vec4(v)), 5.0e-2f32)
+}
+
+test "prop step_bodies_soa exact parity with aos" (seed: u64, mut random: std.Tape) {
+    let count = random.uint_span(1, 32)
+    let dt = draw_f32_scaled(mut random, 1, 100, 0.001f32)
+    let soa = BodyState2D.SoA.new()
+    let aos = Vec.new<BodyState2D>()
+
+    for _ in 0..count {
+        let body = BodyState2D {
+            x: draw_f32_scaled(mut random, -1000, 1000, 0.01f32),
+            y: draw_f32_scaled(mut random, -1000, 1000, 0.01f32),
+            vx: draw_f32_scaled(mut random, -500, 500, 0.01f32),
+            vy: draw_f32_scaled(mut random, -500, 500, 0.01f32),
+            angle: draw_f32_scaled(mut random, -314, 314, 0.01f32),
+            omega: draw_f32_scaled(mut random, -200, 200, 0.01f32),
+        }
+        soa.push(body)
+        aos.push(body)
+    }
+
+    let steps = random.uint_span(1, 5)
+    for _ in 0..steps {
+        step_bodies_soa(mut soa, dt)
+        step_bodies_aos(mut aos, dt)
+    }
+
+    let cols = soa.view_of()
+    assert soa.len() == aos.len()
+    for i in 0..aos.len() {
+        assert std.f32.to_bits(cols.x[i]) == std.f32.to_bits(aos[i].x)
+        assert std.f32.to_bits(cols.y[i]) == std.f32.to_bits(aos[i].y)
+        assert std.f32.to_bits(cols.vx[i]) == std.f32.to_bits(aos[i].vx)
+        assert std.f32.to_bits(cols.vy[i]) == std.f32.to_bits(aos[i].vy)
+        assert std.f32.to_bits(cols.angle[i]) == std.f32.to_bits(aos[i].angle)
+        assert std.f32.to_bits(cols.omega[i]) == std.f32.to_bits(aos[i].omega)
+    }
+}

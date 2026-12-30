@@ -1,0 +1,14 @@
+/// orbit_sim: Runnable Vein v0.1 showcase — orbital hierarchy, SoA updates, FixedUpdate, OnReady, ASCII renderer.
+Package {
+    name: "orbit_sim"
+    version: "0.1.0"
+    src: "."
+    entry: "orbit_sim.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vein_scene" }
+    ]
+}

@@ -1,0 +1,11 @@
+/// Vein — A Bevy-inspired game engine for the Blood language.
+Workspace {
+    members: [
+        "pkg/vein_math",
+        "pkg/vein_ecs",
+        "pkg/vein_app",
+        "pkg/vein_scene",
+        "examples/orbit_sim",
+    ]
+    toolchain: "0.0.28"
+}

@@ -1,0 +1,127 @@
+namespace vein_ecs
+
+/// Minimal metadata stored per allocated entity slot in `std.SlotMap`.
+@derive(Copy)
+pub struct EntityMeta {
+    pub alive: bool,
+}
+
+/// Generational entity handle backed by a 64-bit `std.SlotMap.Key<EntityMeta>` word.
+///
+/// Layout mirrors `std.SlotMap.Key`: odd generation in the high 32 bits,
+/// slot index in the low 32 bits. Zero is reserved as the invalid sentinel.
+@derive(Copy, Eq, Hash, Show)
+pub struct Entity {
+    priv word: u64,
+}
+
+/// Returns the raw 64-bit handle representation.
+pub fn Entity.raw(e: Entity) -> u64 {
+    e.word
+}
+
+/// Reconstructs an `Entity` from a raw 64-bit word, returning `None` for invalid encodings.
+pub fn Entity.from_raw(raw: u64) -> Option<Entity> {
+    match std.SlotMap.Key.from_raw<EntityMeta>(raw) {
+        .Some(_) => .Some(Entity { word: raw }),
+        .None => .None,
+    }
+}
+
+/// Returns the sentinel invalid entity handle (`raw == 0`).
+pub fn Entity.invalid() -> Entity {
+    Entity { word: 0 }
+}
+
+/// Returns `true` if the handle has a valid generational encoding (does not check liveness).
+pub fn Entity.is_valid(e: Entity) -> bool {
+    std.SlotMap.Key.from_raw<EntityMeta>(e.word) is .Some(_)
+}
+
+/// Returns the 32-bit slot index component of the handle.
+pub fn Entity.index(e: Entity) -> u32 {
+    (e.word & 0xffff_ffffu64).to_u32()
+}
+
+/// Returns the 32-bit generational counter component of the handle.
+pub fn Entity.generation(e: Entity) -> u32 {
+    (e.word >> 32).to_u32()
+}
+
+priv fn Entity.from_key(k: std.SlotMap.Key<EntityMeta>) -> Entity {
+    Entity { word: k.raw() }
+}
+
+priv fn Entity.to_key(e: Entity) -> Option<std.SlotMap.Key<EntityMeta>> {
+    std.SlotMap.Key.from_raw<EntityMeta>(e.word)
+}
+
+/// O(1) generational entity allocator backed by `std.SlotMap<EntityMeta>`.
+///
+/// Reused slots receive a fresh odd generation, preventing ABA/stale-handle bugs.
+pub struct EntityAllocator {
+    priv slots: std.SlotMap<EntityMeta>,
+}
+
+/// Creates an empty entity allocator without preallocating slots.
+pub fn EntityAllocator.new() -> EntityAllocator {
+    EntityAllocator { slots: std.SlotMap.new<EntityMeta>() }
+}
+
+/// Creates an empty entity allocator with room for at least `cap` entities.
+pub fn EntityAllocator.with_capacity(cap: u64) -> EntityAllocator {
+    EntityAllocator { slots: std.SlotMap.with_capacity<EntityMeta>(cap) }
+}
+
+/// Allocates and returns a fresh live `Entity`.
+pub fn EntityAllocator.spawn(mut a: EntityAllocator) -> Entity {
+    let key = a.slots.insert(EntityMeta { alive: true })
+    Entity.from_key(key)
+}
+
+/// Despawns `e` if it is currently alive. Returns `true` if an entity was removed.
+pub fn EntityAllocator.despawn(mut a: EntityAllocator, e: Entity) -> bool {
+    let .Some(key) = Entity.to_key(e) else { return false }
+    a.slots.remove(key) is .Some(_)
+}
+
+/// Despawns every live entity in `entities` and returns how many were actually removed.
+pub fn EntityAllocator.despawn_batch(mut a: EntityAllocator, entities: [Entity]) -> u64 {
+    let removed: u64 = 0
+    for e in entities {
+        if a.despawn(e) {
+            removed = removed + 1
+        }
+    }
+    removed
+}
+
+/// Returns `true` iff `e` encodes a valid key that currently names a live entity.
+pub fn EntityAllocator.is_alive(a: EntityAllocator, e: Entity) -> bool {
+    let .Some(key) = Entity.to_key(e) else { return false }
+    a.slots.contains(key)
+}
+
+/// Returns the number of currently live entities.
+pub fn EntityAllocator.len(a: EntityAllocator) -> u64 {
+    a.slots.len()
+}
+
+/// Returns `true` if no entities are currently alive.
+pub fn EntityAllocator.is_empty(a: EntityAllocator) -> bool {
+    a.slots.is_empty()
+}
+
+/// Returns a snapshot vector of all currently live entities.
+pub fn EntityAllocator.iter_alive(a: EntityAllocator) -> Vec<Entity> {
+    let out = Vec.with_capacity<Entity>(a.slots.len())
+    for key in a.slots.keys_view() {
+        out.push(Entity.from_key(key))
+    }
+    out
+}
+
+/// Removes all live entities while preserving generational safety for old handles.
+pub fn EntityAllocator.clear(mut a: EntityAllocator) {
+    a.slots.clear()
+}

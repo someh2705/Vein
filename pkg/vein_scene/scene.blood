@@ -1,0 +1,224 @@
+namespace vein_scene
+
+/// Declarative scene hierarchy node inspired by Bevy 0.20's BSN ergonomics.
+/// Compose trees with fluent builders and instantiate them with `spawn_scene`.
+pub struct SceneNode {
+    pub name: str,
+    pub transform: vein_math.Transform,
+    pub tag: u32,
+    pub component_ids: Vec<u32>,
+    pub children: Vec<SceneNode>,
+}
+
+/// Creates a new scene node with identity transform, tag `0`, no components, and no children.
+pub fn SceneNode.new(name: str) -> SceneNode {
+    SceneNode {
+        name: name.clone(),
+        transform: vein_math.Transform.identity(),
+        tag: 0,
+        component_ids: Vec.new<u32>(),
+        children: Vec.new<SceneNode>(),
+    }
+}
+
+/// Replaces this node's local transform.
+pub fn SceneNode.with_transform(move node: SceneNode, t: vein_math.Transform) -> SceneNode {
+    node.transform = t
+    node
+}
+
+/// Sets this node's local translation to `(x, y, z)` with identity rotation and unit scale.
+pub fn SceneNode.with_xyz(move node: SceneNode, x: f32, y: f32, z: f32) -> SceneNode {
+    node.transform = vein_math.Transform.from_xyz(x, y, z)
+    node
+}
+
+/// Sets this node's optional user or archetype tag.
+pub fn SceneNode.with_tag(move node: SceneNode, tag: u32) -> SceneNode {
+    node.tag = tag
+    node
+}
+
+/// Declares a component ID on this node so `OnAdd` fires when the scene spawns.
+pub fn SceneNode.with_component(move node: SceneNode, id: u32) -> SceneNode {
+    node.component_ids.push(id)
+    node
+}
+
+/// Appends a child node to this node.
+pub fn SceneNode.with_child(move node: SceneNode, move child: SceneNode) -> SceneNode {
+    node.children.push(move child)
+    node
+}
+
+/// Returns the total number of nodes in this subtree (including `node`).
+pub fn SceneNode.node_count(node: SceneNode) -> u64 {
+    let total: u64 = 1
+    for i in 0..node.children.len() {
+        total = total + node.children[i].node_count()
+    }
+    total
+}
+
+/// Named, spawnable scene graph rooted at a single `SceneNode`.
+pub struct Scene {
+    pub name: str,
+    pub root: SceneNode,
+}
+
+/// Creates a new named scene wrapping `root`.
+pub fn Scene.new(name: str, move root: SceneNode) -> Scene {
+    Scene { name: name.clone(), root: move root }
+}
+
+/// Returns the total number of nodes in this scene.
+pub fn Scene.node_count(scene: Scene) -> u64 {
+    scene.root.node_count()
+}
+
+/// Result metadata returned after spawning a `Scene` into a `vein_ecs.World`.
+pub struct SpawnedScene {
+    pub root: vein_ecs.Entity,
+    pub entities: Vec<vein_ecs.Entity>,
+    pub names: std.Map<u64, str>,
+    pub transforms: Vec<(vein_ecs.Entity, vein_math.Transform)>,
+    pub tags: Vec<(vein_ecs.Entity, u32)>,
+    pub node_count: u64,
+}
+
+/// Looks up the recorded name for a spawned entity, if present.
+pub fn SpawnedScene.name_of(spawned: SpawnedScene, entity: vein_ecs.Entity) -> Option<view str> {
+    spawned.names.get_view(entity.raw())
+}
+
+/// Finds the first spawned entity whose recorded name equals `name`.
+pub fn SpawnedScene.find_by_name(spawned: SpawnedScene, name: str) -> Option<vein_ecs.Entity> {
+    for i in 0..spawned.entities.len() {
+        let e = spawned.entities[i]
+        match spawned.names.get_view(e.raw()) {
+            .Some(n) => {
+                if n == name {
+                    return .Some(e)
+                }
+            },
+            .None => {},
+        }
+    }
+    .None
+}
+
+/// Looks up the initial local transform recorded for `entity`, if present.
+pub fn SpawnedScene.transform_of(spawned: SpawnedScene, entity: vein_ecs.Entity) -> Option<vein_math.Transform> {
+    for i in 0..spawned.transforms.len() {
+        let (e, t) = spawned.transforms[i]
+        if e == entity {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+/// Looks up the optional tag recorded for `entity`, if present.
+pub fn SpawnedScene.tag_of(spawned: SpawnedScene, entity: vein_ecs.Entity) -> Option<u32> {
+    for i in 0..spawned.tags.len() {
+        let (e, tag) = spawned.tags[i]
+        if e == entity {
+            return .Some(tag)
+        }
+    }
+    .None
+}
+
+priv fn spawn_node_recursive(
+    mut world: vein_ecs.World,
+    parent: Option<vein_ecs.Entity>,
+    node: SceneNode,
+    mut entities: Vec<vein_ecs.Entity>,
+    mut names: std.Map<u64, str>,
+    mut transforms: Vec<(vein_ecs.Entity, vein_math.Transform)>,
+    mut tags: Vec<(vein_ecs.Entity, u32)>,
+) -> vein_ecs.Entity {
+    let entity = match parent {
+        .Some(p) => match world.spawn_child(p) {
+            .Some(c) => c,
+            .None => world.spawn(),
+        },
+        .None => world.spawn(),
+    }
+
+    entities.push(entity)
+    names.insert(entity.raw(), node.name.clone())
+    transforms.push((entity, node.transform))
+    if node.tag != 0 {
+        tags.push((entity, node.tag))
+    }
+
+    for i in 0..node.component_ids.len() {
+        let cid = node.component_ids[i]
+        world.trigger(.OnAdd { entity, component: cid })
+    }
+
+    for i in 0..node.children.len() {
+        let _ = spawn_node_recursive(
+            mut world,
+            .Some(entity),
+            node.children[i],
+            mut entities,
+            mut names,
+            mut transforms,
+            mut tags,
+        )
+    }
+
+    entity
+}
+
+priv fn spawn_scene_impl(
+    mut world: vein_ecs.World,
+    parent: Option<vein_ecs.Entity>,
+    scene: Scene,
+) -> SpawnedScene {
+    let entities = Vec.new<vein_ecs.Entity>()
+    let names = std.Map.new<u64, str>()
+    let transforms = Vec.new<(vein_ecs.Entity, vein_math.Transform)>()
+    let tags = Vec.new<(vein_ecs.Entity, u32)>()
+
+    let root = spawn_node_recursive(
+        mut world,
+        parent,
+        scene.root,
+        mut entities,
+        mut names,
+        mut transforms,
+        mut tags,
+    )
+
+    // Bevy 0.20 bottom-up readiness: children fire OnReady before their parents.
+    let _ = world.mark_ready_subtree(root)
+    let node_count = entities.len()
+
+    SpawnedScene {
+        root,
+        entities,
+        names,
+        transforms,
+        tags,
+        node_count,
+    }
+}
+
+/// Spawns `scene` into `world` as a root hierarchy, firing `OnAdd` for declared component IDs
+/// and then `world.mark_ready_subtree(root)` (bottom-up `OnReady`).
+pub fn spawn_scene(mut world: vein_ecs.World, scene: Scene) -> SpawnedScene {
+    spawn_scene_impl(mut world, .None, scene)
+}
+
+/// Spawns `scene` as a child subtree attached under an existing `parent` entity in `world`,
+/// firing `OnAdd` for declared component IDs and bottom-up `OnReady` on the spawned subtree.
+pub fn spawn_scene_under(
+    mut world: vein_ecs.World,
+    parent: vein_ecs.Entity,
+    scene: Scene,
+) -> SpawnedScene {
+    spawn_scene_impl(mut world, .Some(parent), scene)
+}

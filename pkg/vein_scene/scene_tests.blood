@@ -1,0 +1,159 @@
+namespace vein_scene
+
+priv fn pos_of_entity(items: [vein_ecs.Entity], target: vein_ecs.Entity) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+test "version string" {
+    assert version() == "0.1.0"
+}
+
+test "scene node builders and count" {
+    let leaf_a = SceneNode.new("leaf_a")
+        .with_xyz(1.0, 2.0, 3.0)
+        .with_tag(10)
+        .with_component(101)
+    let leaf_b = SceneNode.new("leaf_b")
+        .with_transform(vein_math.Transform.from_scale(vein_math.Vec3.splat(2.0)))
+    let branch = SceneNode.new("branch")
+        .with_xyz(4.0, 0.0, 0.0)
+        .with_child(move leaf_a)
+        .with_child(move leaf_b)
+    let root = SceneNode.new("root")
+        .with_component(1)
+        .with_child(move branch)
+    let scene = Scene.new("solar", move root)
+
+    assert scene.name == "solar"
+    assert scene.node_count() == 4
+}
+
+test "spawn_scene hierarchy metadata on_add and bottom_up on_ready" {
+    let world = vein_ecs.World.new()
+
+    let moon = SceneNode.new("moon")
+        .with_xyz(0.5, 0.0, 0.0)
+        .with_tag(3)
+        .with_component(20)
+    let earth = SceneNode.new("earth")
+        .with_xyz(10.0, 0.0, 0.0)
+        .with_tag(2)
+        .with_component(10)
+        .with_component(11)
+        .with_child(move moon)
+    let mars = SceneNode.new("mars")
+        .with_xyz(16.0, 0.0, 0.0)
+        .with_tag(2)
+        .with_component(10)
+    let sun = SceneNode.new("sun")
+        .with_xyz(0.0, 0.0, 0.0)
+        .with_tag(1)
+        .with_component(1)
+        .with_child(move earth)
+        .with_child(move mars)
+    let scene = Scene.new("system", move sun)
+
+    let spawned = spawn_scene(mut world, scene)
+
+    assert spawned.node_count == 4
+    assert spawned.entities.len() == 4
+    assert world.entity_count() == 4
+
+    let e_sun = spawned.find_by_name("sun") ?? vein_ecs.Entity.invalid()
+    let e_earth = spawned.find_by_name("earth") ?? vein_ecs.Entity.invalid()
+    let e_moon = spawned.find_by_name("moon") ?? vein_ecs.Entity.invalid()
+    let e_mars = spawned.find_by_name("mars") ?? vein_ecs.Entity.invalid()
+
+    assert e_sun == spawned.root
+    assert e_sun.is_valid()
+    assert e_earth.is_valid()
+    assert e_moon.is_valid()
+    assert e_mars.is_valid()
+
+    // Verify Hierarchy links.
+    assert world.hierarchy.parent_of(e_sun) is .None
+    assert world.hierarchy.parent_of(e_earth) == .Some(e_sun)
+    assert world.hierarchy.parent_of(e_mars) == .Some(e_sun)
+    assert world.hierarchy.parent_of(e_moon) == .Some(e_earth)
+    assert world.hierarchy.children_of(e_sun).len() == 2
+    assert world.hierarchy.children_of(e_earth).len() == 1
+    assert world.hierarchy.children_of(e_moon).len() == 0
+
+    // Verify names, transforms, and tags fidelity.
+    assert spawned.name_of(e_sun) == .Some("sun")
+    assert spawned.name_of(e_moon) == .Some("moon")
+    assert spawned.tag_of(e_sun) == .Some(1)
+    assert spawned.tag_of(e_earth) == .Some(2)
+    assert spawned.tag_of(e_moon) == .Some(3)
+    assert spawned.tag_of(e_mars) == .Some(2)
+
+    let t_earth = spawned.transform_of(e_earth) ?? vein_math.Transform.identity()
+    assert vein_math.Vec3.approx_eq(t_earth.translation, vein_math.Vec3.new(10.0, 0.0, 0.0), 0.0001)
+    let t_moon = spawned.transform_of(e_moon) ?? vein_math.Transform.identity()
+    assert vein_math.Vec3.approx_eq(t_moon.translation, vein_math.Vec3.new(0.5, 0.0, 0.0), 0.0001)
+
+    // Verify OnAdd events and exact bottom-up OnReady order.
+    let events = world.flush_events()
+    let on_add_count: u64 = 0
+    let ready_order = Vec.new<vein_ecs.Entity>()
+    for ev in events {
+        match ev {
+            .OnAdd { .. } => {
+                on_add_count = on_add_count + 1
+            },
+            .OnReady { entity } => {
+                ready_order.push(entity)
+            },
+            _ => {},
+        }
+    }
+
+    assert on_add_count == 5
+    assert ready_order.len() == 4
+    let r_view = ready_order.view_of()
+    let i_moon = pos_of_entity(r_view, e_moon) ?? 99
+    let i_earth = pos_of_entity(r_view, e_earth) ?? 99
+    let i_mars = pos_of_entity(r_view, e_mars) ?? 99
+    let i_sun = pos_of_entity(r_view, e_sun) ?? 99
+    assert i_moon < i_earth
+    assert i_earth < i_sun
+    assert i_mars < i_sun
+    assert ready_order[3] == e_sun
+}
+
+test "spawn_scene_under attaches subtree to existing parent" {
+    let world = vein_ecs.World.new()
+    let anchor = world.spawn()
+
+    let tip = SceneNode.new("tip").with_xyz(0.0, 2.0, 0.0)
+    let arm = SceneNode.new("arm").with_xyz(1.0, 0.0, 0.0).with_child(move tip)
+    let scene = Scene.new("turret", move arm)
+
+    let spawned = spawn_scene_under(mut world, anchor, scene)
+    assert spawned.node_count == 2
+    assert world.entity_count() == 3
+    assert world.hierarchy.parent_of(spawned.root) == .Some(anchor)
+
+    let e_tip = spawned.find_by_name("tip") ?? vein_ecs.Entity.invalid()
+    assert world.hierarchy.parent_of(e_tip) == .Some(spawned.root)
+
+    // Only the spawned subtree receives OnReady (tip before arm); anchor is untouched.
+    let events = world.flush_events()
+    let ready_order = Vec.new<vein_ecs.Entity>()
+    for ev in events {
+        match ev {
+            .OnReady { entity } => {
+                ready_order.push(entity)
+            },
+            _ => {},
+        }
+    }
+    assert ready_order.len() == 2
+    assert ready_order[0] == e_tip
+    assert ready_order[1] == spawned.root
+}

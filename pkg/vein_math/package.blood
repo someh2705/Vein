@@ -1,0 +1,7 @@
+/// vein_math: pure-Blood 2D/3D game math, transforms, and SoA-ready motion types.
+Package {
+    name: "vein_math"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

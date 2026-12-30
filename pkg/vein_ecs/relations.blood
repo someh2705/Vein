@@ -1,0 +1,219 @@
+namespace vein_ecs
+
+/// First-class bidirectional entity relationship graph managing `ChildOf` (single parent)
+/// and `Children` (ordered sibling list) invariants with cycle prevention.
+pub struct Hierarchy {
+    priv parents: std.Map<u64, Entity>,
+    priv children: std.Map<u64, Vec<Entity>>,
+    priv empty: Vec<Entity>,
+}
+
+/// Creates an empty hierarchy.
+pub fn Hierarchy.new() -> Hierarchy {
+    Hierarchy {
+        parents: std.Map.new<u64, Entity>(),
+        children: std.Map.new<u64, Vec<Entity>>(),
+        empty: Vec.new<Entity>(),
+    }
+}
+
+priv fn remove_child_from_list(mut children: std.Map<u64, Vec<Entity>>, parent_raw: u64, child: Entity) {
+    let becomes_empty = false
+    let found = children.modify(parent_raw) { mut list =>
+        let pos: Option<u64> = .None
+        for i in 0..list.len() {
+            if list[i] == child {
+                pos = .Some(i)
+                break
+            }
+        }
+        if pos is .Some(i) {
+            let _ = list.remove(i) catch { std.NotFound => Entity.invalid() }
+        }
+        if list.is_empty() {
+            becomes_empty = true
+        }
+    }
+    if found && becomes_empty {
+        let _ = children.remove(parent_raw)
+    }
+}
+
+/// Sets `parent` as the parent of `child`.
+///
+/// Rejects dead entities, self-parenting, and cycles (when `child` is an ancestor of `parent`).
+/// Automatically detaches `child` from its previous parent if any. Returns `true` on success.
+pub fn Hierarchy.set_parent(mut h: Hierarchy, child: Entity, parent: Entity, alloc: EntityAllocator) -> bool {
+    if !alloc.is_alive(child) || !alloc.is_alive(parent) {
+        return false
+    }
+    if child == parent {
+        return false
+    }
+    // Check if already attached to the exact same parent (idempotent).
+    if h.parents.get_view(child.raw()) is .Some(cur) && cur == parent {
+        return true
+    }
+    // Prevent cycles: walk ancestors of `parent` to verify `child` does not appear.
+    let walker: Option<Entity> = .Some(parent)
+    let guard: u64 = 0
+    let limit = h.parents.len() + 1
+    while walker is .Some(node) {
+        if node == child {
+            return false
+        }
+        if guard > limit {
+            return false
+        }
+        guard = guard + 1
+        walker = h.parent_of(node)
+    }
+    // Remove from old parent's children list if present.
+    if h.parents.get_view(child.raw()) is .Some(old_parent_view) {
+        let old_parent = old_parent_view
+        remove_child_from_list(mut h.children, old_parent.raw(), child)
+    }
+    h.parents.insert(child.raw(), parent)
+    let p_raw = parent.raw()
+    let existed = h.children.modify(p_raw) { mut list =>
+        list.push(child)
+    }
+    if !existed {
+        let list = Vec.new<Entity>()
+        list.push(child)
+        h.children.insert(p_raw, move list)
+    }
+    true
+}
+
+/// Removes `child`'s parent link if present, updating the old parent's children list.
+/// Returns the former parent if any.
+pub fn Hierarchy.remove_parent(mut h: Hierarchy, child: Entity) -> Option<Entity> {
+    let .Some(old_parent) = h.parents.remove(child.raw()) else { return .None }
+    remove_child_from_list(mut h.children, old_parent.raw(), child)
+    .Some(old_parent)
+}
+
+/// Returns the immediate parent of `child`, or `None` if `child` is a root.
+pub fn Hierarchy.parent_of(h: Hierarchy, child: Entity) -> Option<Entity> {
+    match h.parents.get_view(child.raw()) {
+        .Some(p) => .Some(p),
+        .None => .None,
+    }
+}
+
+/// Returns a read-only slice of `parent`'s direct children in insertion order.
+pub fn Hierarchy.children_of(h: Hierarchy, parent: Entity) -> [Entity] {
+    match h.children.get_view(parent.raw()) {
+        .Some(list) => list.view_of(),
+        .None => h.empty.view_of(),
+    }
+}
+
+/// Returns all ancestors of `entity` ordered from immediate parent up to the root.
+pub fn Hierarchy.ancestors(h: Hierarchy, entity: Entity) -> Vec<Entity> {
+    let out = Vec.new<Entity>()
+    let cur = h.parent_of(entity)
+    let guard: u64 = 0
+    let limit = h.parents.len() + 1
+    while cur is .Some(p) {
+        if guard > limit {
+            break
+        }
+        guard = guard + 1
+        out.push(p)
+        cur = h.parent_of(p)
+    }
+    out
+}
+
+/// Returns `root` and all of its descendants in preorder (parent before children).
+/// Ideal for top-down `GlobalTransform` propagation.
+pub fn Hierarchy.descendants_preorder(h: Hierarchy, root: Entity) -> Vec<Entity> {
+    let out = Vec.new<Entity>()
+    let stack = Vec.new<Entity>()
+    stack.push(root)
+    while stack.try_pop() is .Some(node) {
+        out.push(node)
+        let kids = h.children_of(node)
+        let i = kids.len()
+        while i > 0 {
+            i = i - 1
+            stack.push(kids[i])
+        }
+    }
+    out
+}
+
+/// Returns all descendants of `root` followed by `root` itself in postorder (children before parent).
+/// Ideal for Bevy 0.20 bottom-up `OnReady` triggers and recursive despawn.
+pub fn Hierarchy.descendants_postorder(h: Hierarchy, root: Entity) -> Vec<Entity> {
+    let out = Vec.new<Entity>()
+    let stack = Vec.new<Entity>()
+    stack.push(root)
+    while stack.try_pop() is .Some(node) {
+        out.push(node)
+        let kids = h.children_of(node)
+        for k in kids {
+            stack.push(k)
+        }
+    }
+    out.reverse()
+    out
+}
+
+/// Returns every entity in `all_entities` that has no parent in this hierarchy.
+pub fn Hierarchy.roots(h: Hierarchy, all_entities: [Entity]) -> Vec<Entity> {
+    let out = Vec.new<Entity>()
+    for e in all_entities {
+        if !h.parents.contains(e.raw()) {
+            out.push(e)
+        }
+    }
+    out
+}
+
+/// Detaches `entity` from its parent and orphans all of its direct children.
+/// Returns the list of orphaned direct children.
+pub fn Hierarchy.detach_entity(mut h: Hierarchy, entity: Entity) -> Vec<Entity> {
+    h.remove_parent(entity)
+    let .Some(orphans) = h.children.remove(entity.raw()) else { return Vec.new<Entity>() }
+    for child in orphans {
+        h.parents.remove(child.raw())
+    }
+    orphans
+}
+
+/// Returns the number of child-to-parent links stored.
+pub fn Hierarchy.parent_link_count(h: Hierarchy) -> u64 {
+    h.parents.len()
+}
+
+/// Returns the total number of parent-to-child links stored across all children lists.
+pub fn Hierarchy.child_link_count(h: Hierarchy) -> u64 {
+    let total: u64 = 0
+    for list in h.children.values_view() {
+        total = total + list.len()
+    }
+    total
+}
+
+/// Returns `true` if any cycle exists in the parent pointers (should always be `false`).
+pub fn Hierarchy.has_cycles(h: Hierarchy) -> bool {
+    let limit = h.parents.len() + 1
+    for child_raw in h.parents.keys_view() {
+        let cur: Option<u64> = .Some(child_raw)
+        let steps: u64 = 0
+        while cur is .Some(node_raw) {
+            if steps > limit {
+                return true
+            }
+            steps = steps + 1
+            cur = match h.parents.get_view(node_raw) {
+                .Some(p) => .Some(p.raw()),
+                .None => .None,
+            }
+        }
+    }
+    false
+}

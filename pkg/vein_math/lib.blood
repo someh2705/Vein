@@ -1,0 +1,10 @@
+namespace vein_math
+
+// Modules in this namespace:
+// - vec.blood: Vec2, Vec3, Vec4 and DEFAULT_EPSILON
+// - quat.blood: Quat rotation quaternion and slerp/nlerp
+// - mat.blood: column-major Mat4 affine/linear matrix ops
+// - transform.blood: Transform, GlobalTransform, SoA 2D types, batch integration
+
+/// Version string for vein_math.
+pub fn version() -> str { "0.1.0" }

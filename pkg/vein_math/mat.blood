@@ -1,0 +1,136 @@
+namespace vein_math
+
+/// Column-major 4x4 `f32` matrix stored as four `Vec4` columns.
+@derive(Copy, Show)
+pub struct Mat4 {
+    pub x_axis: Vec4,
+    pub y_axis: Vec4,
+    pub z_axis: Vec4,
+    pub w_axis: Vec4,
+}
+
+/// Returns the 4x4 identity matrix.
+pub fn Mat4.identity() -> Mat4 {
+    Mat4 {
+        x_axis: Vec4.unit_x(),
+        y_axis: Vec4.unit_y(),
+        z_axis: Vec4.unit_z(),
+        w_axis: Vec4.unit_w(),
+    }
+}
+
+/// Constructs a `Mat4` from four column vectors.
+pub fn Mat4.from_cols(x_axis: Vec4, y_axis: Vec4, z_axis: Vec4, w_axis: Vec4) -> Mat4 {
+    Mat4 { x_axis, y_axis, z_axis, w_axis }
+}
+
+/// Constructs a translation matrix for `t`.
+pub fn Mat4.from_translation(t: Vec3) -> Mat4 {
+    Mat4 {
+        x_axis: Vec4.unit_x(),
+        y_axis: Vec4.unit_y(),
+        z_axis: Vec4.unit_z(),
+        w_axis: Vec4.new(t.x, t.y, t.z, 1.0f32),
+    }
+}
+
+/// Constructs a non-uniform scale matrix for `s`.
+pub fn Mat4.from_scale(s: Vec3) -> Mat4 {
+    Mat4 {
+        x_axis: Vec4.new(s.x, 0.0f32, 0.0f32, 0.0f32),
+        y_axis: Vec4.new(0.0f32, s.y, 0.0f32, 0.0f32),
+        z_axis: Vec4.new(0.0f32, 0.0f32, s.z, 0.0f32),
+        w_axis: Vec4.unit_w(),
+    }
+}
+
+/// Constructs a rotation matrix from a unit quaternion `q`.
+pub fn Mat4.from_quat(q: Quat) -> Mat4 {
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yy = q.y * y2
+    let yz = q.y * z2
+    let zz = q.z * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    Mat4 {
+        x_axis: Vec4.new(1.0f32 - (yy + zz), xy + wz, xz - wy, 0.0f32),
+        y_axis: Vec4.new(xy - wz, 1.0f32 - (xx + zz), yz + wx, 0.0f32),
+        z_axis: Vec4.new(xz + wy, yz - wx, 1.0f32 - (xx + yy), 0.0f32),
+        w_axis: Vec4.unit_w(),
+    }
+}
+
+/// Constructs an affine matrix applying `scale`, then `rotation`, then `translation`.
+pub fn Mat4.from_scale_rotation_translation(
+    scale: Vec3,
+    rotation: Quat,
+    translation: Vec3,
+) -> Mat4 {
+    let rot = Mat4.from_quat(rotation)
+    Mat4 {
+        x_axis: rot.x_axis.mul_scalar(scale.x),
+        y_axis: rot.y_axis.mul_scalar(scale.y),
+        z_axis: rot.z_axis.mul_scalar(scale.z),
+        w_axis: Vec4.new(translation.x, translation.y, translation.z, 1.0f32),
+    }
+}
+
+/// Multiplies a matrix by a column vector `v`.
+pub fn Mat4.mul_vec4(m: Mat4, v: Vec4) -> Vec4 {
+    let cx = m.x_axis.mul_scalar(v.x)
+    let cy = m.y_axis.mul_scalar(v.y)
+    let cz = m.z_axis.mul_scalar(v.z)
+    let cw = m.w_axis.mul_scalar(v.w)
+    cx.add(cy).add(cz).add(cw)
+}
+
+/// Multiplies two matrices (`a * b`).
+pub fn Mat4.mul_mat4(a: Mat4, b: Mat4) -> Mat4 {
+    Mat4 {
+        x_axis: a.mul_vec4(b.x_axis),
+        y_axis: a.mul_vec4(b.y_axis),
+        z_axis: a.mul_vec4(b.z_axis),
+        w_axis: a.mul_vec4(b.w_axis),
+    }
+}
+
+/// Transforms a 3D point `(p.x, p.y, p.z, 1.0)` assuming an affine matrix.
+pub fn Mat4.transform_point3(m: Mat4, p: Vec3) -> Vec3 {
+    let r = m.x_axis.mul_scalar(p.x)
+        .add(m.y_axis.mul_scalar(p.y))
+        .add(m.z_axis.mul_scalar(p.z))
+        .add(m.w_axis)
+    r.truncate()
+}
+
+/// Transforms a 3D direction vector `(v.x, v.y, v.z, 0.0)`, ignoring translation.
+pub fn Mat4.transform_vector3(m: Mat4, v: Vec3) -> Vec3 {
+    let r = m.x_axis.mul_scalar(v.x)
+        .add(m.y_axis.mul_scalar(v.y))
+        .add(m.z_axis.mul_scalar(v.z))
+    r.truncate()
+}
+
+/// Returns the transpose of `m`.
+pub fn Mat4.transpose(m: Mat4) -> Mat4 {
+    Mat4 {
+        x_axis: Vec4.new(m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x),
+        y_axis: Vec4.new(m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y),
+        z_axis: Vec4.new(m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z),
+        w_axis: Vec4.new(m.x_axis.w, m.y_axis.w, m.z_axis.w, m.w_axis.w),
+    }
+}
+
+/// Returns `true` when every column differs by at most `eps` component-wise.
+pub fn Mat4.approx_eq(a: Mat4, b: Mat4, eps: f32) -> bool {
+    a.x_axis.approx_eq(b.x_axis, eps)
+        && a.y_axis.approx_eq(b.y_axis, eps)
+        && a.z_axis.approx_eq(b.z_axis, eps)
+        && a.w_axis.approx_eq(b.w_axis, eps)
+}

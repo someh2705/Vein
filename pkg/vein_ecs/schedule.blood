@@ -1,0 +1,482 @@
+namespace vein_ecs
+
+/// Standard execution stages matching Bevy 0.20's main schedule layout.
+@derive(Copy, Eq, Hash, Show)
+pub enum ScheduleLabel {
+    Startup,
+    First,
+    PreUpdate,
+    Update,
+    FixedUpdate,
+    PostUpdate,
+    Last,
+}
+
+/// Component read/write access bitmasks used for conflict detection, `chain_weak`,
+/// ambiguity checks, and parallel batching.
+@derive(Copy, Eq, Show)
+pub struct AccessSet {
+    pub reads: u64,
+    pub writes: u64,
+    pub exclusive: bool,
+    pub has_commands: bool,
+}
+
+/// Empty access set (reads nothing, writes nothing, non-exclusive, no commands).
+pub fn AccessSet.none() -> AccessSet {
+    AccessSet { reads: 0, writes: 0, exclusive: false, has_commands: false }
+}
+
+/// Access set reading the component bitmask `reads`.
+pub fn AccessSet.read(reads: u64) -> AccessSet {
+    AccessSet { reads, writes: 0, exclusive: false, has_commands: false }
+}
+
+/// Access set writing the component bitmask `writes`.
+pub fn AccessSet.write(writes: u64) -> AccessSet {
+    AccessSet { reads: 0, writes, exclusive: false, has_commands: false }
+}
+
+/// Access set with both read and write component bitmasks.
+pub fn AccessSet.read_write(reads: u64, writes: u64) -> AccessSet {
+    AccessSet { reads, writes, exclusive: false, has_commands: false }
+}
+
+/// Exclusive world-access set (conflicts with every other system).
+pub fn AccessSet.exclusive() -> AccessSet {
+    AccessSet { reads: 0, writes: 0, exclusive: true, has_commands: false }
+}
+
+/// Returns a bitmask with a single bit set for `component_id` (requires `component_id < 64`).
+pub fn AccessSet.bit(component_id: u32) -> u64 {
+    1u64 << (component_id.to_u64() & 63u64)
+}
+
+/// Returns a copy of `self` with `has_commands` enabled.
+pub fn AccessSet.with_commands(a: AccessSet) -> AccessSet {
+    AccessSet { reads: a.reads, writes: a.writes, exclusive: a.exclusive, has_commands: true }
+}
+
+/// Returns a copy of `self` with `exclusive` enabled.
+pub fn AccessSet.mark_exclusive(a: AccessSet) -> AccessSet {
+    AccessSet { reads: a.reads, writes: a.writes, exclusive: true, has_commands: a.has_commands }
+}
+
+/// Returns `true` if two systems' data accesses conflict and cannot run concurrently.
+///
+/// Exclusive systems and systems emitting commands conservatively conflict with every other system.
+/// Pure readers of the same component bit never conflict.
+pub fn AccessSet.conflicts_with(a: AccessSet, b: AccessSet) -> bool {
+    if a.exclusive || b.exclusive {
+        return true
+    }
+    if a.has_commands || b.has_commands {
+        return true
+    }
+    if (a.writes & b.writes) != 0 {
+        return true
+    }
+    if (a.writes & b.reads) != 0 {
+        return true
+    }
+    if (a.reads & b.writes) != 0 {
+        return true
+    }
+    false
+}
+
+// System IDs are `u64` identifiers assigned sequentially by `Schedule.add_system`.
+
+/// Metadata stored for a registered system.
+pub struct SystemMeta {
+    pub id: u64,
+    pub name: str,
+    pub access: AccessSet,
+}
+
+/// Errors produced when building a schedule execution order.
+@derive(Copy, Eq, Show)
+pub enum ScheduleError {
+    CycleDetected { remaining: u64 },
+    UnknownSystem { id: u64 },
+}
+
+@derive(Copy, Eq)
+priv struct OrderEdge {
+    from: u64,
+    to: u64,
+}
+
+/// Deterministic SplitMix64 state used for Bevy 0.20 schedule randomization.
+@derive(Copy)
+priv struct SplitMix64 {
+    state: u64,
+}
+
+@overflow(wrap)
+priv fn SplitMix64.next(mut rng: SplitMix64) -> u64 {
+    rng.state = rng.state + 0x9e37_79b9_7f4a_7c15u64
+    let z = rng.state
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11ebu64
+    z ^ (z >> 31)
+}
+
+/// Directed acyclic system scheduler supporting Bevy 0.18–0.20 hard ordering,
+/// weak conflict-preserving ordering (`chain_weak`), schedule randomization (`shuffle_seed`),
+/// ambiguity detection, and conflict-free parallel wave batching.
+pub struct Schedule {
+    priv label: ScheduleLabel,
+    priv systems: Vec<SystemMeta>,
+    priv id_to_idx: std.Map<u64, u64>,
+    priv hard_edges: Vec<OrderEdge>,
+    priv weak_edges: Vec<OrderEdge>,
+    priv shuffle_seed: Option<u64>,
+}
+
+/// Creates an empty schedule labeled `Update`.
+pub fn Schedule.new() -> Schedule {
+    Schedule.for_label(.Update)
+}
+
+/// Creates an empty schedule for a specific `ScheduleLabel`.
+pub fn Schedule.for_label(label: ScheduleLabel) -> Schedule {
+    Schedule {
+        label,
+        systems: Vec.new<SystemMeta>(),
+        id_to_idx: std.Map.new<u64, u64>(),
+        hard_edges: Vec.new<OrderEdge>(),
+        weak_edges: Vec.new<OrderEdge>(),
+        shuffle_seed: .None,
+    }
+}
+
+/// Returns this schedule's label.
+pub fn Schedule.label(s: Schedule) -> ScheduleLabel {
+    s.label
+}
+
+/// Registers a system and returns its assigned `u64`.
+pub fn Schedule.add_system(mut s: Schedule, name: str, access: AccessSet) -> u64 {
+    let idx = s.systems.len()
+    let id: u64 = idx + 1
+    s.systems.push(SystemMeta { id, name: name.clone(), access })
+    s.id_to_idx.insert(id, idx)
+    id
+}
+
+/// Returns the number of registered systems.
+pub fn Schedule.system_count(s: Schedule) -> u64 {
+    s.systems.len()
+}
+
+/// Returns metadata for `id`, or `None` if unknown.
+pub fn Schedule.system_meta(s: Schedule, id: u64) -> Option<SystemMeta> {
+    let .Some(idx_v) = s.id_to_idx.get_view(id) else { return .None }
+    let meta = s.systems[idx_v]
+    .Some(SystemMeta { id: meta.id, name: meta.name.clone(), access: meta.access })
+}
+
+/// Adds a hard ordering edge requiring `a` to execute before `b`.
+pub fn Schedule.before(mut s: Schedule, a: u64, b: u64) {
+    if a == b {
+        return
+    }
+    s.hard_edges.push(OrderEdge { from: a, to: b })
+}
+
+/// Adds a hard ordering edge requiring `a` to execute after `b`.
+pub fn Schedule.after(mut s: Schedule, a: u64, b: u64) {
+    s.before(b, a)
+}
+
+/// Adds hard ordering edges chaining `ids[0] -> ids[1] -> ... -> ids[k-1]`.
+pub fn Schedule.chain(mut s: Schedule, ids: [u64]) {
+    if ids.len() < 2 {
+        return
+    }
+    for i in 0..(ids.len() - 1) {
+        s.before(ids[i], ids[i + 1])
+    }
+}
+
+/// Adds a Bevy 0.20 weak ordering edge from `a` to `b`.
+/// Kept only when `a` and `b` conflict (directly or transitively across weak/hard chains).
+pub fn Schedule.before_weak(mut s: Schedule, a: u64, b: u64) {
+    if a == b {
+        return
+    }
+    s.weak_edges.push(OrderEdge { from: a, to: b })
+}
+
+/// Adds a Bevy 0.20 weak ordering edge requiring `a` after `b` if they conflict.
+pub fn Schedule.after_weak(mut s: Schedule, a: u64, b: u64) {
+    s.before_weak(b, a)
+}
+
+/// Adds Bevy 0.20 weak ordering edges along `ids`.
+///
+/// Pairs that do NOT conflict remain free to reorder or run in parallel, while pairs
+/// that conflict (directly or transitively through intermediate non-conflicting systems)
+/// keep their relative order.
+pub fn Schedule.chain_weak(mut s: Schedule, ids: [u64]) {
+    if ids.len() < 2 {
+        return
+    }
+    for i in 0..(ids.len() - 1) {
+        s.before_weak(ids[i], ids[i + 1])
+    }
+}
+
+/// Sets or clears the deterministic randomization seed used to tie-break ready systems.
+pub fn Schedule.set_shuffle_seed(mut s: Schedule, seed: Option<u64>) {
+    s.shuffle_seed = seed
+}
+
+/// Returns the configured randomization seed, if any.
+pub fn Schedule.shuffle_seed(s: Schedule) -> Option<u64> {
+    s.shuffle_seed
+}
+
+priv fn add_unique_adj(mut adj: Vec<Vec<u64>>, from_idx: u64, to_idx: u64) -> bool {
+    let exists = for existing in adj[from_idx] {
+        if existing == to_idx {
+            break true
+        }
+    } else {
+        false
+    }
+    if exists {
+        return false
+    }
+    let slice = adj.view_of_mut()
+    slice[from_idx].push(to_idx)
+    true
+}
+
+priv fn compute_reachable(adj: Vec<Vec<u64>>, start: u64, n: u64) -> Vec<bool> {
+    let visited = Vec.with_capacity<bool>(n)
+    for _ in 0..n {
+        visited.push(false)
+    }
+    let stack = Vec.new<u64>()
+    for next in adj[start] {
+        if !visited[next] {
+            let v_slice = visited.view_of_mut()
+            v_slice[next] = true
+            stack.push(next)
+        }
+    }
+    while stack.try_pop() is .Some(cur) {
+        for next in adj[cur] {
+            if !visited[next] {
+                let v_slice = visited.view_of_mut()
+                v_slice[next] = true
+                stack.push(next)
+            }
+        }
+    }
+    visited
+}
+
+priv fn Schedule.resolve_adjacency(s: Schedule) -> Vec<Vec<u64>> fails { ScheduleError } {
+    let n = s.systems.len()
+    let resolved = Vec.with_capacity<Vec<u64>>(n)
+    let combined = Vec.with_capacity<Vec<u64>>(n)
+    for _ in 0..n {
+        resolved.push(Vec.new<u64>())
+        combined.push(Vec.new<u64>())
+    }
+    // Hard edges always stay in both graphs.
+    for edge in s.hard_edges {
+        let .Some(u_v) = s.id_to_idx.get_view(edge.from) else { fail .UnknownSystem { id: edge.from } }
+        let .Some(v_v) = s.id_to_idx.get_view(edge.to) else { fail .UnknownSystem { id: edge.to } }
+        let u = u_v
+        let v = v_v
+        add_unique_adj(mut resolved, u, v)
+        add_unique_adj(mut combined, u, v)
+    }
+    // Weak edges enter the reachability graph; only conflicting reachable pairs survive.
+    for edge in s.weak_edges {
+        let .Some(u_v) = s.id_to_idx.get_view(edge.from) else { fail .UnknownSystem { id: edge.from } }
+        let .Some(v_v) = s.id_to_idx.get_view(edge.to) else { fail .UnknownSystem { id: edge.to } }
+        let u = u_v
+        let v = v_v
+        add_unique_adj(mut combined, u, v)
+    }
+    if !s.weak_edges.is_empty() {
+        for u in 0..n {
+            let reach = compute_reachable(combined, u, n)
+            let access_u = s.systems[u].access
+            for w in 0..n {
+                if w != u && reach[w] {
+                    if AccessSet.conflicts_with(access_u, s.systems[w].access) {
+                        add_unique_adj(mut resolved, u, w)
+                    }
+                }
+            }
+        }
+    }
+    resolved
+}
+
+/// Returns the number of effective ordering edges after resolving `chain_weak` / `before_weak`.
+pub fn Schedule.resolved_edge_count(s: Schedule) -> u64 fails { ScheduleError } {
+    let resolved = s.resolve_adjacency()?
+    let total: u64 = 0
+    for list in resolved {
+        total = total + list.len()
+    }
+    total
+}
+
+/// Builds a valid topological execution order using Kahn's algorithm.
+///
+/// When `shuffle_seed` is `Some(seed)`, ties among ready systems are broken deterministically
+/// via SplitMix64 to expose hidden ordering assumptions.
+pub fn Schedule.build_order(s: Schedule) -> Vec<u64> fails { ScheduleError } {
+    let n = s.systems.len()
+    let resolved = s.resolve_adjacency()?
+    let indegree = Vec.with_capacity<u64>(n)
+    for _ in 0..n {
+        indegree.push(0u64)
+    }
+    for u in 0..n {
+        for v in resolved[u] {
+            let deg_slice = indegree.view_of_mut()
+            deg_slice[v] = deg_slice[v] + 1
+        }
+    }
+    let ready = Vec.new<u64>()
+    for i in 0..n {
+        if indegree[i] == 0 {
+            ready.push(i)
+        }
+    }
+    let order = Vec.with_capacity<u64>(n)
+    let use_rng = s.shuffle_seed is .Some(_)
+    let rng = SplitMix64 { state: s.shuffle_seed ?? 0u64 }
+    while !ready.is_empty() {
+        let pick_pos: u64 = 0
+        if use_rng {
+            let r = rng.next()
+            pick_pos = r % ready.len()
+        } else {
+            // Pick lowest system index deterministically when unseeded.
+            let best_idx = ready[0]
+            for pos in 1..ready.len() {
+                if ready[pos] < best_idx {
+                    best_idx = ready[pos]
+                    pick_pos = pos
+                }
+            }
+        }
+        let u = ready.swap_remove(pick_pos) catch { std.NotFound => break }
+        order.push(s.systems[u].id)
+        for v in resolved[u] {
+            let next_deg = indegree[v] - 1
+            let deg_slice = indegree.view_of_mut()
+            deg_slice[v] = next_deg
+            if next_deg == 0 {
+                ready.push(v)
+            }
+        }
+    }
+    if order.len() < n {
+        fail .CycleDetected { remaining: n - order.len() }
+    }
+    order
+}
+
+/// Detects unordered pairs of systems whose `AccessSet`s conflict (potential ordering bugs).
+pub fn Schedule.find_ambiguities(s: Schedule) -> Vec<(u64, u64)> fails { ScheduleError } {
+    let n = s.systems.len()
+    let resolved = s.resolve_adjacency()?
+    let reach_matrix = Vec.with_capacity<Vec<bool>>(n)
+    for u in 0..n {
+        reach_matrix.push(compute_reachable(resolved, u, n))
+    }
+    let out = Vec.new<(u64, u64)>()
+    for i in 0..n {
+        let access_i = s.systems[i].access
+        for j in (i + 1)..n {
+            if AccessSet.conflicts_with(access_i, s.systems[j].access) {
+                let i_before_j = reach_matrix[i][j]
+                let j_before_i = reach_matrix[j][i]
+                if !i_before_j && !j_before_i {
+                    out.push((s.systems[i].id, s.systems[j].id))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Groups systems from `order` into parallel execution waves where no two systems in the
+/// same wave conflict and all resolved predecessors appear in strictly earlier waves.
+pub fn Schedule.parallel_batches(s: Schedule, order: [u64]) -> Vec<Vec<u64>> fails { ScheduleError } {
+    let n = s.systems.len()
+    let resolved = s.resolve_adjacency()?
+    // Build predecessor lists from resolved edges.
+    let preds = Vec.with_capacity<Vec<u64>>(n)
+    for _ in 0..n {
+        preds.push(Vec.new<u64>())
+    }
+    for u in 0..n {
+        for v in resolved[u] {
+            let slice = preds.view_of_mut()
+            slice[v].push(u)
+        }
+    }
+    let wave_of = Vec.with_capacity<u64>(n)
+    let assigned = Vec.with_capacity<bool>(n)
+    for _ in 0..n {
+        wave_of.push(0u64)
+        assigned.push(false)
+    }
+    let batches = Vec.new<Vec<u64>>()
+    let batch_indices = Vec.new<Vec<u64>>()
+    for sys_id in order {
+        let .Some(idx_v) = s.id_to_idx.get_view(sys_id) else { fail .UnknownSystem { id: sys_id } }
+        let u = idx_v
+        let min_wave: u64 = 0
+        for p in preds[u] {
+            if assigned[p] && wave_of[p] + 1 > min_wave {
+                min_wave = wave_of[p] + 1
+            }
+        }
+        let access_u = s.systems[u].access
+        let chosen = min_wave
+        loop (w: u64 = min_wave) {
+            if w >= batches.len() {
+                chosen = w
+                break
+            }
+            let conflict = for other_idx in batch_indices[w] {
+                if AccessSet.conflicts_with(access_u, s.systems[other_idx].access) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !conflict {
+                chosen = w
+                break
+            }
+            continue(w + 1)
+        }
+        while batches.len() <= chosen {
+            batches.push(Vec.new<u64>())
+            batch_indices.push(Vec.new<u64>())
+        }
+        let b_slice = batches.view_of_mut()
+        b_slice[chosen].push(sys_id)
+        let bi_slice = batch_indices.view_of_mut()
+        bi_slice[chosen].push(u)
+        let w_slice = wave_of.view_of_mut()
+        w_slice[u] = chosen
+        let a_slice = assigned.view_of_mut()
+        a_slice[u] = true
+    }
+    batches
+}

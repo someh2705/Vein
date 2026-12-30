@@ -1,0 +1,101 @@
+namespace vein_app
+
+/// Application state machine tracking current state, queued transitions, and frame transition flags.
+@derive(Copy)
+pub struct AppState<S> {
+    pub current: S,
+    pub pending: Option<S>,
+    pub entered_this_frame: bool,
+    pub exited_this_frame: bool,
+    pub transition_count: u64,
+}
+
+/// Creates an `AppState<S>` initialized to `initial` with no pending transition.
+pub fn AppState.new<S: Copy>(initial: S) -> AppState<S> {
+    AppState {
+        current: initial,
+        pending: .None,
+        entered_this_frame: false,
+        exited_this_frame: false,
+        transition_count: 0,
+    }
+}
+
+/// Queues `next` to take effect on the next `apply_transition()` call.
+pub fn AppState.set_next<S: Copy>(mut st: AppState<S>, next: S) {
+    st.pending = .Some(next)
+}
+
+/// Applies any pending state transition. Returns `Some((prev, next))` when the state changed,
+/// or `None` when no transition occurred (clearing per-frame transition flags).
+pub fn AppState.apply_transition<S: Eq + Copy>(mut st: AppState<S>) -> Option<(S, S)> {
+    st.entered_this_frame = false
+    st.exited_this_frame = false
+    match st.pending {
+        .Some(next) => {
+            st.pending = .None
+            if next == st.current {
+                return .None
+            }
+            let prev = st.current
+            st.current = next
+            st.entered_this_frame = true
+            st.exited_this_frame = true
+            st.transition_count = st.transition_count + 1
+            .Some((prev, next))
+        },
+        .None => .None,
+    }
+}
+
+/// Returns `true` if `st.current == s`.
+pub fn AppState.in_state<S: Eq + Copy>(st: AppState<S>, s: S) -> bool {
+    st.current == s
+}
+
+/// Tracks entities tagged for bulk despawning (`World.despawn_batch`) when exiting a state `S`.
+pub struct DespawnOnExit<S> {
+    priv entries: Vec<(S, vein_ecs.Entity)>,
+}
+
+/// Creates an empty `DespawnOnExit<S>` tracker.
+pub fn DespawnOnExit.new<S>() -> DespawnOnExit<S> {
+    DespawnOnExit { entries: Vec.new<(S, vein_ecs.Entity)>() }
+}
+
+/// Registers `entity` to be despawned when transitioning out of `state`.
+pub fn DespawnOnExit.register<S: Copy>(mut d: DespawnOnExit<S>, state: S, entity: vein_ecs.Entity) {
+    d.entries.push((state, entity))
+}
+
+/// Removes and returns all entities registered for `exited`, leaving entries for other states intact.
+pub fn DespawnOnExit.drain_for_state<S: Eq + Copy>(mut d: DespawnOnExit<S>, exited: S) -> Vec<vein_ecs.Entity> {
+    let out = Vec.new<vein_ecs.Entity>()
+    let i: u64 = 0
+    while i < d.entries.len() {
+        let st = d.entries[i].0
+        let entity = d.entries[i].1
+        if st == exited {
+            out.push(entity)
+            let _ = try {
+                let _ = d.entries.swap_remove(i)?
+                true
+            } catch {
+                std.NotFound => false,
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// Returns the number of tracked state-exit entries.
+pub fn DespawnOnExit.len<S>(d: DespawnOnExit<S>) -> u64 {
+    d.entries.len()
+}
+
+/// Returns `true` if no entries are registered.
+pub fn DespawnOnExit.is_empty<S>(d: DespawnOnExit<S>) -> bool {
+    d.entries.is_empty()
+}

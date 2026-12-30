@@ -1,0 +1,83 @@
+namespace vein_ecs
+
+/// Deferred structural mutation queued in a `CommandBuffer` (Bevy 0.20 bulk despawn included).
+@derive(Eq, Show)
+pub enum Command {
+    Spawn,
+    Despawn(Entity),
+    DespawnRecursive(Entity),
+    DespawnBatch(Vec<Entity>),
+    SetParent { child: Entity, parent: Entity },
+    RemoveParent(Entity),
+    Trigger(LifecycleEvent),
+}
+
+/// FIFO queue of deferred structural commands applied safely at sync points.
+pub struct CommandBuffer {
+    priv queue: Vec<Command>,
+}
+
+/// Creates an empty command buffer.
+pub fn CommandBuffer.new() -> CommandBuffer {
+    CommandBuffer { queue: Vec.new<Command>() }
+}
+
+/// Enqueues a deferred `Spawn` command.
+pub fn CommandBuffer.spawn(mut b: CommandBuffer) {
+    b.queue.push(.Spawn)
+}
+
+/// Enqueues a deferred `Despawn` command for a single entity.
+pub fn CommandBuffer.despawn(mut b: CommandBuffer, entity: Entity) {
+    b.queue.push(.Despawn(entity))
+}
+
+/// Enqueues a deferred recursive despawn command (children before parent).
+pub fn CommandBuffer.despawn_recursive(mut b: CommandBuffer, root: Entity) {
+    b.queue.push(.DespawnRecursive(root))
+}
+
+/// Enqueues a deferred bulk despawn command for many entities at once.
+pub fn CommandBuffer.despawn_batch(mut b: CommandBuffer, move entities: Vec<Entity>) {
+    b.queue.push(.DespawnBatch(move entities))
+}
+
+/// Enqueues a deferred parent assignment (`child` becomes child of `parent`).
+pub fn CommandBuffer.set_parent(mut b: CommandBuffer, child: Entity, parent: Entity) {
+    b.queue.push(.SetParent { child, parent })
+}
+
+/// Enqueues a deferred parent removal for `child`.
+pub fn CommandBuffer.remove_parent(mut b: CommandBuffer, child: Entity) {
+    b.queue.push(.RemoveParent(child))
+}
+
+/// Enqueues a deferred lifecycle event trigger.
+pub fn CommandBuffer.trigger(mut b: CommandBuffer, ev: LifecycleEvent) {
+    b.queue.push(.Trigger(ev))
+}
+
+/// Returns the number of queued commands.
+pub fn CommandBuffer.len(b: CommandBuffer) -> u64 {
+    b.queue.len()
+}
+
+/// Returns `true` if no commands are queued.
+pub fn CommandBuffer.is_empty(b: CommandBuffer) -> bool {
+    b.queue.is_empty()
+}
+
+/// Clears all queued commands without applying them.
+pub fn CommandBuffer.clear(mut b: CommandBuffer) {
+    b.queue.clear()
+}
+
+/// Returns a read-only view of all queued commands in FIFO order.
+pub fn CommandBuffer.commands_view(b: CommandBuffer) -> [Command] {
+    b.queue.view_of()
+}
+
+/// Drains and returns all queued commands in FIFO order, leaving the buffer empty.
+pub fn CommandBuffer.drain(mut b: CommandBuffer) -> Vec<Command> {
+    std.mem.replace(mut b.queue, Vec.new<Command>())
+}

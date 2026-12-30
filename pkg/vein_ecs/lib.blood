@@ -1,0 +1,4 @@
+namespace vein_ecs
+
+/// Version string for vein_ecs.
+pub fn version() -> str { "0.1.0" }

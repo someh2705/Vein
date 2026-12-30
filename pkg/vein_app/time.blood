@@ -1,0 +1,113 @@
+namespace vein_app
+
+pub const NANOS_PER_SEC_U64: u64 = 1_000_000_000
+pub const NANOS_PER_SEC_F32: f32 = 1_000_000_000.0
+pub const DEFAULT_MAX_FIXED_STEPS: u32 = 8
+pub const DEFAULT_FIXED_HZ: u32 = 60
+
+/// Per-frame monotonic timing resource driven by `std.sys.Clock` or explicit fixed deltas.
+@derive(Copy, Show)
+pub struct Time {
+    pub elapsed_ns: u64,
+    pub delta_ns: u64,
+    pub delta_secs: f32,
+    pub elapsed_secs: f32,
+    pub frame_count: u64,
+    pub last_tick_ns: u64,
+}
+
+/// Creates a zero-initialized `Time` tracker.
+pub fn Time.new() -> Time {
+    Time {
+        elapsed_ns: 0,
+        delta_ns: 0,
+        delta_secs: 0.0,
+        elapsed_secs: 0.0,
+        frame_count: 0,
+        last_tick_ns: 0,
+    }
+}
+
+/// Advances `t` by an explicit nanosecond delta `dt_ns`, incrementing `frame_count`.
+pub fn Time.advance_ns(mut t: Time, dt_ns: u64) {
+    t.delta_ns = dt_ns
+    t.elapsed_ns = t.elapsed_ns + dt_ns
+    t.delta_secs = dt_ns.to_f32() / NANOS_PER_SEC_F32
+    t.elapsed_secs = t.elapsed_ns.to_f32() / NANOS_PER_SEC_F32
+    t.frame_count = t.frame_count + 1
+}
+
+/// Synchronizes `last_tick_ns` with the current `std.sys.Clock` reading without advancing `elapsed_ns`.
+pub fn Time.sync_to_clock(mut t: Time) needs { std.sys.Clock } {
+    t.last_tick_ns = std.sys.Clock.now()
+}
+
+/// Reads `std.sys.Clock.now()`, computes the monotonic delta since `last_tick_ns`, and advances `t`.
+/// Works seamlessly with `std.sys.Clock.Live`, `std.sys.Clock.Fixed`, and `std.sys.Clock.Test`.
+pub fn Time.update_from_clock(mut t: Time) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let dt_ns = if now >= t.last_tick_ns { now - t.last_tick_ns } else { 0u64 }
+    t.last_tick_ns = now
+    t.advance_ns(dt_ns)
+}
+
+/// Fixed-timestep accumulator for deterministic physics and simulation ticks.
+@derive(Copy, Show)
+pub struct FixedTime {
+    pub step_ns: u64,
+    pub accumulator_ns: u64,
+    pub max_steps_per_frame: u32,
+    pub fixed_delta_secs: f32,
+    pub total_steps: u64,
+}
+
+/// Creates a `FixedTime` accumulator ticking at `hz` Hertz (defaults to 60 Hz if `hz == 0`).
+pub fn FixedTime.new(hz: u32) -> FixedTime {
+    let eff_hz = if hz == 0 { DEFAULT_FIXED_HZ } else { hz }
+    let step_ns = NANOS_PER_SEC_U64 / eff_hz.to_u64()
+    FixedTime.from_step_ns(step_ns)
+}
+
+/// Creates a `FixedTime` accumulator with an explicit step duration in nanoseconds.
+pub fn FixedTime.from_step_ns(step_ns: u64) -> FixedTime {
+    let eff_step = if step_ns == 0 { NANOS_PER_SEC_U64 / DEFAULT_FIXED_HZ.to_u64() } else { step_ns }
+    FixedTime {
+        step_ns: eff_step,
+        accumulator_ns: 0,
+        max_steps_per_frame: DEFAULT_MAX_FIXED_STEPS,
+        fixed_delta_secs: eff_step.to_f32() / NANOS_PER_SEC_F32,
+        total_steps: 0,
+    }
+}
+
+/// Sets the maximum number of fixed steps allowed in a single `accumulate` call.
+pub fn FixedTime.set_max_steps(mut ft: FixedTime, max_steps: u32) {
+    ft.max_steps_per_frame = if max_steps == 0 { 1 } else { max_steps }
+}
+
+/// Adds `delta_ns` to the accumulator and returns how many fixed steps are due,
+/// clamped to `max_steps_per_frame`. When clamped, excess time is discarded so `alpha()` stays in `[0, 1)`.
+pub fn FixedTime.accumulate(mut ft: FixedTime, delta_ns: u64) -> u32 {
+    ft.accumulator_ns = ft.accumulator_ns + delta_ns
+    let steps: u32 = 0
+    while ft.accumulator_ns >= ft.step_ns && steps < ft.max_steps_per_frame {
+        ft.accumulator_ns = ft.accumulator_ns - ft.step_ns
+        steps = steps + 1
+    }
+    if ft.accumulator_ns >= ft.step_ns {
+        ft.accumulator_ns = ft.step_ns - 1
+    }
+    ft.total_steps = ft.total_steps + steps.to_u64()
+    steps
+}
+
+/// Returns the interpolation factor in `[0.0, 1.0)` representing leftover time toward the next step.
+pub fn FixedTime.alpha(ft: FixedTime) -> f32 {
+    ft.accumulator_ns.to_f32() / ft.step_ns.to_f32()
+}
+
+/// Clears accumulated time and total step counter without changing `step_ns`.
+pub fn FixedTime.reset(mut ft: FixedTime) {
+    ft.accumulator_ns = 0
+    ft.total_steps = 0
+}

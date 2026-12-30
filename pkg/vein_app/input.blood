@@ -1,0 +1,180 @@
+namespace vein_app
+
+/// Pointer button identifier for Bevy 0.20 flat pointer events.
+@derive(Copy, Eq, Show)
+pub enum PointerButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Flat pointer press event emitted when a button transitions down.
+@derive(Copy, Show)
+pub struct PointerPress {
+    pub button: PointerButton,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Flat pointer release event emitted when a button transitions up.
+@derive(Copy, Show)
+pub struct PointerRelease {
+    pub button: PointerButton,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Flat pointer motion event carrying absolute coordinates and per-event delta.
+@derive(Copy, Show)
+pub struct PointerMove {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+/// Digital key transition state.
+@derive(Copy, Eq, Show)
+pub enum KeyState {
+    Pressed,
+    Released,
+}
+
+/// Key press or release event keyed by numeric key code.
+@derive(Copy, Eq, Show)
+pub struct KeyEvent {
+    pub code: u32,
+    pub state: KeyState,
+}
+
+/// Tracks current pointer/keyboard state alongside double-buffered `vein_ecs.MessageQueue` streams.
+pub struct InputState {
+    pub pointer_x: f32,
+    pub pointer_y: f32,
+    priv pressed_buttons: Vec<PointerButton>,
+    priv pressed_keys: Vec<u32>,
+    pub pointer_presses: vein_ecs.MessageQueue<PointerPress>,
+    pub pointer_releases: vein_ecs.MessageQueue<PointerRelease>,
+    pub pointer_moves: vein_ecs.MessageQueue<PointerMove>,
+    pub key_events: vein_ecs.MessageQueue<KeyEvent>,
+}
+
+/// Creates a clean `InputState` with pointer at `(0.0, 0.0)` and empty event buffers.
+pub fn InputState.new() -> InputState {
+    InputState {
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        pressed_buttons: Vec.new<PointerButton>(),
+        pressed_keys: Vec.new<u32>(),
+        pointer_presses: vein_ecs.MessageQueue.new<PointerPress>(),
+        pointer_releases: vein_ecs.MessageQueue.new<PointerRelease>(),
+        pointer_moves: vein_ecs.MessageQueue.new<PointerMove>(),
+        key_events: vein_ecs.MessageQueue.new<KeyEvent>(),
+    }
+}
+
+/// Returns `true` if `button` is currently held down.
+pub fn InputState.is_button_pressed(input: InputState, button: PointerButton) -> bool {
+    for i in 0..input.pressed_buttons.len() {
+        if input.pressed_buttons[i] == button {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if key `code` is currently held down.
+pub fn InputState.is_key_pressed(input: InputState, code: u32) -> bool {
+    for i in 0..input.pressed_keys.len() {
+        if input.pressed_keys[i] == code {
+            return true
+        }
+    }
+    false
+}
+
+/// Records a `PointerPress`, updates pointer coordinates, and marks `button` pressed.
+pub fn InputState.send_press(mut input: InputState, button: PointerButton, x: f32, y: f32) {
+    input.pointer_x = x
+    input.pointer_y = y
+    if !input.is_button_pressed(button) {
+        input.pressed_buttons.push(button)
+    }
+    input.pointer_presses.send(PointerPress { button, x, y })
+}
+
+/// Records a `PointerRelease`, updates pointer coordinates, and marks `button` released.
+pub fn InputState.send_release(mut input: InputState, button: PointerButton, x: f32, y: f32) {
+    input.pointer_x = x
+    input.pointer_y = y
+    let i: u64 = 0
+    while i < input.pressed_buttons.len() {
+        if input.pressed_buttons[i] == button {
+            let _ = try {
+                let _ = input.pressed_buttons.swap_remove(i)?
+                true
+            } catch {
+                std.NotFound => false,
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    input.pointer_releases.send(PointerRelease { button, x, y })
+}
+
+/// Records a `PointerMove` computing `(dx, dy)` relative to the previous pointer position.
+pub fn InputState.send_move(mut input: InputState, x: f32, y: f32) {
+    let dx = x - input.pointer_x
+    let dy = y - input.pointer_y
+    input.pointer_x = x
+    input.pointer_y = y
+    input.pointer_moves.send(PointerMove { x, y, dx, dy })
+}
+
+/// Records a `KeyEvent` and updates the currently held key set.
+pub fn InputState.send_key(mut input: InputState, code: u32, state: KeyState) {
+    match state {
+        .Pressed => {
+            if !input.is_key_pressed(code) {
+                input.pressed_keys.push(code)
+            }
+        },
+        .Released => {
+            let i: u64 = 0
+            while i < input.pressed_keys.len() {
+                if input.pressed_keys[i] == code {
+                    let _ = try {
+                        let _ = input.pressed_keys.swap_remove(i)?
+                        true
+                    } catch {
+                        std.NotFound => false,
+                    }
+                } else {
+                    i = i + 1
+                }
+            }
+        },
+    }
+    input.key_events.send(KeyEvent { code, state })
+}
+
+/// Advances all double-buffered input message queues by one frame.
+pub fn InputState.advance_frame(mut input: InputState) {
+    input.pointer_presses.swap_buffers()
+    input.pointer_releases.swap_buffers()
+    input.pointer_moves.swap_buffers()
+    input.key_events.swap_buffers()
+}
+
+/// Clears all buffered events and resets held buttons, held keys, and pointer position.
+pub fn InputState.clear(mut input: InputState) {
+    input.pointer_x = 0.0
+    input.pointer_y = 0.0
+    input.pressed_buttons.clear()
+    input.pressed_keys.clear()
+    input.pointer_presses.clear()
+    input.pointer_releases.clear()
+    input.pointer_moves.clear()
+    input.key_events.clear()
+}

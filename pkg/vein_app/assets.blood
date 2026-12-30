@@ -1,0 +1,169 @@
+namespace vein_app
+
+/// Default maximum size (16 MiB) for text assets read via `AssetServer`.
+pub const DEFAULT_MAX_ASSET_BYTES: u64 = 16_777_216
+
+/// Generational, type-safe handle wrapping `std.SlotMap.Key<T>`.
+@derive(Copy)
+pub struct AssetHandle<T> {
+    pub key: std.SlotMap.Key<T>,
+}
+
+/// Returns the opaque 64-bit representation of this handle.
+pub fn AssetHandle.raw<T>(h: AssetHandle<T>) -> u64 {
+    h.key.raw()
+}
+
+/// Reconstructs an `AssetHandle<T>` from a raw 64-bit value, or `None` if invalid.
+pub fn AssetHandle.from_raw<T>(raw: u64) -> Option<AssetHandle<T>> {
+    match std.SlotMap.Key.from_raw<T>(raw) {
+        .Some(key) => .Some(AssetHandle { key }),
+        .None => .None,
+    }
+}
+
+/// Generational handle-checked asset store backed by `std.SlotMap<T>`.
+pub struct AssetStore<T> {
+    priv map: std.SlotMap<T>,
+}
+
+/// Creates an empty `AssetStore<T>`.
+pub fn AssetStore.new<T>() -> AssetStore<T> {
+    AssetStore { map: std.SlotMap.new<T>() }
+}
+
+/// Inserts `value` into the store and returns its generational `AssetHandle<T>`.
+pub fn AssetStore.add<T>(mut store: AssetStore<T>, move value: T) -> AssetHandle<T> {
+    let key = store.map.insert(move value)
+    AssetHandle { key }
+}
+
+/// Borrows the asset for `handle` if it is still live and its generation matches.
+pub fn AssetStore.get_view<T>(store: AssetStore<T>, handle: AssetHandle<T>) -> Option<view T> {
+    store.map.get_view(handle.key)
+}
+
+/// Removes and returns the asset referenced by `handle`, invalidating the handle.
+pub fn AssetStore.remove<T>(mut store: AssetStore<T>, handle: AssetHandle<T>) -> Option<T> {
+    store.map.remove(handle.key)
+}
+
+/// Returns the number of live assets stored.
+pub fn AssetStore.len<T>(store: AssetStore<T>) -> u64 {
+    store.map.len()
+}
+
+/// Returns `true` if the store holds no live assets.
+pub fn AssetStore.is_empty<T>(store: AssetStore<T>) -> bool {
+    store.map.is_empty()
+}
+
+/// Returns `true` if `handle` currently points to a live asset in this store.
+pub fn AssetStore.contains<T>(store: AssetStore<T>, handle: AssetHandle<T>) -> bool {
+    store.map.contains(handle.key)
+}
+
+/// Removes all assets from the store.
+pub fn AssetStore.clear<T>(mut store: AssetStore<T>) {
+    store.map.clear()
+}
+
+/// Effect-typed text asset server backed by `std.SlotMap<str>` and `std.sys.Fs`.
+/// Works identically against `std.sys.SystemFs` and hermetic `std.sys.MemFs`.
+pub struct AssetServer {
+    priv texts: std.SlotMap<str>,
+    priv path_to_key: std.Map<str, u64>,
+    priv key_to_path: std.Map<u64, str>,
+}
+
+/// Creates an empty `AssetServer`.
+pub fn AssetServer.new() -> AssetServer {
+    AssetServer {
+        texts: std.SlotMap.new<str>(),
+        path_to_key: std.Map.new<str, u64>(),
+        key_to_path: std.Map.new<u64, str>(),
+    }
+}
+
+/// Loads a text asset from `path` via `std.sys.Fs.read_regular_bounded`.
+/// If `path` is already loaded and its handle is still live, returns the existing handle.
+pub fn AssetServer.load_text(mut s: AssetServer, path: str) -> AssetHandle<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    match s.path_to_key.get_view_str(path) {
+        .Some(raw) => {
+            match AssetHandle.from_raw<str>(raw) {
+                .Some(existing) => {
+                    if s.texts.contains(existing.key) {
+                        return existing
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+
+    let bytes = std.sys.Fs.read_regular_bounded(path, DEFAULT_MAX_ASSET_BYTES)?
+    let text = bytes.into_str_lossy()
+    let key = s.texts.insert(move text)
+    let raw = key.raw()
+    s.path_to_key.insert(path.clone(), raw)
+    s.key_to_path.insert(raw, path.clone())
+    AssetHandle { key }
+}
+
+/// Borrows the loaded text associated with `handle`, if live.
+pub fn AssetServer.get_text(s: AssetServer, handle: AssetHandle<str>) -> Option<view str> {
+    s.texts.get_view(handle.key)
+}
+
+/// Reloads the text asset at the path originally associated with `handle`.
+/// Returns `true` if reloaded, or `false` if `handle` is no longer live.
+pub fn AssetServer.reload_text(mut s: AssetServer, handle: AssetHandle<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !s.texts.contains(handle.key) {
+        return false
+    }
+    let path = match s.key_to_path.get_cloned(handle.key.raw()) {
+        .Some(p) => p,
+        .None => {
+            return false
+        },
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, DEFAULT_MAX_ASSET_BYTES)?
+    let fresh = bytes.into_str_lossy()
+    try {
+        s.texts.update(handle.key) { mut slot =>
+            slot = fresh.clone()
+        }?
+        true
+    } catch {
+        std.NotFound => false,
+    }
+}
+
+/// Returns the number of live text assets managed by this server.
+pub fn AssetServer.len(s: AssetServer) -> u64 {
+    s.texts.len()
+}
+
+/// Returns `true` if no text assets are currently loaded.
+pub fn AssetServer.is_empty(s: AssetServer) -> bool {
+    s.texts.is_empty()
+}
+
+/// Returns `true` if `handle` refers to a live asset in this server.
+pub fn AssetServer.contains(s: AssetServer, handle: AssetHandle<str>) -> bool {
+    s.texts.contains(handle.key)
+}
+
+/// Removes the text asset associated with `handle`, invalidating the handle.
+pub fn AssetServer.remove(mut s: AssetServer, handle: AssetHandle<str>) -> Option<str> {
+    let raw = handle.key.raw()
+    let removed = s.texts.remove(handle.key)
+    match s.key_to_path.remove(raw) {
+        .Some(path) => {
+            let _ = s.path_to_key.remove(path)
+        },
+        .None => {},
+    }
+    removed
+}

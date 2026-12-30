@@ -1,0 +1,433 @@
+namespace vein_math
+
+/// Default tolerance used by approximate floating-point comparisons in vein_math.
+pub const DEFAULT_EPSILON: f32 = 1.0e-5f32
+
+/// Two-dimensional `f32` vector.
+@derive(Copy, Show)
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Three-dimensional `f32` vector.
+@derive(Copy, Show)
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// Four-dimensional `f32` vector.
+@derive(Copy, Show)
+pub struct Vec4 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+/// Constructs a `Vec2` from components.
+pub fn Vec2.new(x: f32, y: f32) -> Vec2 {
+    Vec2 { x, y }
+}
+
+/// Returns the zero vector `(0, 0)`.
+pub fn Vec2.zero() -> Vec2 {
+    Vec2 { x: 0.0f32, y: 0.0f32 }
+}
+
+/// Returns the all-ones vector `(1, 1)`.
+pub fn Vec2.one() -> Vec2 {
+    Vec2 { x: 1.0f32, y: 1.0f32 }
+}
+
+/// Creates a `Vec2` with all components set to `v`.
+pub fn Vec2.splat(v: f32) -> Vec2 {
+    Vec2 { x: v, y: v }
+}
+
+/// Returns the unit X vector `(1, 0)`.
+pub fn Vec2.unit_x() -> Vec2 {
+    Vec2 { x: 1.0f32, y: 0.0f32 }
+}
+
+/// Returns the unit Y vector `(0, 1)`.
+pub fn Vec2.unit_y() -> Vec2 {
+    Vec2 { x: 0.0f32, y: 1.0f32 }
+}
+
+/// Constructs a unit `Vec2` pointing along `angle` radians from `+X` toward `+Y`.
+pub fn Vec2.from_angle(angle: f32) -> Vec2 {
+    let sc = std.f32.sin_cos(angle)
+    Vec2 { x: sc.1, y: sc.0 }
+}
+
+/// Component-wise addition.
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+/// Component-wise subtraction.
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+/// Multiplies each component by a scalar `s`.
+pub fn Vec2.mul_scalar(v: Vec2, s: f32) -> Vec2 {
+    Vec2 { x: v.x * s, y: v.y * s }
+}
+
+/// Divides each component by a scalar `s`.
+pub fn Vec2.div_scalar(v: Vec2, s: f32) -> Vec2 {
+    Vec2 { x: v.x / s, y: v.y / s }
+}
+
+/// Component-wise (Hadamard) multiplication.
+pub fn Vec2.mul_comp(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x * b.x, y: a.y * b.y }
+}
+
+/// Negates both components.
+pub fn Vec2.neg(v: Vec2) -> Vec2 {
+    Vec2 { x: -v.x, y: -v.y }
+}
+
+/// Dot product of two `Vec2` values.
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+/// Squared Euclidean length.
+pub fn Vec2.length_sq(v: Vec2) -> f32 {
+    v.dot(v)
+}
+
+/// Euclidean length.
+pub fn Vec2.length(v: Vec2) -> f32 {
+    std.f32.sqrt(v.length_sq())
+}
+
+/// Returns a unit vector in the same direction as `v`.
+pub fn Vec2.normalize(v: Vec2) -> Vec2 {
+    let len = v.length()
+    v.div_scalar(len)
+}
+
+/// Returns a unit vector in the same direction as `v`, or `Vec2.zero()` when zero or non-finite.
+pub fn Vec2.normalize_or_zero(v: Vec2) -> Vec2 {
+    let len_sq = v.length_sq()
+    if len_sq > 0.0f32 && std.f32.is_finite(len_sq) {
+        let inv = 1.0f32 / std.f32.sqrt(len_sq)
+        if std.f32.is_finite(inv) {
+            v.mul_scalar(inv)
+        } else {
+            Vec2.zero()
+        }
+    } else {
+        Vec2.zero()
+    }
+}
+
+/// Euclidean distance between `a` and `b`.
+pub fn Vec2.distance(a: Vec2, b: Vec2) -> f32 {
+    a.sub(b).length()
+}
+
+/// Linear interpolation between `a` and `b` by factor `t`.
+pub fn Vec2.lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+    Vec2 {
+        x: std.f32.lerp(a.x, b.x, t),
+        y: std.f32.lerp(a.y, b.y, t),
+    }
+}
+
+/// Returns the vector rotated 90 degrees counter-clockwise `(-y, x)`.
+pub fn Vec2.perp(v: Vec2) -> Vec2 {
+    Vec2 { x: -v.y, y: v.x }
+}
+
+/// Returns `true` when each component differs by at most `eps`.
+pub fn Vec2.approx_eq(a: Vec2, b: Vec2, eps: f32) -> bool {
+    std.f32.abs(a.x - b.x) <= eps && std.f32.abs(a.y - b.y) <= eps
+}
+
+/// Constructs a `Vec3` by appending `z`.
+pub fn Vec2.extend(v: Vec2, z: f32) -> Vec3 {
+    Vec3 { x: v.x, y: v.y, z }
+}
+
+/// Constructs a `Vec3` from components.
+pub fn Vec3.new(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+/// Returns the zero vector `(0, 0, 0)`.
+pub fn Vec3.zero() -> Vec3 {
+    Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+/// Returns the all-ones vector `(1, 1, 1)`.
+pub fn Vec3.one() -> Vec3 {
+    Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+}
+
+/// Creates a `Vec3` with all components set to `v`.
+pub fn Vec3.splat(v: f32) -> Vec3 {
+    Vec3 { x: v, y: v, z: v }
+}
+
+/// Returns the unit X vector `(1, 0, 0)`.
+pub fn Vec3.unit_x() -> Vec3 {
+    Vec3 { x: 1.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+/// Returns the unit Y vector `(0, 1, 0)`.
+pub fn Vec3.unit_y() -> Vec3 {
+    Vec3 { x: 0.0f32, y: 1.0f32, z: 0.0f32 }
+}
+
+/// Returns the unit Z vector `(0, 0, 1)`.
+pub fn Vec3.unit_z() -> Vec3 {
+    Vec3 { x: 0.0f32, y: 0.0f32, z: 1.0f32 }
+}
+
+/// Component-wise addition.
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+/// Component-wise subtraction.
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+/// Multiplies each component by a scalar `s`.
+pub fn Vec3.mul_scalar(v: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+/// Divides each component by a scalar `s`.
+pub fn Vec3.div_scalar(v: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: v.x / s, y: v.y / s, z: v.z / s }
+}
+
+/// Component-wise (Hadamard) multiplication.
+pub fn Vec3.mul_comp(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z }
+}
+
+/// Negates all three components.
+pub fn Vec3.neg(v: Vec3) -> Vec3 {
+    Vec3 { x: -v.x, y: -v.y, z: -v.z }
+}
+
+/// Dot product of two `Vec3` values.
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// Cross product of two `Vec3` values (right-handed).
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+/// Squared Euclidean length.
+pub fn Vec3.length_sq(v: Vec3) -> f32 {
+    v.dot(v)
+}
+
+/// Euclidean length.
+pub fn Vec3.length(v: Vec3) -> f32 {
+    std.f32.sqrt(v.length_sq())
+}
+
+/// Returns a unit vector in the same direction as `v`.
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let len = v.length()
+    v.div_scalar(len)
+}
+
+/// Returns a unit vector in the same direction as `v`, or `Vec3.zero()` when zero or non-finite.
+pub fn Vec3.normalize_or_zero(v: Vec3) -> Vec3 {
+    let len_sq = v.length_sq()
+    if len_sq > 0.0f32 && std.f32.is_finite(len_sq) {
+        let inv = 1.0f32 / std.f32.sqrt(len_sq)
+        if std.f32.is_finite(inv) {
+            v.mul_scalar(inv)
+        } else {
+            Vec3.zero()
+        }
+    } else {
+        Vec3.zero()
+    }
+}
+
+/// Euclidean distance between `a` and `b`.
+pub fn Vec3.distance(a: Vec3, b: Vec3) -> f32 {
+    a.sub(b).length()
+}
+
+/// Linear interpolation between `a` and `b` by factor `t`.
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3 {
+        x: std.f32.lerp(a.x, b.x, t),
+        y: std.f32.lerp(a.y, b.y, t),
+        z: std.f32.lerp(a.z, b.z, t),
+    }
+}
+
+/// Returns `true` when each component differs by at most `eps`.
+pub fn Vec3.approx_eq(a: Vec3, b: Vec3, eps: f32) -> bool {
+    std.f32.abs(a.x - b.x) <= eps
+        && std.f32.abs(a.y - b.y) <= eps
+        && std.f32.abs(a.z - b.z) <= eps
+}
+
+/// Drops the `z` component to form a `Vec2`.
+pub fn Vec3.truncate(v: Vec3) -> Vec2 {
+    Vec2 { x: v.x, y: v.y }
+}
+
+/// Constructs a `Vec4` by appending `w`.
+pub fn Vec3.extend(v: Vec3, w: f32) -> Vec4 {
+    Vec4 { x: v.x, y: v.y, z: v.z, w }
+}
+
+/// Constructs a `Vec4` from components.
+pub fn Vec4.new(x: f32, y: f32, z: f32, w: f32) -> Vec4 {
+    Vec4 { x, y, z, w }
+}
+
+/// Returns the zero vector `(0, 0, 0, 0)`.
+pub fn Vec4.zero() -> Vec4 {
+    Vec4 { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 0.0f32 }
+}
+
+/// Returns the all-ones vector `(1, 1, 1, 1)`.
+pub fn Vec4.one() -> Vec4 {
+    Vec4 { x: 1.0f32, y: 1.0f32, z: 1.0f32, w: 1.0f32 }
+}
+
+/// Creates a `Vec4` with all components set to `v`.
+pub fn Vec4.splat(v: f32) -> Vec4 {
+    Vec4 { x: v, y: v, z: v, w: v }
+}
+
+/// Returns the unit X vector `(1, 0, 0, 0)`.
+pub fn Vec4.unit_x() -> Vec4 {
+    Vec4 { x: 1.0f32, y: 0.0f32, z: 0.0f32, w: 0.0f32 }
+}
+
+/// Returns the unit Y vector `(0, 1, 0, 0)`.
+pub fn Vec4.unit_y() -> Vec4 {
+    Vec4 { x: 0.0f32, y: 1.0f32, z: 0.0f32, w: 0.0f32 }
+}
+
+/// Returns the unit Z vector `(0, 0, 1, 0)`.
+pub fn Vec4.unit_z() -> Vec4 {
+    Vec4 { x: 0.0f32, y: 0.0f32, z: 1.0f32, w: 0.0f32 }
+}
+
+/// Returns the unit W vector `(0, 0, 0, 1)`.
+pub fn Vec4.unit_w() -> Vec4 {
+    Vec4 { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+}
+
+/// Component-wise addition.
+pub fn Vec4.add(a: Vec4, b: Vec4) -> Vec4 {
+    Vec4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w }
+}
+
+/// Component-wise subtraction.
+pub fn Vec4.sub(a: Vec4, b: Vec4) -> Vec4 {
+    Vec4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w }
+}
+
+/// Multiplies each component by a scalar `s`.
+pub fn Vec4.mul_scalar(v: Vec4, s: f32) -> Vec4 {
+    Vec4 { x: v.x * s, y: v.y * s, z: v.z * s, w: v.w * s }
+}
+
+/// Divides each component by a scalar `s`.
+pub fn Vec4.div_scalar(v: Vec4, s: f32) -> Vec4 {
+    Vec4 { x: v.x / s, y: v.y / s, z: v.z / s, w: v.w / s }
+}
+
+/// Component-wise (Hadamard) multiplication.
+pub fn Vec4.mul_comp(a: Vec4, b: Vec4) -> Vec4 {
+    Vec4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w }
+}
+
+/// Negates all four components.
+pub fn Vec4.neg(v: Vec4) -> Vec4 {
+    Vec4 { x: -v.x, y: -v.y, z: -v.z, w: -v.w }
+}
+
+/// Dot product of two `Vec4` values.
+pub fn Vec4.dot(a: Vec4, b: Vec4) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+/// Squared Euclidean length.
+pub fn Vec4.length_sq(v: Vec4) -> f32 {
+    v.dot(v)
+}
+
+/// Euclidean length.
+pub fn Vec4.length(v: Vec4) -> f32 {
+    std.f32.sqrt(v.length_sq())
+}
+
+/// Returns a unit vector in the same direction as `v`.
+pub fn Vec4.normalize(v: Vec4) -> Vec4 {
+    let len = v.length()
+    v.div_scalar(len)
+}
+
+/// Returns a unit vector in the same direction as `v`, or `Vec4.zero()` when zero or non-finite.
+pub fn Vec4.normalize_or_zero(v: Vec4) -> Vec4 {
+    let len_sq = v.length_sq()
+    if len_sq > 0.0f32 && std.f32.is_finite(len_sq) {
+        let inv = 1.0f32 / std.f32.sqrt(len_sq)
+        if std.f32.is_finite(inv) {
+            v.mul_scalar(inv)
+        } else {
+            Vec4.zero()
+        }
+    } else {
+        Vec4.zero()
+    }
+}
+
+/// Euclidean distance between `a` and `b`.
+pub fn Vec4.distance(a: Vec4, b: Vec4) -> f32 {
+    a.sub(b).length()
+}
+
+/// Linear interpolation between `a` and `b` by factor `t`.
+pub fn Vec4.lerp(a: Vec4, b: Vec4, t: f32) -> Vec4 {
+    Vec4 {
+        x: std.f32.lerp(a.x, b.x, t),
+        y: std.f32.lerp(a.y, b.y, t),
+        z: std.f32.lerp(a.z, b.z, t),
+        w: std.f32.lerp(a.w, b.w, t),
+    }
+}
+
+/// Returns `true` when each component differs by at most `eps`.
+pub fn Vec4.approx_eq(a: Vec4, b: Vec4, eps: f32) -> bool {
+    std.f32.abs(a.x - b.x) <= eps
+        && std.f32.abs(a.y - b.y) <= eps
+        && std.f32.abs(a.z - b.z) <= eps
+        && std.f32.abs(a.w - b.w) <= eps
+}
+
+/// Drops the `w` component to form a `Vec3`.
+pub fn Vec4.truncate(v: Vec4) -> Vec3 {
+    Vec3 { x: v.x, y: v.y, z: v.z }
+}

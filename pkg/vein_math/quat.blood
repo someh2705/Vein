@@ -1,0 +1,181 @@
+namespace vein_math
+
+/// Unit quaternion representing a 3D rotation in `(x, y, z, w)` form.
+@derive(Copy, Show)
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+/// Returns the identity rotation `(0, 0, 0, 1)`.
+pub fn Quat.identity() -> Quat {
+    Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+}
+
+/// Constructs a quaternion directly from its `(x, y, z, w)` components.
+pub fn Quat.from_xyzw(x: f32, y: f32, z: f32, w: f32) -> Quat {
+    Quat { x, y, z, w }
+}
+
+/// Constructs a rotation quaternion from an `axis` and `angle` in radians.
+/// The axis is normalized automatically; a zero or non-finite axis yields `Quat.identity()`.
+pub fn Quat.from_axis_angle(axis: Vec3, angle: f32) -> Quat {
+    let unit = axis.normalize_or_zero()
+    if unit.length_sq() == 0.0f32 {
+        Quat.identity()
+    } else {
+        let sc = std.f32.sin_cos(angle * 0.5f32)
+        Quat {
+            x: unit.x * sc.0,
+            y: unit.y * sc.0,
+            z: unit.z * sc.0,
+            w: sc.1,
+        }
+    }
+}
+
+/// Constructs a rotation quaternion around the X axis by `angle` radians.
+pub fn Quat.from_rotation_x(angle: f32) -> Quat {
+    let sc = std.f32.sin_cos(angle * 0.5f32)
+    Quat { x: sc.0, y: 0.0f32, z: 0.0f32, w: sc.1 }
+}
+
+/// Constructs a rotation quaternion around the Y axis by `angle` radians.
+pub fn Quat.from_rotation_y(angle: f32) -> Quat {
+    let sc = std.f32.sin_cos(angle * 0.5f32)
+    Quat { x: 0.0f32, y: sc.0, z: 0.0f32, w: sc.1 }
+}
+
+/// Constructs a rotation quaternion around the Z axis by `angle` radians.
+pub fn Quat.from_rotation_z(angle: f32) -> Quat {
+    let sc = std.f32.sin_cos(angle * 0.5f32)
+    Quat { x: 0.0f32, y: 0.0f32, z: sc.0, w: sc.1 }
+}
+
+/// Dot product of two quaternions.
+pub fn Quat.dot(a: Quat, b: Quat) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+/// Squared length (norm squared) of a quaternion.
+pub fn Quat.length_sq(q: Quat) -> f32 {
+    q.dot(q)
+}
+
+/// Length (norm) of a quaternion.
+pub fn Quat.length(q: Quat) -> f32 {
+    std.f32.sqrt(q.length_sq())
+}
+
+/// Returns a normalized unit quaternion.
+pub fn Quat.normalize(q: Quat) -> Quat {
+    let inv = 1.0f32 / q.length()
+    Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+}
+
+/// Returns a normalized unit quaternion, or `Quat.identity()` if zero or non-finite.
+pub fn Quat.normalize_or_identity(q: Quat) -> Quat {
+    let len_sq = q.length_sq()
+    if len_sq > 0.0f32 && std.f32.is_finite(len_sq) {
+        let inv = 1.0f32 / std.f32.sqrt(len_sq)
+        if std.f32.is_finite(inv) {
+            Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+        } else {
+            Quat.identity()
+        }
+    } else {
+        Quat.identity()
+    }
+}
+
+/// Returns the quaternion conjugate `(-x, -y, -z, w)`.
+pub fn Quat.conjugate(q: Quat) -> Quat {
+    Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w }
+}
+
+/// Returns the multiplicative inverse of `q` (`conjugate(q) / length_sq(q)`).
+pub fn Quat.inverse(q: Quat) -> Quat {
+    let inv_len_sq = 1.0f32 / q.length_sq()
+    Quat {
+        x: -q.x * inv_len_sq,
+        y: -q.y * inv_len_sq,
+        z: -q.z * inv_len_sq,
+        w: q.w * inv_len_sq,
+    }
+}
+
+/// Multiplies two quaternions (`a * b`), composing rotation `b` followed by `a`.
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+/// Rotates a 3D vector by a unit quaternion using Rodrigues' form.
+pub fn Quat.rotate_vec3(q: Quat, v: Vec3) -> Vec3 {
+    let qv = Vec3.new(q.x, q.y, q.z)
+    let t = qv.cross(v).mul_scalar(2.0f32)
+    v.add(t.mul_scalar(q.w)).add(qv.cross(t))
+}
+
+/// Returns `true` when each quaternion component differs by at most `eps`.
+/// Note: because `q` and `-q` encode the same 3D rotation, use `Quat.same_rotation`
+/// to compare orientations modulo sign.
+pub fn Quat.approx_eq(a: Quat, b: Quat, eps: f32) -> bool {
+    std.f32.abs(a.x - b.x) <= eps
+        && std.f32.abs(a.y - b.y) <= eps
+        && std.f32.abs(a.z - b.z) <= eps
+        && std.f32.abs(a.w - b.w) <= eps
+}
+
+/// Returns `true` when `a` and `b` represent the same rotation (accounting for `q == -q` double cover).
+pub fn Quat.same_rotation(a: Quat, b: Quat, eps: f32) -> bool {
+    let neg_b = Quat { x: -b.x, y: -b.y, z: -b.z, w: -b.w }
+    a.approx_eq(b, eps) || a.approx_eq(neg_b, eps)
+}
+
+/// Shortest-path normalized linear interpolation between unit quaternions `a` and `b`.
+pub fn Quat.nlerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let end = if a.dot(b) < 0.0f32 {
+        Quat { x: -b.x, y: -b.y, z: -b.z, w: -b.w }
+    } else {
+        b
+    }
+    let blended = Quat {
+        x: std.f32.lerp(a.x, end.x, t),
+        y: std.f32.lerp(a.y, end.y, t),
+        z: std.f32.lerp(a.z, end.z, t),
+        w: std.f32.lerp(a.w, end.w, t),
+    }
+    blended.normalize_or_identity()
+}
+
+/// Shortest-path spherical linear interpolation between unit quaternions `a` and `b`.
+pub fn Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let raw_dot = a.dot(b)
+    let end = if raw_dot < 0.0f32 {
+        Quat { x: -b.x, y: -b.y, z: -b.z, w: -b.w }
+    } else {
+        b
+    }
+    let d = std.f32.clamp(std.f32.abs(raw_dot), -1.0f32, 1.0f32)
+    if d > 0.9995f32 {
+        a.nlerp(end, t)
+    } else {
+        let theta = std.f32.acos(d)
+        let sin_theta = std.f32.sin(theta)
+        let w0 = std.f32.sin((1.0f32 - t) * theta) / sin_theta
+        let w1 = std.f32.sin(t * theta) / sin_theta
+        Quat {
+            x: a.x * w0 + end.x * w1,
+            y: a.y * w0 + end.y * w1,
+            z: a.z * w0 + end.z * w1,
+            w: a.w * w0 + end.w * w1,
+        }
+    }
+}

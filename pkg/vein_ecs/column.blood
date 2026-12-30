@@ -1,0 +1,265 @@
+namespace vein_ecs
+
+// Ticks are monotonic `u64` counters; component IDs are `u32` identifiers.
+
+/// Dense parallel component column with Bevy 0.20-style per-column summary change ticks.
+///
+/// Checking `has_changes_since(last_run)` is O(1) via `summary_tick`, allowing systems
+/// to skip unchanged columns entirely without scanning per-entity ticks.
+pub struct ComponentColumn<T> {
+    priv entities: Vec<Entity>,
+    priv values: Vec<T>,
+    priv changed_ticks: Vec<u64>,
+    priv added_ticks: Vec<u64>,
+    priv sparse: std.Map<u64, u64>,
+    priv summary_tick: u64,
+    priv added_summary_tick: u64,
+}
+
+/// Creates an empty component column with zeroed summary ticks.
+pub fn ComponentColumn.new<T>() -> ComponentColumn<T> {
+    ComponentColumn {
+        entities: Vec.new<Entity>(),
+        values: Vec.new<T>(),
+        changed_ticks: Vec.new<u64>(),
+        added_ticks: Vec.new<u64>(),
+        sparse: std.Map.new<u64, u64>(),
+        summary_tick: 0,
+        added_summary_tick: 0,
+    }
+}
+
+/// Inserts or overwrites `entity`'s component value, updating change ticks and summary ticks.
+///
+/// On overwrite, `added_ticks` keeps its original insertion tick while `changed_ticks`
+/// and `summary_tick` advance to `tick` (monotonically).
+pub fn ComponentColumn.insert<T>(mut c: ComponentColumn<T>, entity: Entity, move value: T, tick: u64) {
+    let raw = entity.raw()
+    if c.sparse.get_view(raw) is .Some(idx_view) {
+        let idx = idx_view
+        let vals = c.values.view_of_mut()
+        vals[idx] = move value
+        let ticks = c.changed_ticks.view_of_mut()
+        ticks[idx] = tick
+        if tick > c.summary_tick {
+            c.summary_tick = tick
+        }
+        return
+    }
+    let idx = c.entities.len()
+    c.entities.push(entity)
+    c.values.push(move value)
+    c.changed_ticks.push(tick)
+    c.added_ticks.push(tick)
+    c.sparse.insert(raw, idx)
+    if tick > c.summary_tick {
+        c.summary_tick = tick
+    }
+    if tick > c.added_summary_tick {
+        c.added_summary_tick = tick
+    }
+}
+
+/// Borrows `entity`'s component value in place, or returns `None` if absent.
+pub fn ComponentColumn.get_view<T>(c: ComponentColumn<T>, entity: Entity) -> Option<view T> {
+    let .Some(idx_view) = c.sparse.get_view(entity.raw()) else { return .None }
+    let idx = idx_view
+    c.values.get_view(idx)
+}
+
+/// Replaces `entity`'s value in place if present, updating its change tick and summary tick.
+/// Returns `true` if `entity` was present and updated.
+pub fn ComponentColumn.set<T>(mut c: ComponentColumn<T>, entity: Entity, move value: T, tick: u64) -> bool {
+    let .Some(idx_view) = c.sparse.get_view(entity.raw()) else { return false }
+    let idx = idx_view
+    if idx >= c.values.len() {
+        return false
+    }
+    let vals = c.values.view_of_mut()
+    vals[idx] = move value
+    let ticks = c.changed_ticks.view_of_mut()
+    ticks[idx] = tick
+    if tick > c.summary_tick {
+        c.summary_tick = tick
+    }
+    true
+}
+
+/// Mutates `entity`'s value in place via `f` if present, marking its change tick and summary tick.
+/// Returns `true` if `entity` was present and mutated.
+pub fn ComponentColumn.update<T>(mut c: ComponentColumn<T>, entity: Entity, tick: u64, f: |mut T| -> ()) -> bool {
+    let .Some(idx_view) = c.sparse.get_view(entity.raw()) else { return false }
+    let idx = idx_view
+    if idx >= c.values.len() {
+        return false
+    }
+    let slice = c.values.view_of_mut()
+    f(mut slice[idx])
+    let ticks = c.changed_ticks.view_of_mut()
+    ticks[idx] = tick
+    if tick > c.summary_tick {
+        c.summary_tick = tick
+    }
+    true
+}
+
+/// Marks an existing entity's component as changed at `tick` without replacing its value.
+pub fn ComponentColumn.mark_changed<T>(mut c: ComponentColumn<T>, entity: Entity, tick: u64) -> bool {
+    let .Some(idx_view) = c.sparse.get_view(entity.raw()) else { return false }
+    let idx = idx_view
+    if idx >= c.changed_ticks.len() {
+        return false
+    }
+    let ticks = c.changed_ticks.view_of_mut()
+    ticks[idx] = tick
+    if tick > c.summary_tick {
+        c.summary_tick = tick
+    }
+    true
+}
+
+/// Removes `entity`'s component using O(1) swap-remove, returning the removed value if present.
+pub fn ComponentColumn.remove<T>(mut c: ComponentColumn<T>, entity: Entity) -> Option<T> {
+    let .Some(idx) = c.sparse.remove(entity.raw()) else { return .None }
+    let last = c.entities.len() - 1
+    let removed = c.values.swap_remove(idx) catch { std.NotFound => return .None }
+    let _ = c.entities.swap_remove(idx) catch { std.NotFound => Entity.invalid() }
+    let _ = c.changed_ticks.swap_remove(idx) catch { std.NotFound => 0u64 }
+    let _ = c.added_ticks.swap_remove(idx) catch { std.NotFound => 0u64 }
+    if idx < last {
+        let moved_entity = c.entities[idx]
+        c.sparse.insert(moved_entity.raw(), idx)
+    }
+    .Some(removed)
+}
+
+/// Removes components for every entity in `entities` that exists in this column.
+/// Returns the number of components removed.
+pub fn ComponentColumn.remove_batch<T>(mut c: ComponentColumn<T>, entities: [Entity]) -> u64 {
+    let removed: u64 = 0
+    for e in entities {
+        if c.remove(e) is .Some(_) {
+            removed = removed + 1
+        }
+    }
+    removed
+}
+
+/// Returns `true` if this column stores a component for `entity`.
+pub fn ComponentColumn.contains<T>(c: ComponentColumn<T>, entity: Entity) -> bool {
+    c.sparse.contains(entity.raw())
+}
+
+/// Returns the number of stored components in this column.
+pub fn ComponentColumn.len<T>(c: ComponentColumn<T>) -> u64 {
+    c.entities.len()
+}
+
+/// Returns `true` if the column holds no components.
+pub fn ComponentColumn.is_empty<T>(c: ComponentColumn<T>) -> bool {
+    c.entities.is_empty()
+}
+
+/// Returns the column-level summary change tick.
+pub fn ComponentColumn.summary_tick<T>(c: ComponentColumn<T>) -> u64 {
+    c.summary_tick
+}
+
+/// Returns the column-level summary addition tick.
+pub fn ComponentColumn.added_summary_tick<T>(c: ComponentColumn<T>) -> u64 {
+    c.added_summary_tick
+}
+
+/// O(1) check: returns `true` if any component in this column changed strictly after `last_run`.
+pub fn ComponentColumn.has_changes_since<T>(c: ComponentColumn<T>, last_run: u64) -> bool {
+    c.summary_tick > last_run
+}
+
+/// O(1) check: returns `true` if any component in this column was added strictly after `last_run`.
+pub fn ComponentColumn.has_additions_since<T>(c: ComponentColumn<T>, last_run: u64) -> bool {
+    c.added_summary_tick > last_run
+}
+
+/// Returns entities whose component changed strictly after `last_run`.
+/// Short-circuits in O(1) when `summary_tick <= last_run`.
+pub fn ComponentColumn.changed_since<T>(c: ComponentColumn<T>, last_run: u64) -> Vec<Entity> {
+    if !c.has_changes_since(last_run) {
+        return Vec.new<Entity>()
+    }
+    let out = Vec.new<Entity>()
+    for i in 0..c.entities.len() {
+        if c.changed_ticks[i] > last_run {
+            out.push(c.entities[i])
+        }
+    }
+    out
+}
+
+/// Returns entities whose component was added strictly after `last_run`.
+/// Short-circuits in O(1) when `added_summary_tick <= last_run`.
+pub fn ComponentColumn.added_since<T>(c: ComponentColumn<T>, last_run: u64) -> Vec<Entity> {
+    if !c.has_additions_since(last_run) {
+        return Vec.new<Entity>()
+    }
+    let out = Vec.new<Entity>()
+    for i in 0..c.entities.len() {
+        if c.added_ticks[i] > last_run {
+            out.push(c.entities[i])
+        }
+    }
+    out
+}
+
+/// Returns the last-changed tick of `entity`'s component, or `None` if absent.
+pub fn ComponentColumn.changed_tick_of<T>(c: ComponentColumn<T>, entity: Entity) -> Option<u64> {
+    let .Some(idx_view) = c.sparse.get_view(entity.raw()) else { return .None }
+    let idx = idx_view
+    if idx < c.changed_ticks.len() {
+        .Some(c.changed_ticks[idx])
+    } else {
+        .None
+    }
+}
+
+/// Returns the addition tick of `entity`'s component, or `None` if absent.
+pub fn ComponentColumn.added_tick_of<T>(c: ComponentColumn<T>, entity: Entity) -> Option<u64> {
+    let .Some(idx_view) = c.sparse.get_view(entity.raw()) else { return .None }
+    let idx = idx_view
+    if idx < c.added_ticks.len() {
+        .Some(c.added_ticks[idx])
+    } else {
+        .None
+    }
+}
+
+/// Returns a contiguous read-only view of all entities in dense order.
+pub fn ComponentColumn.entities_view<T>(c: ComponentColumn<T>) -> [Entity] {
+    c.entities.view_of()
+}
+
+/// Returns a contiguous read-only view of all values in dense order.
+pub fn ComponentColumn.values_view<T>(c: ComponentColumn<T>) -> [T] {
+    c.values.view_of()
+}
+
+/// Marks the column summary tick and every entity's changed tick to `tick`,
+/// then returns a mutable view over all values for bulk in-place updates.
+pub fn ComponentColumn.values_mut_mark<T>(mut c: ComponentColumn<T>, tick: u64) -> [T] {
+    if tick > c.summary_tick {
+        c.summary_tick = tick
+    }
+    let ticks = c.changed_ticks.view_of_mut()
+    for i in 0..ticks.len() {
+        ticks[i] = tick
+    }
+    c.values.view_of_mut()
+}
+
+/// Clears all entities and values from the column while keeping summary ticks monotonic.
+pub fn ComponentColumn.clear<T>(mut c: ComponentColumn<T>) {
+    c.entities.clear()
+    c.values.clear()
+    c.changed_ticks.clear()
+    c.added_ticks.clear()
+    c.sparse.clear()
+}

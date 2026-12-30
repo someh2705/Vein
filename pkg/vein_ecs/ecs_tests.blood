@@ -1,0 +1,730 @@
+namespace vein_ecs
+
+@derive(Copy, Eq, Show)
+priv struct Pos {
+    x: i32,
+    y: i32,
+}
+
+priv fn pos_of(order: [u64], id: u64) -> Option<u64> {
+    for i in 0..order.len() {
+        if order[i] == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn noop_observer(ev: LifecycleEvent) {
+    let _ = ev.kind_tag()
+}
+
+test "version string" {
+    assert version() == "0.1.0"
+}
+
+test "entity invalid and raw roundtrip" {
+    let inv = Entity.invalid()
+    assert !inv.is_valid()
+    assert inv.raw() == 0
+    assert Entity.from_raw(0) is .None
+    assert Entity.from_raw(0x0000_0002_0000_0000u64) is .None // even generation invalid
+    assert Entity.from_raw(0x0000_0001_ffff_ffffu64) is .None // NO_SLOT sentinel invalid
+
+    let alloc = EntityAllocator.new()
+    let e = alloc.spawn()
+    assert e.is_valid()
+    assert alloc.is_alive(e)
+    assert e.generation() & 1u32 == 1u32
+    let raw = e.raw()
+    let roundtrip = Entity.from_raw(raw)
+    assert roundtrip == .Some(e)
+    assert alloc.len() == 1
+    assert !alloc.is_empty()
+}
+
+test "entity allocator aba generational safety and batch despawn" {
+    let alloc = EntityAllocator.with_capacity(8)
+    let e1 = alloc.spawn()
+    let slot1 = e1.index()
+    let gen1 = e1.generation()
+    assert alloc.despawn(e1)
+    assert !alloc.is_alive(e1)
+    assert !alloc.despawn(e1) // stale double-despawn rejected
+    assert alloc.is_empty()
+
+    let e2 = alloc.spawn()
+    assert e2.index() == slot1
+    assert e2.generation() != gen1
+    assert e2 != e1
+    assert alloc.is_alive(e2)
+    assert !alloc.is_alive(e1)
+
+    let e3 = alloc.spawn()
+    let e4 = alloc.spawn()
+    let alive = alloc.iter_alive()
+    assert alive.len() == 3
+
+    let batch = Vec.new<Entity>()
+    batch.push(e1) // stale
+    batch.push(e2) // live
+    batch.push(e4) // live
+    batch.push(e2) // duplicate
+    let removed = alloc.despawn_batch(batch.view_of())
+    assert removed == 2
+    assert alloc.len() == 1
+    assert alloc.is_alive(e3)
+    assert !alloc.is_alive(e2)
+    assert !alloc.is_alive(e4)
+
+    alloc.clear()
+    assert alloc.is_empty()
+    assert !alloc.is_alive(e3)
+}
+
+test "component column summary tick skip and change detection" {
+    let alloc = EntityAllocator.new()
+    let e1 = alloc.spawn()
+    let e2 = alloc.spawn()
+    let e3 = alloc.spawn()
+
+    let col = ComponentColumn.new<Pos>()
+    assert col.is_empty()
+    assert !col.has_changes_since(0)
+    assert !col.has_additions_since(0)
+    assert col.changed_since(0).is_empty()
+
+    col.insert(e1, Pos { x: 1, y: 2 }, 1)
+    col.insert(e2, Pos { x: 3, y: 4 }, 2)
+    assert col.len() == 2
+    assert col.summary_tick() == 2
+    assert col.added_summary_tick() == 2
+    assert col.has_changes_since(1)
+    assert !col.has_changes_since(2)
+    assert col.changed_since(2).is_empty()
+
+    // Overwrite e1 at tick 5: added_tick stays 1, changed_tick becomes 5.
+    col.insert(e1, Pos { x: 10, y: 20 }, 5)
+    assert col.added_tick_of(e1) == .Some(1)
+    assert col.changed_tick_of(e1) == .Some(5)
+    assert col.added_summary_tick() == 2
+    assert col.summary_tick() == 5
+    assert !col.has_additions_since(2)
+    assert col.has_changes_since(4)
+
+    let changed = col.changed_since(3)
+    assert changed.len() == 1
+    assert changed[0] == e1
+
+    // In-place update at tick 7.
+    assert col.update(e2, 7) { mut p =>
+        p.x = 30
+    }
+    assert !col.update(e3, 7) { mut p =>
+        p.x = 99
+    }
+    assert col.get_view(e2) == .Some(Pos { x: 30, y: 4 })
+    assert col.changed_tick_of(e2) == .Some(7)
+    assert col.summary_tick() == 7
+
+    // Mark changed without replacing value.
+    assert col.mark_changed(e1, 9)
+    assert !col.mark_changed(e3, 9)
+    assert col.summary_tick() == 9
+    assert col.changed_since(8).len() == 1
+
+    // Bulk mutable view marks column summary tick and every entity.
+    let slice = col.values_mut_mark(12)
+    for p in mut slice {
+        p.y = p.y + 100
+    }
+    assert col.summary_tick() == 12
+    assert col.changed_since(11).len() == 2
+    assert col.get_view(e1) == .Some(Pos { x: 10, y: 120 })
+    assert col.get_view(e2) == .Some(Pos { x: 30, y: 104 })
+}
+
+test "component column swap remove and aba isolation" {
+    let alloc = EntityAllocator.new()
+    let e1 = alloc.spawn()
+    let e2 = alloc.spawn()
+    let e3 = alloc.spawn()
+    let col = ComponentColumn.new<i32>()
+    col.insert(e1, 100, 1)
+    col.insert(e2, 200, 1)
+    col.insert(e3, 300, 1)
+
+    // Remove middle element (e2), e3 swaps into slot 1; sparse must point to e3 at index 1.
+    assert col.remove(e2) == .Some(200)
+    assert col.remove(e2) is .None
+    assert !col.contains(e2)
+    assert col.len() == 2
+    assert col.get_view(e1) == .Some(100)
+    assert col.get_view(e3) == .Some(300)
+
+    // Reuse slot of e2 with fresh entity e4: stale e2 must not see e4's value.
+    assert alloc.despawn(e2)
+    let e4 = alloc.spawn()
+    col.insert(e4, 400, 2)
+    assert !col.contains(e2)
+    assert col.get_view(e2) is .None
+    assert col.get_view(e4) == .Some(400)
+
+    let batch = Vec.new<Entity>()
+    batch.push(e1)
+    batch.push(e2)
+    batch.push(e4)
+    assert col.remove_batch(batch.view_of()) == 2
+    assert col.len() == 1
+    assert col.get_view(e3) == .Some(300)
+
+    col.clear()
+    assert col.is_empty()
+    assert col.summary_tick() == 2
+}
+
+test "hierarchy relationships cycles reparenting and traversals" {
+    let alloc = EntityAllocator.new()
+    let root = alloc.spawn()
+    let a = alloc.spawn()
+    let b = alloc.spawn()
+    let a1 = alloc.spawn()
+    let a2 = alloc.spawn()
+    let dead = alloc.spawn()
+    assert alloc.despawn(dead)
+
+    let h = Hierarchy.new()
+    assert !h.set_parent(root, root, alloc) // self-parenting rejected
+    assert !h.set_parent(dead, root, alloc) // dead child rejected
+    assert !h.set_parent(root, dead, alloc) // dead parent rejected
+
+    assert h.set_parent(a, root, alloc)
+    assert h.set_parent(b, root, alloc)
+    assert h.set_parent(a1, a, alloc)
+    assert h.set_parent(a2, a, alloc)
+    // Idempotent re-attach preserves order.
+    assert h.set_parent(a, root, alloc)
+    assert h.children_of(root).len() == 2
+    assert h.children_of(root)[0] == a
+    assert h.children_of(root)[1] == b
+
+    // Cycle prevention: root cannot become child of a2.
+    assert !h.set_parent(root, a2, alloc)
+    assert !h.set_parent(a, a1, alloc)
+    assert !h.has_cycles()
+
+    let anc = h.ancestors(a2)
+    assert anc.len() == 2
+    assert anc[0] == a
+    assert anc[1] == root
+
+    // Preorder: root, a, a1, a2, b
+    let pre = h.descendants_preorder(root)
+    assert pre.len() == 5
+    assert pre[0] == root
+    assert pre[1] == a
+    assert pre[2] == a1
+    assert pre[3] == a2
+    assert pre[4] == b
+
+    // Postorder: children strictly before parent, root strictly last.
+    let post = h.descendants_postorder(root)
+    assert post.len() == 5
+    assert post[4] == root
+    let pos_a = pos_of(Vec.from_fn(post.len()) { i => post[i].raw() }.view_of(), a.raw())
+    let pos_a1 = pos_of(Vec.from_fn(post.len()) { i => post[i].raw() }.view_of(), a1.raw())
+    let pos_a2 = pos_of(Vec.from_fn(post.len()) { i => post[i].raw() }.view_of(), a2.raw())
+    assert pos_a is .Some(_) && pos_a1 is .Some(_) && pos_a2 is .Some(_)
+    match (pos_a1, pos_a2, pos_a) {
+        (.Some(i1), .Some(i2), .Some(ia)) => {
+            assert i1 < ia
+            assert i2 < ia
+        },
+        _ => assert false,
+    }
+
+    // Reparent a1 under b; old parent a must keep only a2.
+    assert h.set_parent(a1, b, alloc)
+    assert h.parent_of(a1) == .Some(b)
+    assert h.children_of(a).len() == 1
+    assert h.children_of(a)[0] == a2
+    assert h.children_of(b).len() == 1
+    assert h.children_of(b)[0] == a1
+
+    // Remove parent and check roots.
+    assert h.remove_parent(b) == .Some(root)
+    let all = alloc.iter_alive()
+    let rs = h.roots(all.view_of())
+    assert rs.len() == 2
+
+    // Detach a orphans a2 cleanly.
+    let orphans = h.detach_entity(a)
+    assert orphans.len() == 1
+    assert orphans[0] == a2
+    assert h.parent_of(a) is .None
+    assert h.parent_of(a2) is .None
+    assert h.children_of(root).len() == 0
+    assert h.parent_link_count() == h.child_link_count()
+}
+
+test "component registry required transitive closure and cycles" {
+    let reg = ComponentRegistry.new()
+    let local_flag = reg.register("LocalFlag")
+    let transform = reg.register("Transform")
+    let global_tx = reg.register("GlobalTransform")
+    let visibility = reg.register("Visibility")
+    let mesh = reg.register("Mesh")
+    assert reg.register("Transform") == transform
+    assert reg.len() == 5
+    assert reg.id_of("Mesh") == .Some(mesh)
+    assert reg.name_of(transform) == .Some("Transform")
+    assert !reg.register_with_id(transform, "OtherName")
+    assert reg.register_with_id(10, "Custom")
+    assert reg.name_of(10) == .Some("Custom")
+
+    // Self-requirement rejected.
+    assert !reg.require(mesh, mesh)
+    // Diamond + chain: Mesh -> {GlobalTransform, Visibility}; GlobalTransform -> Transform -> LocalFlag; Visibility -> LocalFlag
+    assert reg.require(transform, local_flag)
+    assert reg.require(global_tx, transform)
+    assert reg.require(visibility, local_flag)
+    assert reg.require(mesh, global_tx)
+    assert reg.require(mesh, visibility)
+    assert reg.require(mesh, visibility) // duplicate idempotent
+    assert reg.direct_required(mesh).len() == 2
+    assert !reg.has_cycle_from(mesh)
+
+    let resolved = reg.resolve_required(mesh)
+    assert resolved.len() == 4
+    let r64 = Vec.from_fn(resolved.len()) { i => resolved[i].to_u64() }
+    let i_flag = pos_of(r64.view_of(), local_flag.to_u64())
+    let i_tx = pos_of(r64.view_of(), transform.to_u64())
+    let i_gtx = pos_of(r64.view_of(), global_tx.to_u64())
+    let i_vis = pos_of(r64.view_of(), visibility.to_u64())
+    match (i_flag, i_tx, i_gtx, i_vis) {
+        (.Some(pf), .Some(pt), .Some(pg), .Some(pv)) => {
+            assert pf < pt
+            assert pt < pg
+            assert pf < pv
+        },
+        _ => assert false,
+    }
+
+    // Cycle protection: a -> b -> c -> a
+    let ca = reg.register("CycleA")
+    let cb = reg.register("CycleB")
+    let cc = reg.register("CycleC")
+    assert reg.require(ca, cb)
+    assert reg.require(cb, cc)
+    assert reg.require(cc, ca)
+    assert reg.has_cycle_from(ca)
+    let cyc = reg.resolve_required(ca)
+    assert cyc.len() == 2
+}
+
+test "message queue double buffering two frame lifetime" {
+    let q = MessageQueue.new<i32>()
+    assert q.is_empty()
+    assert q.len() == 0
+
+    // Frame 1: send 10, 20
+    q.send(10)
+    q.send(20)
+    assert q.len() == 2
+    assert q.current_len() == 2
+    assert q.previous_len() == 0
+    let r1 = q.read()
+    assert r1.len() == 2 && r1[0] == 10 && r1[1] == 20
+
+    // Swap into Frame 2: 10, 20 move to previous; send 30 into current.
+    q.swap_buffers()
+    q.send(30)
+    assert q.previous_len() == 2
+    assert q.current_len() == 1
+    let r2 = q.read()
+    assert r2.len() == 3
+    assert r2[0] == 10 && r2[1] == 20 && r2[2] == 30
+
+    let sum = 0
+    q.for_each { v => sum = sum + v }
+    assert sum == 60
+
+    // Swap into Frame 3: 10, 20 expire; 30 stays alive.
+    q.swap_buffers()
+    assert q.previous_len() == 1
+    assert q.current_len() == 0
+    let r3 = q.read()
+    assert r3.len() == 1 && r3[0] == 30
+
+    q.swap_buffers()
+    assert q.is_empty()
+
+    q.send(99)
+    q.clear()
+    assert q.is_empty()
+}
+
+test "observers event sink filters and exact trigger order" {
+    let alloc = EntityAllocator.new()
+    let e1 = alloc.spawn()
+    let e2 = alloc.spawn()
+    let reg = ObserverRegistry.new()
+    let _ = reg.observe_all(noop_observer)
+    let _ = reg.observe_ready(noop_observer)
+    let _ = reg.observe_add(3, noop_observer)
+    let _ = reg.observe_remove(3, noop_observer)
+    let _ = reg.observe_despawn(noop_observer)
+    let _ = reg.observe_custom(42, noop_observer)
+    assert reg.observer_count() == 6
+
+    let f_add = EventFilter.OnAddComponent(3)
+    assert f_add.matches(.OnAdd { entity: e1, component: 3 })
+    assert !f_add.matches(.OnAdd { entity: e1, component: 4 })
+    let f_cust = EventFilter.Custom(42)
+    assert f_cust.matches(.Custom { event_id: 42, entity: e2, payload: 7 })
+    assert !f_cust.matches(.Custom { event_id: 99, entity: e2, payload: 7 })
+
+    let sink = EventSink.new()
+    sink.push(.OnAdd { entity: e1, component: 3 })
+    sink.push(.OnReady { entity: e1 })
+    sink.push(.OnDespawn { entity: e2 })
+    assert sink.len() == 3
+    let dispatched = sink.drain_into(mut reg)
+    assert dispatched == 3
+    assert sink.is_empty()
+    assert reg.log_view().len() == 3
+    assert reg.log_view()[0] == .OnAdd { entity: e1, component: 3 }
+    assert reg.log_view()[1] == .OnReady { entity: e1 }
+    assert reg.log_view()[2] == .OnDespawn { entity: e2 }
+    assert reg.log_view()[0].entity() == e1
+    reg.clear_log()
+    assert reg.log_view().len() == 0
+}
+
+test "world on_ready bottom up commands and bulk despawn" {
+    let w = World.new()
+    assert w.change_tick() == 1
+    assert w.increment_tick() == 2
+    assert w.last_tick() == 1
+
+    let root = w.spawn()
+    let .Some(c1) = w.spawn_child(root) else {
+        assert false
+        return
+    }
+    let .Some(c2) = w.spawn_child(root) else {
+        assert false
+        return
+    }
+    let .Some(g1) = w.spawn_child(c1) else {
+        assert false
+        return
+    }
+    assert w.entity_count() == 4
+
+    // Dead parent returns None.
+    let tmp = w.spawn()
+    assert w.despawn(tmp)
+    assert w.spawn_child(tmp) is .None
+
+    // Bottom-up OnReady: g1 before c1, both c1 & c2 before root.
+    let fired = w.mark_ready_subtree(root)
+    assert fired == 4
+    let evs = w.flush_events()
+    // Includes earlier OnDespawn for tmp, then 4 OnReady events.
+    let ready_ids = Vec.new<u64>()
+    for ev in evs {
+        if ev is .OnReady { entity } {
+            ready_ids.push(entity.raw())
+        }
+    }
+    assert ready_ids.len() == 4
+    match (
+        pos_of(ready_ids.view_of(), g1.raw()),
+        pos_of(ready_ids.view_of(), c1.raw()),
+        pos_of(ready_ids.view_of(), c2.raw()),
+        pos_of(ready_ids.view_of(), root.raw()),
+    ) {
+        (.Some(pg), .Some(p1), .Some(p2), .Some(pr)) => {
+            assert pg < p1
+            assert p1 < pr
+            assert p2 < pr
+        },
+        _ => assert false,
+    }
+
+    // Deferred commands + batch despawn.
+    let b1 = w.spawn()
+    let b2 = w.spawn()
+    let batch = Vec.new<Entity>()
+    batch.push(b1)
+    batch.push(b2)
+    w.commands.spawn()
+    w.commands.despawn_batch(move batch)
+    w.commands.despawn_recursive(root)
+    w.commands.trigger(.Custom { event_id: 7, entity: Entity.invalid(), payload: 123 })
+    assert w.commands.len() == 4
+    let applied = w.apply_commands()
+    assert applied == 4
+    assert w.commands.is_empty()
+    assert !w.is_alive(root)
+    assert !w.is_alive(c1)
+    assert !w.is_alive(c2)
+    assert !w.is_alive(g1)
+    assert !w.is_alive(b1)
+    assert !w.is_alive(b2)
+    assert w.entity_count() == 1 // spawned by Command.Spawn
+}
+
+test "schedule chain_weak conflict preservation and parallel batches" {
+    let s = Schedule.for_label(.Update)
+    assert s.label() == .Update
+    let a = s.add_system("write_x", AccessSet.write(AccessSet.bit(0)))
+    let b = s.add_system("read_y", AccessSet.read(AccessSet.bit(1)))
+    let c = s.add_system("read_x", AccessSet.read(AccessSet.bit(0)))
+    let d = s.add_system("read_x_2", AccessSet.read(AccessSet.bit(0)))
+
+    let chain = Vec.new<u64>()
+    chain.push(a)
+    chain.push(b)
+    chain.push(c)
+    chain.push(d)
+    s.chain_weak(chain.view_of())
+
+    // Transitive conflict a -> c and a -> d MUST survive; (a, b), (b, c), (c, d) MUST drop!
+    let edges = s.resolved_edge_count() catch { ScheduleError.CycleDetected { .. } => 999, ScheduleError.UnknownSystem { .. } => 998 }
+    assert edges == 2
+    let amb = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } => Vec.new<(u64, u64)>() }
+    assert amb.is_empty()
+
+    let order = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    assert order.len() == 4
+    match (pos_of(order.view_of(), a), pos_of(order.view_of(), c), pos_of(order.view_of(), d)) {
+        (.Some(pa), .Some(pc), .Some(pd)) => {
+            assert pa < pc
+            assert pa < pd
+        },
+        _ => assert false,
+    }
+
+    // Parallel batches: a and b can share wave 0; c and d (both read X) share wave 1!
+    let batches = s.parallel_batches(order.view_of()) catch { ScheduleError.CycleDetected { .. } => Vec.new<Vec<u64>>(), ScheduleError.UnknownSystem { .. } => Vec.new<Vec<u64>>() }
+    assert batches.len() == 2
+    assert batches[0].len() == 2
+    assert batches[1].len() == 2
+}
+
+test "schedule weak edges keep exclusive and commands ordering" {
+    let s = Schedule.new()
+    let a = s.add_system("sys_a", AccessSet.read(AccessSet.bit(0)))
+    let b = s.add_system("sys_cmd", AccessSet.none().with_commands())
+    let c = s.add_system("sys_c", AccessSet.read(AccessSet.bit(1)))
+    let d = s.add_system("sys_excl", AccessSet.exclusive())
+
+    let ids = Vec.new<u64>()
+    ids.push(a)
+    ids.push(b)
+    ids.push(c)
+    ids.push(d)
+    s.chain_weak(ids.view_of())
+
+    let order = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    assert order.len() == 4
+    assert order[0] == a
+    assert order[1] == b
+    assert order[2] == c
+    assert order[3] == d
+}
+
+test "schedule ambiguities cycles and shuffle_seed determinism" {
+    let s = Schedule.new()
+    let a = s.add_system("w1", AccessSet.write(AccessSet.bit(0)))
+    let b = s.add_system("w2", AccessSet.write(AccessSet.bit(0)))
+    let c = s.add_system("r_other", AccessSet.read(AccessSet.bit(2)))
+    let amb = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } => Vec.new<(u64, u64)>() }
+    assert amb.len() == 1
+
+    // Same shuffle seed must produce identical order.
+    s.set_shuffle_seed(.Some(12345u64))
+    let o1 = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    let o2 = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    assert o1.len() == 3 && o2.len() == 3
+    for i in 0..3 {
+        assert o1[i] == o2[i]
+    }
+    let _ = c
+
+    // Hard ordering eliminates ambiguity.
+    s.before(a, b)
+    let amb2 = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } => Vec.new<(u64, u64)>() }
+    assert amb2.is_empty()
+
+    // Adding reverse edge triggers CycleDetected.
+    s.before(b, a)
+    let got_cycle = false
+    let _ = s.build_order() catch {
+        ScheduleError.CycleDetected { remaining } => {
+            got_cycle = remaining >= 2
+            Vec.new<u64>()
+        },
+        ScheduleError.UnknownSystem { .. } => Vec.new<u64>(),
+    }
+    assert got_cycle
+}
+
+test "prop generational entity ABA safety" (seed: u64, mut random: std.Tape) {
+    let alloc = EntityAllocator.new()
+    let live = Vec.new<Entity>()
+    let dead = Vec.new<Entity>()
+    let ops = random.uint_span(10, 60)
+
+    for _ in 0..ops {
+        let do_spawn = live.is_empty() || random.bool()
+        if do_spawn {
+            let e = alloc.spawn()
+            assert e.is_valid()
+            assert alloc.is_alive(e)
+            assert Entity.from_raw(e.raw()) == .Some(e)
+            live.push(e)
+        } else {
+            let idx = random.pick(live.len())
+            let e = live.swap_remove(idx) catch { std.NotFound => continue }
+            assert alloc.despawn(e)
+            assert !alloc.is_alive(e)
+            dead.push(e)
+        }
+        assert alloc.len() == live.len()
+        for d in dead {
+            assert !alloc.is_alive(d)
+        }
+    }
+    let _ = seed
+}
+
+test "prop hierarchy symmetry and acyclicity" (seed: u64, mut random: std.Tape) {
+    let alloc = EntityAllocator.new()
+    let h = Hierarchy.new()
+    let nodes = Vec.new<Entity>()
+    let n = random.uint_span(3, 14)
+    for _ in 0..n {
+        nodes.push(alloc.spawn())
+    }
+    let ops = random.uint_span(10, 50)
+    for _ in 0..ops {
+        let kind = random.pick(3)
+        let i = random.pick(nodes.len())
+        let c = nodes[i]
+        if kind == 0 {
+            let j = random.pick(nodes.len())
+            let p = nodes[j]
+            let ok = h.set_parent(c, p, alloc)
+            if ok {
+                assert h.parent_of(c) == .Some(p)
+            }
+        } else if kind == 1 {
+            let _ = h.remove_parent(c)
+            assert h.parent_of(c) is .None
+        } else {
+            if alloc.is_alive(c) {
+                let _ = h.detach_entity(c)
+                let _ = alloc.despawn(c)
+            }
+        }
+        assert !h.has_cycles()
+        assert h.parent_link_count() == h.child_link_count()
+        for node in nodes {
+            if h.parent_of(node) is .Some(p) {
+                let kids = h.children_of(p)
+                let found = false
+                for k in kids {
+                    if k == node { found = true }
+                }
+                assert found
+            }
+            for k in h.children_of(node) {
+                assert h.parent_of(k) == .Some(node)
+            }
+        }
+    }
+    let _ = seed
+}
+
+test "prop schedule respects hard and conflicting weak edges across shuffle seeds" (seed: u64, mut random: std.Tape) {
+    let s = Schedule.new()
+    let n = random.uint_span(3, 10)
+    let ids = Vec.new<u64>()
+    let accesses = Vec.new<AccessSet>()
+
+    for i in 0..n {
+        let rmask = random.uint_span(0, 15)
+        let wmask = random.uint_span(0, 15)
+        let acc = AccessSet.read_write(rmask, wmask)
+        let id = s.add_system("s", acc)
+        ids.push(id)
+        accesses.push(acc)
+        let _ = i
+    }
+
+    // Build an acyclic graph by only adding forward edges i < j.
+    let hard_u = Vec.new<u64>()
+    let hard_v = Vec.new<u64>()
+    let weak_u = Vec.new<u64>()
+    let weak_v = Vec.new<u64>()
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let choice = random.pick(5)
+            if choice == 0 {
+                s.before(ids[i], ids[j])
+                hard_u.push(ids[i])
+                hard_v.push(ids[j])
+            } else if choice == 1 {
+                s.before_weak(ids[i], ids[j])
+                weak_u.push(ids[i])
+                weak_v.push(ids[j])
+            }
+        }
+    }
+
+    let shuffle = random.pick_any()
+    s.set_shuffle_seed(.Some(shuffle))
+    let order = s.build_order() catch { _ => {
+        assert false
+        return
+    } }
+    assert order.len() == n
+
+    // Every hard edge must be strictly respected.
+    for e in 0..hard_u.len() {
+        match (pos_of(order.view_of(), hard_u[e]), pos_of(order.view_of(), hard_v[e])) {
+            (.Some(pu), .Some(pv)) => assert pu < pv,
+            _ => assert false,
+        }
+    }
+    // Every direct conflicting weak edge must be strictly respected.
+    for e in 0..weak_u.len() {
+        let ui = weak_u[e] - 1
+        let vi = weak_v[e] - 1
+        if AccessSet.conflicts_with(accesses[ui], accesses[vi]) {
+            match (pos_of(order.view_of(), weak_u[e]), pos_of(order.view_of(), weak_v[e])) {
+                (.Some(pu), .Some(pv)) => assert pu < pv,
+                _ => assert false,
+            }
+        }
+    }
+
+    // Every parallel batch wave must be conflict-free.
+    let batches = s.parallel_batches(order.view_of()) catch { _ => {
+        assert false
+        return
+    } }
+    for wave in batches {
+        for a_i in 0..wave.len() {
+            for b_i in (a_i + 1)..wave.len() {
+                let ai = wave[a_i] - 1
+                let bi = wave[b_i] - 1
+                assert !AccessSet.conflicts_with(accesses[ai], accesses[bi])
+            }
+        }
+    }
+    let _ = seed
+}
