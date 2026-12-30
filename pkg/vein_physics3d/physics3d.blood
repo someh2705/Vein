@@ -1,0 +1,936 @@
+namespace vein_physics3d
+
+/// Epsilon used to guard ray direction normalization and parallel slab checks.
+const RAY_EPS: f32 = 1.0e-12f32
+
+/// Maximum cell span allowed along a single axis during 3D spatial hash insert/query.
+const MAX_CELL_SPAN: i64 = 64
+
+/// SoA-ready 3D rigid body with flat `f32` fields for alias-free column integration.
+@derive(Copy, std.SoA)
+pub struct RigidBody3D {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub inv_mass: f32,
+    pub restitution: f32,
+}
+
+/// 3D collision shape attached to a `PhysicsBody3D`.
+@derive(Copy, Show)
+pub enum Collider3D {
+    Sphere { radius: f32 },
+    Aabb3D { half_x: f32, half_y: f32, half_z: f32 },
+}
+
+/// Pure value-type 3D collision body keyed by raw entity handle (`Entity.raw()`).
+@derive(Copy, Show)
+pub struct PhysicsBody3D {
+    pub entity_raw: u64,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub collider: Collider3D,
+    pub layer_mask: u32,
+}
+
+/// Narrowphase 3D contact manifold pointing along unit normal from body A to body B.
+@derive(Copy, Show)
+pub struct Contact3D {
+    pub a_raw: u64,
+    pub b_raw: u64,
+    pub normal_x: f32,
+    pub normal_y: f32,
+    pub normal_z: f32,
+    pub penetration: f32,
+}
+
+/// Typed errors emitted by 3D physics queries instead of panicking.
+@derive(Copy, Eq, Show)
+pub enum Physics3dError {
+    ZeroDirectionRay,
+    NegativeMaxDist,
+}
+
+/// Closest 3D ray intersection result against a `PhysicsBody3D`.
+@derive(Copy, Show)
+pub struct RayHit3D {
+    pub entity_raw: u64,
+    pub point_x: f32,
+    pub point_y: f32,
+    pub point_z: f32,
+    pub normal_x: f32,
+    pub normal_y: f32,
+    pub normal_z: f32,
+    pub dist: f32,
+}
+
+/// Uniform-grid 3D spatial hash broadphase mapping packed `(ix, iy, iz)` cells to item IDs.
+pub struct SpatialHash3D {
+    pub cell_size: f32,
+    priv inv_cell_size: f32,
+    priv buckets: std.Map<u64, Vec<u64>>,
+}
+
+priv fn all_finite_3(a: f32, b: f32, c: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.is_finite(c)
+}
+
+priv fn all_finite_6(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> bool {
+    all_finite_3(a, b, c) && all_finite_3(d, e, f)
+}
+
+/// Creates a dynamic `RigidBody3D` from mass; non-positive or non-finite mass produces a static body.
+pub fn RigidBody3D.dynamic(
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    mass: f32,
+    restitution: f32,
+) -> RigidBody3D {
+    let inv_mass = if std.f32.is_finite(mass) && mass > 0.0f32 {
+        1.0f32 / mass
+    } else {
+        0.0f32
+    }
+    let e = if std.f32.is_finite(restitution) {
+        std.f32.clamp(restitution, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    RigidBody3D { x, y, z, vx, vy, vz, inv_mass, restitution: e }
+}
+
+/// Creates a static `RigidBody3D` (`inv_mass = 0.0`, zero velocity).
+pub fn RigidBody3D.static_body(x: f32, y: f32, z: f32, restitution: f32) -> RigidBody3D {
+    let e = if std.f32.is_finite(restitution) {
+        std.f32.clamp(restitution, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    RigidBody3D {
+        x,
+        y,
+        z,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        vz: 0.0f32,
+        inv_mass: 0.0f32,
+        restitution: e,
+    }
+}
+
+/// Returns world-space AABB bounds `(min_x, min_y, min_z, max_x, max_y, max_z)` enclosing `body`.
+pub fn PhysicsBody3D.bounds(body: PhysicsBody3D) -> (f32, f32, f32, f32, f32, f32) {
+    match body.collider {
+        .Sphere { radius } => {
+            let r = if std.f32.is_finite(radius) && radius > 0.0f32 { radius } else { 0.0f32 }
+            (body.x - r, body.y - r, body.z - r, body.x + r, body.y + r, body.z + r)
+        }
+        .Aabb3D { half_x, half_y, half_z } => {
+            let hx = if std.f32.is_finite(half_x) && half_x > 0.0f32 { half_x } else { 0.0f32 }
+            let hy = if std.f32.is_finite(half_y) && half_y > 0.0f32 { half_y } else { 0.0f32 }
+            let hz = if std.f32.is_finite(half_z) && half_z > 0.0f32 { half_z } else { 0.0f32 }
+            (body.x - hx, body.y - hy, body.z - hz, body.x + hx, body.y + hy, body.z + hz)
+        }
+    }
+}
+
+/// Steps all dynamic 3D rigid bodies in Structure-of-Arrays layout using disjoint column loops.
+///
+/// Static bodies (`inv_mass <= 0.0` or non-finite) are left untouched.
+/// Non-positive or non-finite `dt` is ignored as a no-op.
+pub fn step_physics3d_soa(mut bodies: RigidBody3D.SoA, dt: f32, gravity_y: f32, damping: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return
+    }
+    let gy = if std.f32.is_finite(gravity_y) { gravity_y } else { 0.0f32 }
+    let damp_rate = if std.f32.is_finite(damping) && damping > 0.0f32 { damping } else { 0.0f32 }
+    let damp_factor = std.f32.clamp(1.0f32 - damp_rate * dt, 0.0f32, 1.0f32)
+
+    let cols = bodies.view_of_mut()
+    let n = cols.x.len()
+    for i in 0..n {
+        let im = cols.inv_mass[i]
+        if im > 0.0f32 && std.f32.is_finite(im) {
+            cols.vx[i] = cols.vx[i] * damp_factor
+        }
+    }
+    for i in 0..n {
+        let im = cols.inv_mass[i]
+        if im > 0.0f32 && std.f32.is_finite(im) {
+            cols.vy[i] = (cols.vy[i] + gy * dt) * damp_factor
+        }
+    }
+    for i in 0..n {
+        let im = cols.inv_mass[i]
+        if im > 0.0f32 && std.f32.is_finite(im) {
+            cols.vz[i] = cols.vz[i] * damp_factor
+        }
+    }
+    for i in 0..n {
+        let im = cols.inv_mass[i]
+        if im > 0.0f32 && std.f32.is_finite(im) {
+            cols.x[i] = cols.x[i] + cols.vx[i] * dt
+        }
+    }
+    for i in 0..n {
+        let im = cols.inv_mass[i]
+        if im > 0.0f32 && std.f32.is_finite(im) {
+            cols.y[i] = cols.y[i] + cols.vy[i] * dt
+        }
+    }
+    for i in 0..n {
+        let im = cols.inv_mass[i]
+        if im > 0.0f32 && std.f32.is_finite(im) {
+            cols.z[i] = cols.z[i] + cols.vz[i] * dt
+        }
+    }
+}
+
+/// Narrowphase sphere-vs-sphere overlap test returning a contact normal pointing from A to B.
+pub fn sphere_sphere(
+    a_raw: u64,
+    ax: f32,
+    ay: f32,
+    az: f32,
+    ar: f32,
+    b_raw: u64,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    br: f32,
+) -> Option<Contact3D> {
+    if !all_finite_6(ax, ay, az, bx, by, bz) || !std.f32.is_finite(ar) || !std.f32.is_finite(br) {
+        return .None
+    }
+    if ar < 0.0f32 || br < 0.0f32 {
+        return .None
+    }
+    let delta = vein_math.Vec3.new(bx, by, bz).sub(vein_math.Vec3.new(ax, ay, az))
+    let r_sum = ar + br
+    let dist_sq = delta.length_sq()
+    if !std.f32.is_finite(dist_sq) || !std.f32.is_finite(r_sum) {
+        return .None
+    }
+    if dist_sq >= r_sum * r_sum {
+        return .None
+    }
+    if dist_sq > 0.0f32 {
+        let dist = std.f32.sqrt(dist_sq)
+        let inv_dist = 1.0f32 / dist
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: delta.x * inv_dist,
+            normal_y: delta.y * inv_dist,
+            normal_z: delta.z * inv_dist,
+            penetration: r_sum - dist,
+        })
+    } else {
+        if r_sum <= 0.0f32 {
+            return .None
+        }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: 1.0f32,
+            normal_y: 0.0f32,
+            normal_z: 0.0f32,
+            penetration: r_sum,
+        })
+    }
+}
+
+/// Narrowphase 3D AABB-vs-AABB overlap test returning a minimum-translation contact from A to B.
+pub fn aabb3d_aabb3d(
+    a_raw: u64,
+    ax: f32,
+    ay: f32,
+    az: f32,
+    ahx: f32,
+    ahy: f32,
+    ahz: f32,
+    b_raw: u64,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    bhx: f32,
+    bhy: f32,
+    bhz: f32,
+) -> Option<Contact3D> {
+    if !all_finite_6(ax, ay, az, ahx, ahy, ahz) || !all_finite_6(bx, by, bz, bhx, bhy, bhz) {
+        return .None
+    }
+    if ahx < 0.0f32 || ahy < 0.0f32 || ahz < 0.0f32 || bhx < 0.0f32 || bhy < 0.0f32 || bhz < 0.0f32 {
+        return .None
+    }
+    let dx = bx - ax
+    let dy = by - ay
+    let dz = bz - az
+    let ox = (ahx + bhx) - std.f32.abs(dx)
+    let oy = (ahy + bhy) - std.f32.abs(dy)
+    let oz = (ahz + bhz) - std.f32.abs(dz)
+    if !all_finite_3(ox, oy, oz) {
+        return .None
+    }
+    if ox <= 0.0f32 || oy <= 0.0f32 || oz <= 0.0f32 {
+        return .None
+    }
+    if ox <= oy && ox <= oz {
+        let nx = if dx < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: nx,
+            normal_y: 0.0f32,
+            normal_z: 0.0f32,
+            penetration: ox,
+        })
+    } else if oy <= oz {
+        let ny = if dy < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: 0.0f32,
+            normal_y: ny,
+            normal_z: 0.0f32,
+            penetration: oy,
+        })
+    } else {
+        let nz = if dz < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: 0.0f32,
+            normal_y: 0.0f32,
+            normal_z: nz,
+            penetration: oz,
+        })
+    }
+}
+
+/// Narrowphase sphere-vs-AABB3D overlap test returning a contact normal pointing from sphere A to box B.
+pub fn sphere_aabb3d(
+    a_raw: u64,
+    ax: f32,
+    ay: f32,
+    az: f32,
+    ar: f32,
+    b_raw: u64,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    bhx: f32,
+    bhy: f32,
+    bhz: f32,
+) -> Option<Contact3D> {
+    if !all_finite_6(ax, ay, az, bx, by, bz)
+        || !std.f32.is_finite(ar)
+        || !all_finite_3(bhx, bhy, bhz)
+    {
+        return .None
+    }
+    if ar < 0.0f32 || bhx < 0.0f32 || bhy < 0.0f32 || bhz < 0.0f32 {
+        return .None
+    }
+    let center = vein_math.Vec3.new(ax, ay, az)
+    let box = vein_math.Aabb3.from_center_half(
+        vein_math.Vec3.new(bx, by, bz),
+        vein_math.Vec3.new(bhx, bhy, bhz),
+    )
+    let closest = box.closest_point(center)
+    let delta = closest.sub(center)
+    let dist_sq = delta.length_sq()
+    if !std.f32.is_finite(dist_sq) {
+        return .None
+    }
+    if dist_sq > 0.0f32 {
+        if dist_sq >= ar * ar {
+            return .None
+        }
+        let dist = std.f32.sqrt(dist_sq)
+        let inv_dist = 1.0f32 / dist
+        return .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: delta.x * inv_dist,
+            normal_y: delta.y * inv_dist,
+            normal_z: delta.z * inv_dist,
+            penetration: ar - dist,
+        })
+    }
+
+    // Sphere center is inside or on the boundary of the AABB.
+    let d_neg_x = ax - box.min.x
+    let d_pos_x = box.max.x - ax
+    let d_neg_y = ay - box.min.y
+    let d_pos_y = box.max.y - ay
+    let d_neg_z = az - box.min.z
+    let d_pos_z = box.max.z - az
+
+    let min_x = std.f32.min(d_neg_x, d_pos_x)
+    let min_y = std.f32.min(d_neg_y, d_pos_y)
+    let min_z = std.f32.min(d_neg_z, d_pos_z)
+
+    if min_x <= min_y && min_x <= min_z {
+        let nx = if d_neg_x <= d_pos_x { 1.0f32 } else { -1.0f32 }
+        let pen = ar + min_x
+        if pen <= 0.0f32 {
+            return .None
+        }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: nx,
+            normal_y: 0.0f32,
+            normal_z: 0.0f32,
+            penetration: pen,
+        })
+    } else if min_y <= min_z {
+        let ny = if d_neg_y <= d_pos_y { 1.0f32 } else { -1.0f32 }
+        let pen = ar + min_y
+        if pen <= 0.0f32 {
+            return .None
+        }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: 0.0f32,
+            normal_y: ny,
+            normal_z: 0.0f32,
+            penetration: pen,
+        })
+    } else {
+        let nz = if d_neg_z <= d_pos_z { 1.0f32 } else { -1.0f32 }
+        let pen = ar + min_z
+        if pen <= 0.0f32 {
+            return .None
+        }
+        .Some(Contact3D {
+            a_raw,
+            b_raw,
+            normal_x: 0.0f32,
+            normal_y: 0.0f32,
+            normal_z: nz,
+            penetration: pen,
+        })
+    }
+}
+
+/// Tests narrowphase contact between two `PhysicsBody3D` values with normal pointing from `a` to `b`.
+pub fn test_contact3d(a: PhysicsBody3D, b: PhysicsBody3D) -> Option<Contact3D> {
+    match (a.collider, b.collider) {
+        (.Sphere { radius: ra }, .Sphere { radius: rb }) => {
+            sphere_sphere(a.entity_raw, a.x, a.y, a.z, ra, b.entity_raw, b.x, b.y, b.z, rb)
+        }
+        (.Aabb3D { half_x: hxa, half_y: hya, half_z: hza }, .Aabb3D { half_x: hxb, half_y: hyb, half_z: hzb }) => {
+            aabb3d_aabb3d(a.entity_raw, a.x, a.y, a.z, hxa, hya, hza, b.entity_raw, b.x, b.y, b.z, hxb, hyb, hzb)
+        }
+        (.Sphere { radius: ra }, .Aabb3D { half_x: hxb, half_y: hyb, half_z: hzb }) => {
+            sphere_aabb3d(a.entity_raw, a.x, a.y, a.z, ra, b.entity_raw, b.x, b.y, b.z, hxb, hyb, hzb)
+        }
+        (.Aabb3D { half_x: hxa, half_y: hya, half_z: hza }, .Sphere { radius: rb }) => {
+            match sphere_aabb3d(b.entity_raw, b.x, b.y, b.z, rb, a.entity_raw, a.x, a.y, a.z, hxa, hya, hza) {
+                .Some(c) => .Some(Contact3D {
+                    a_raw: a.entity_raw,
+                    b_raw: b.entity_raw,
+                    normal_x: -c.normal_x,
+                    normal_y: -c.normal_y,
+                    normal_z: -c.normal_z,
+                    penetration: c.penetration,
+                }),
+                .None => .None,
+            }
+        }
+    }
+}
+
+priv fn contact3d_key_less(a: Contact3D, b: Contact3D) -> bool {
+    if a.a_raw != b.a_raw {
+        return a.a_raw < b.a_raw
+    }
+    a.b_raw < b.b_raw
+}
+
+priv fn sort_contacts3d(mut contacts: Vec<Contact3D>) {
+    let n = contacts.len()
+    if n < 2 {
+        return
+    }
+    let gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let val = contacts[i]
+            let j = i
+            while j >= gap && contact3d_key_less(val, contacts[j - gap]) {
+                contacts[j] = contacts[j - gap]
+                j = j - gap
+            }
+            contacts[j] = val
+        }
+        gap = gap / 2
+    }
+}
+
+/// Detects all pairwise 3D contacts across `bodies`, canonicalizes `(a_raw, b_raw)` to
+/// `(min, max)`, and returns them sorted deterministically by `(min(a,b), max(a,b))`.
+pub fn detect_contacts3d_sorted(bodies: [PhysicsBody3D]) -> Vec<Contact3D> {
+    let contacts = Vec.new<Contact3D>()
+    let n = bodies.len()
+    for i in 0..n {
+        let a = bodies[i]
+        for j in (i + 1)..n {
+            let b = bodies[j]
+            if test_contact3d(a, b) is .Some(c) {
+                if c.a_raw <= c.b_raw {
+                    contacts.push(c)
+                } else {
+                    contacts.push(Contact3D {
+                        a_raw: c.b_raw,
+                        b_raw: c.a_raw,
+                        normal_x: -c.normal_x,
+                        normal_y: -c.normal_y,
+                        normal_z: -c.normal_z,
+                        penetration: c.penetration,
+                    })
+                }
+            }
+        }
+    }
+    sort_contacts3d(mut contacts)
+    contacts
+}
+
+priv fn ray_vs_sphere(
+    entity_raw: u64,
+    ray: vein_math.Ray3,
+    max_dist: f32,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    radius: f32,
+) -> Option<RayHit3D> {
+    if !all_finite_3(cx, cy, cz) || !std.f32.is_finite(radius) || !std.f32.is_finite(max_dist) || radius < 0.0f32 {
+        return .None
+    }
+    let center = vein_math.Vec3.new(cx, cy, cz)
+    let sphere = vein_math.Sphere3.new(center, radius)
+    if sphere.contains_point(ray.origin) {
+        let rel = ray.origin.sub(center)
+        let len_sq = rel.length_sq()
+        let normal = if len_sq > RAY_EPS && std.f32.is_finite(len_sq) {
+            rel.mul_scalar(1.0f32 / std.f32.sqrt(len_sq))
+        } else {
+            ray.dir.neg()
+        }
+        return .Some(RayHit3D {
+            entity_raw,
+            point_x: ray.origin.x,
+            point_y: ray.origin.y,
+            point_z: ray.origin.z,
+            normal_x: normal.x,
+            normal_y: normal.y,
+            normal_z: normal.z,
+            dist: 0.0f32,
+        })
+    }
+    if sphere.intersect_ray(ray) is .Some(t) {
+        if !std.f32.is_finite(t) || t < 0.0f32 || t > max_dist {
+            return .None
+        }
+        let hit_p = ray.at(t)
+        let normal = if radius > RAY_EPS {
+            hit_p.sub(center).mul_scalar(1.0f32 / radius)
+        } else {
+            ray.dir.neg()
+        }
+        return .Some(RayHit3D {
+            entity_raw,
+            point_x: hit_p.x,
+            point_y: hit_p.y,
+            point_z: hit_p.z,
+            normal_x: normal.x,
+            normal_y: normal.y,
+            normal_z: normal.z,
+            dist: t,
+        })
+    }
+    .None
+}
+
+priv fn ray_vs_aabb3d(
+    entity_raw: u64,
+    ray: vein_math.Ray3,
+    max_dist: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    half_x: f32,
+    half_y: f32,
+    half_z: f32,
+) -> Option<RayHit3D> {
+    if !all_finite_6(bx, by, bz, half_x, half_y, half_z) {
+        return .None
+    }
+    if half_x < 0.0f32 || half_y < 0.0f32 || half_z < 0.0f32 {
+        return .None
+    }
+    let box = vein_math.Aabb3.from_center_half(
+        vein_math.Vec3.new(bx, by, bz),
+        vein_math.Vec3.new(half_x, half_y, half_z),
+    )
+    let tmin = 0.0f32
+    let tmax = max_dist
+    let nx = -ray.dir.x
+    let ny = -ray.dir.y
+    let nz = -ray.dir.z
+
+    if std.f32.abs(ray.dir.x) < RAY_EPS {
+        if ray.origin.x < box.min.x || ray.origin.x > box.max.x {
+            return .None
+        }
+    } else {
+        let inv_d = 1.0f32 / ray.dir.x
+        let t1 = (box.min.x - ray.origin.x) * inv_d
+        let t2 = (box.max.x - ray.origin.x) * inv_d
+        let n1 = -1.0f32
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            n1 = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            nx = n1
+            ny = 0.0f32
+            nz = 0.0f32
+        }
+        if t2 < tmax {
+            tmax = t2
+        }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if std.f32.abs(ray.dir.y) < RAY_EPS {
+        if ray.origin.y < box.min.y || ray.origin.y > box.max.y {
+            return .None
+        }
+    } else {
+        let inv_d = 1.0f32 / ray.dir.y
+        let t1 = (box.min.y - ray.origin.y) * inv_d
+        let t2 = (box.max.y - ray.origin.y) * inv_d
+        let n1 = -1.0f32
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            n1 = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            nx = 0.0f32
+            ny = n1
+            nz = 0.0f32
+        }
+        if t2 < tmax {
+            tmax = t2
+        }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if std.f32.abs(ray.dir.z) < RAY_EPS {
+        if ray.origin.z < box.min.z || ray.origin.z > box.max.z {
+            return .None
+        }
+    } else {
+        let inv_d = 1.0f32 / ray.dir.z
+        let t1 = (box.min.z - ray.origin.z) * inv_d
+        let t2 = (box.max.z - ray.origin.z) * inv_d
+        let n1 = -1.0f32
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            n1 = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            nx = 0.0f32
+            ny = 0.0f32
+            nz = n1
+        }
+        if t2 < tmax {
+            tmax = t2
+        }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if !std.f32.is_finite(tmin) || tmin < 0.0f32 || tmin > max_dist {
+        return .None
+    }
+    let hit_p = ray.at(tmin)
+    .Some(RayHit3D {
+        entity_raw,
+        point_x: hit_p.x,
+        point_y: hit_p.y,
+        point_z: hit_p.z,
+        normal_x: nx,
+        normal_y: ny,
+        normal_z: nz,
+        dist: tmin,
+    })
+}
+
+/// Casts a 3D ray against all bodies matching `(body.layer_mask & layer_mask) != 0`.
+///
+/// Returns the closest hit within `[0, max_dist]` (breaking exact distance ties by smaller `entity_raw`),
+/// or fails with `Physics3dError` on zero/non-finite direction or negative/non-finite `max_dist`.
+pub fn raycast_3d(
+    bodies: [PhysicsBody3D],
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_dist: f32,
+    layer_mask: u32,
+) -> Option<RayHit3D> fails { Physics3dError } {
+    if !std.f32.is_finite(max_dist) || max_dist < 0.0f32 {
+        fail .NegativeMaxDist
+    }
+    if !all_finite_3(dx, dy, dz) {
+        fail .ZeroDirectionRay
+    }
+    let dir_vec = vein_math.Vec3.new(dx, dy, dz)
+    let dir_len_sq = dir_vec.length_sq()
+    if !std.f32.is_finite(dir_len_sq) || dir_len_sq <= RAY_EPS {
+        fail .ZeroDirectionRay
+    }
+    if !all_finite_3(ox, oy, oz) {
+        return .None
+    }
+    let inv_len = 1.0f32 / std.f32.sqrt(dir_len_sq)
+    let ray = vein_math.Ray3.new(
+        vein_math.Vec3.new(ox, oy, oz),
+        dir_vec.mul_scalar(inv_len),
+    )
+
+    let best: Option<RayHit3D> = .None
+    let best_dist = max_dist
+    for i in 0..bodies.len() {
+        let body = bodies[i]
+        if (body.layer_mask & layer_mask) == 0 {
+            continue
+        }
+        let candidate = match body.collider {
+            .Sphere { radius } => {
+                ray_vs_sphere(body.entity_raw, ray, best_dist, body.x, body.y, body.z, radius)
+            }
+            .Aabb3D { half_x, half_y, half_z } => {
+                ray_vs_aabb3d(body.entity_raw, ray, best_dist, body.x, body.y, body.z, half_x, half_y, half_z)
+            }
+        }
+        if candidate is .Some(hit) {
+            let take = match best {
+                .None => true,
+                .Some(prev) => hit.dist < prev.dist || (hit.dist == prev.dist && hit.entity_raw < prev.entity_raw),
+            }
+            if take {
+                best = .Some(hit)
+                best_dist = hit.dist
+            }
+        }
+    }
+    best
+}
+
+priv fn pack_cell_key_3d(ix: i32, iy: i32, iz: i32) -> u64 {
+    let ux = ix.cast_unsigned().to_u64() & 0x1F_FFFFu64
+    let uy = iy.cast_unsigned().to_u64() & 0x1F_FFFFu64
+    let uz = iz.cast_unsigned().to_u64() & 0x1F_FFFFu64
+    (ux << 42) | (uy << 21) | uz
+}
+
+priv fn world_to_cell(v: f32, inv_cell_size: f32) -> i32 {
+    std.f32.to_i32_sat(std.f32.floor(v * inv_cell_size))
+}
+
+priv fn sort_u64_asc(mut items: Vec<u64>) {
+    let n = items.len()
+    if n < 2 {
+        return
+    }
+    let gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let val = items[i]
+            let j = i
+            while j >= gap && items[j - gap] > val {
+                items[j] = items[j - gap]
+                j = j - gap
+            }
+            items[j] = val
+        }
+        gap = gap / 2
+    }
+}
+
+/// Creates a `SpatialHash3D` with the given cell size.
+///
+/// Non-positive or non-finite `cell_size` falls back to `1.0f32` without panicking.
+pub fn SpatialHash3D.new(cell_size: f32) -> SpatialHash3D {
+    let eff = if std.f32.is_finite(cell_size) && cell_size > 0.0f32 {
+        cell_size
+    } else {
+        1.0f32
+    }
+    SpatialHash3D {
+        cell_size: eff,
+        inv_cell_size: 1.0f32 / eff,
+        buckets: std.Map.new<u64, Vec<u64>>(),
+    }
+}
+
+/// Removes all entries from the 3D spatial hash while keeping its configured cell size.
+pub fn SpatialHash3D.clear(mut grid: SpatialHash3D) {
+    grid.buckets.clear()
+}
+
+/// Inserts `id` into every grid cell overlapped by the 3D AABB `[min_x, max_x] x [min_y, max_y] x [min_z, max_z]`.
+///
+/// Non-finite bounds or excessively large spans are ignored without panicking.
+pub fn SpatialHash3D.insert(
+    mut grid: SpatialHash3D,
+    id: u64,
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+) {
+    if !all_finite_6(min_x, min_y, min_z, max_x, max_y, max_z) {
+        return
+    }
+    let lo_x = std.f32.min(min_x, max_x)
+    let hi_x = std.f32.max(min_x, max_x)
+    let lo_y = std.f32.min(min_y, max_y)
+    let hi_y = std.f32.max(min_y, max_y)
+    let lo_z = std.f32.min(min_z, max_z)
+    let hi_z = std.f32.max(min_z, max_z)
+
+    let ix0 = world_to_cell(lo_x, grid.inv_cell_size).to_i64()
+    let ix1 = world_to_cell(hi_x, grid.inv_cell_size).to_i64()
+    let iy0 = world_to_cell(lo_y, grid.inv_cell_size).to_i64()
+    let iy1 = world_to_cell(hi_y, grid.inv_cell_size).to_i64()
+    let iz0 = world_to_cell(lo_z, grid.inv_cell_size).to_i64()
+    let iz1 = world_to_cell(hi_z, grid.inv_cell_size).to_i64()
+    if (ix1 - ix0) > MAX_CELL_SPAN || (iy1 - iy0) > MAX_CELL_SPAN || (iz1 - iz0) > MAX_CELL_SPAN {
+        return
+    }
+
+    let ix = ix0
+    while ix <= ix1 {
+        let iy = iy0
+        while iy <= iy1 {
+            let iz = iz0
+            while iz <= iz1 {
+                let key = pack_cell_key_3d(ix.to_i32(), iy.to_i32(), iz.to_i32())
+                let existed = grid.buckets.modify(key) { mut list =>
+                    list.push(id)
+                }
+                if !existed {
+                    let list = Vec.new<u64>()
+                    list.push(id)
+                    grid.buckets.insert(key, move list)
+                }
+                iz = iz + 1
+            }
+            iy = iy + 1
+        }
+        ix = ix + 1
+    }
+}
+
+/// Returns all unique item IDs stored in cells overlapped by `[min_x, max_x] x [min_y, max_y] x [min_z, max_z]`,
+/// sorted in ascending order for deterministic iteration.
+pub fn SpatialHash3D.query_aabb(
+    grid: SpatialHash3D,
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+) -> Vec<u64> {
+    let raw = Vec.new<u64>()
+    if !all_finite_6(min_x, min_y, min_z, max_x, max_y, max_z) {
+        return raw
+    }
+    let lo_x = std.f32.min(min_x, max_x)
+    let hi_x = std.f32.max(min_x, max_x)
+    let lo_y = std.f32.min(min_y, max_y)
+    let hi_y = std.f32.max(min_y, max_y)
+    let lo_z = std.f32.min(min_z, max_z)
+    let hi_z = std.f32.max(min_z, max_z)
+
+    let ix0 = world_to_cell(lo_x, grid.inv_cell_size).to_i64()
+    let ix1 = world_to_cell(hi_x, grid.inv_cell_size).to_i64()
+    let iy0 = world_to_cell(lo_y, grid.inv_cell_size).to_i64()
+    let iy1 = world_to_cell(hi_y, grid.inv_cell_size).to_i64()
+    let iz0 = world_to_cell(lo_z, grid.inv_cell_size).to_i64()
+    let iz1 = world_to_cell(hi_z, grid.inv_cell_size).to_i64()
+    if (ix1 - ix0) > MAX_CELL_SPAN || (iy1 - iy0) > MAX_CELL_SPAN || (iz1 - iz0) > MAX_CELL_SPAN {
+        return raw
+    }
+
+    let ix = ix0
+    while ix <= ix1 {
+        let iy = iy0
+        while iy <= iy1 {
+            let iz = iz0
+            while iz <= iz1 {
+                let key = pack_cell_key_3d(ix.to_i32(), iy.to_i32(), iz.to_i32())
+                if grid.buckets.get_view(key) is .Some(list) {
+                    for i in 0..list.len() {
+                        raw.push(list[i])
+                    }
+                }
+                iz = iz + 1
+            }
+            iy = iy + 1
+        }
+        ix = ix + 1
+    }
+
+    if raw.len() <= 1 {
+        return raw
+    }
+    sort_u64_asc(mut raw)
+    let out = Vec.with_capacity<u64>(raw.len())
+    let prev = raw[0]
+    out.push(prev)
+    for i in 1..raw.len() {
+        let cur = raw[i]
+        if cur != prev {
+            out.push(cur)
+            prev = cur
+        }
+    }
+    out
+}

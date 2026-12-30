@@ -1,0 +1,11 @@
+/// vein_physics3d: Pure SoA 3D rigid bodies, spatial hash, sphere/AABB collisions, and 3D raycasting.
+Package {
+    name: "vein_physics3d"
+    version: "1.20.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+    ]
+}

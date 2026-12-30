@@ -1,0 +1,4 @@
+namespace vein_physics3d
+
+/// Version string for vein_physics3d.
+pub fn version() -> str { "1.20.0" }
