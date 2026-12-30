@@ -2,7 +2,7 @@
 
 **A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
 
-Vein ships 27 library packages (26 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 5 runnable game examples targeting **Blood `0.0.28`**.
+Vein ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 5 runnable game examples targeting **Blood `0.0.28`**.
 
 [Guide](docs/AGENDA.md) · [Create a Game](#create-a-game) · [Examples](#examples) · [Building a Game](#building-a-game) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
 
@@ -99,7 +99,7 @@ blood run my_game.main
 | `vein_arena` | `blood run vein_arena.main` | 120-tick 2D arena: scene graph, SoA rigid bodies, broadphase + impulse solver, raycast line-of-sight, spatial audio, HUD layout audit, SVG frame output, playtest check |
 | `dungeon_crawler` | `blood run dungeon_crawler.main` | Seeded procedural dungeon: room generation, tile connectivity, A* pathfinding, eased hero movement, particle burst, coin SFX, HUD progress bars and hotbar |
 | `voxel_scout` | `blood run voxel_scout.main` | 3D scene: falling crate and scout sphere with ground bounce, 3D spatial hash, target raycast, perspective SVG projection, network delta sync and interest culling |
-| `quest_world` | `blood run quest_world.main` | Village courier: courtyard tilemap, A* detour, behavior tree and utility AI, branching dialogue audit, quest log, `v1 -> v2` save migration with FNV-1a checksum |
+| `quest_world` | `blood run quest_world.main` | Village courier: courtyard tilemap, A* detour, behavior tree and utility AI, `v1 -> v2` save migration with FNV-1a checksum |
 | `orbit_sim` | `blood run orbit_sim.main` | Solar system: parent-child orbital transforms (Sun -> Earth -> Moon, Mars), 96 SoA asteroids, app phase cleanup, checkpoint rollback, ASCII frame output |
 
 ## Building a Game
@@ -183,25 +183,9 @@ particles.emit_burst(px, py, 24u32, 90.0f32, 0.8f32, 4.0f32, 255u8, 215u8, 64u8,
 let _ = particles.step_soa(0.05f32, 45.0f32)
 ```
 
-### 4. Handle combat and inventory
+### 4. Wire NPC AI and saves
 
-`vein_combat` clamps HP, mitigates physical/elemental/true damage, tracks cooldowns, and ticks DoT effects. `vein_inventory` enforces stack limits, weight caps, and all-or-nothing crafting (`pkg/vein_combat/combat.blood`, `pkg/vein_inventory/inventory.blood`):
-
-```blood
-let hero = vein_combat.CombatStats.new(100.0f32, 100.0f32, 18.0f32, 6.0f32, 0.25f32, 2.0f32)
-let slime = vein_combat.CombatStats.new(60.0f32, 60.0f32, 8.0f32, 4.0f32, 0.05f32, 1.5f32)
-
-let dmg = vein_combat.compute_damage(hero, slime, 12.0f32, .Physical, false)
-let _ = slime.apply_damage(dmg)
-
-let inv = vein_inventory.Inventory.new(8u64, 50.0f32)
-let _ = inv.add_item(defs.view_of(), 1u32, 4u32)
-let crafted = vein_inventory.craft(mut inv, defs.view_of(), potion_recipe)
-```
-
-### 5. Wire NPC AI, dialogue, quests, and saves
-
-Drive NPC choices with a flat behavior tree and utility scorer, audit dialogue graphs for dead ends, advance quests, and migrate old save slots (`examples/quest_world/main.blood`):
+Drive NPC choices with a flat behavior tree and migrate old save slots (`examples/quest_world/main.blood`):
 
 ```blood
 let bt = vein_ai.BehaviorTree.new()
@@ -209,13 +193,6 @@ let has_quest = bt.add_node("has_quest", .Condition { key: COND_HAS_QUEST })
 let deliver = bt.add_node("deliver_relic", .Action { id: ACT_DELIVER_RELIC })
 let seq = bt.add_node("deliver_seq", .Sequence { children: seq_children })
 bt.set_root(seq)
-
-let dialogue_audit = vein_dialogue.audit_dialogue_graph(dialogue)
-let quest_log = vein_dialogue.QuestLog.new()
-quest_log.start(QUEST_SHRINE_DELIVERY)
-if bt_result.status == .Success && dialogue_audit.is_clean() {
-    quest_log.complete(QUEST_SHRINE_DELIVERY)
-}
 
 let migrated = try { vein_save.migrate_to_latest(mut legacy_slot)? } catch {
     vein_save.SaveError.ChecksumMismatch => vein_save.SaveSlot.new(0u32),
@@ -225,7 +202,7 @@ let migrated = try { vein_save.migrate_to_latest(mut legacy_slot)? } catch {
 let json = vein_save.encode_save_json(migrated)
 ```
 
-### 6. Mix spatial audio and lay out a HUD
+### 5. Mix spatial audio and lay out a HUD
 
 Trigger procedural SFX with stereo panning and inspect the mixed PCM buffer, then build a flex HUD and catch overlaps or clipped boxes (`examples/dungeon_crawler/main.blood`):
 
@@ -243,7 +220,7 @@ let layout = vein_ui.compute_layout(tree, root, 1280.0f32, 720.0f32)
 let audit = vein_ui.audit_layout(layout)
 ```
 
-### 7. Test 3D scenes, voxels, and network deltas
+### 6. Test 3D scenes, voxels, and network deltas
 
 Step 3D rigid bodies, project a perspective SVG frame, and encode entity state deltas (`examples/voxel_scout/main.blood`, `pkg/vein_voxel/voxel.blood`):
 
@@ -265,7 +242,7 @@ let _ = chunk.fill_box(0, 0, 0, 15, 2, 15, 1u16)
 let faces = chunk.count_exposed_faces()
 ```
 
-### 8. Run automated playtests without a window
+### 7. Run automated playtests without a window
 
 Assert bounds, UI cleanliness, raycast hits, and frame progress after stepping the simulation (`examples/vein_arena/main.blood`):
 
@@ -291,7 +268,7 @@ let json = vein_playtest.to_json(report)
 
 ## Packages
 
-26 of 27 library packages declare `caps: []` and run without clock, filesystem, or console access. Only `vein_app` holds `[.Clock, .Fs, .Stdio]`.
+23 of 24 core library packages declare `caps: []` and run without clock, filesystem, or console access. Only `vein_app` holds `[.Clock, .Fs, .Stdio]`.
 
 ### Core & App (5)
 
@@ -325,16 +302,13 @@ let json = vein_playtest.to_json(report)
 | `vein_render3d` | `pkg/vein_render3d` | `[]` | `Canvas3D`, `Camera3D` perspective projection, frustum culling, depth-sorted `DrawList3D`, 3D SVG snapshots |
 | `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling, `greedy_mesh_chunk`/`MergedQuad`, 3D air connectivity |
 
-### Gameplay, AI & Tools (10)
+### AI, Networking & Tools (7)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
 | `vein_ai` | `pkg/vein_ai` | `[]` | Behavior trees (`BehaviorTree`), utility scoring, `plan_goap`/`GoapAction`, JSON traces, 2D steering/boids |
-| `vein_dialogue` | `pkg/vein_dialogue` | `[]` | `DialogueGraph`, `FlagStore`/`ConditionalChoice`, `QuestLog`, reachability/contradiction audit |
 | `vein_save` | `pkg/vein_save` | `[]` | Versioned `SaveSlot` key/value storage, FNV-1a checksums, JSON encode/decode, `v1 -> v2` migrations |
 | `vein_net` | `pkg/vein_net` | `[]` | `WorldNetSnapshot`, delta packets, snapshot hashing, interest radius culling, `NetInputBuffer`/`check_state_sync` |
-| `vein_combat` | `pkg/vein_combat` | `[]` | `CombatStats`, `CombatTimeline`/`AttackFrameData`, `DamageKind` mitigation, crits, DoT `StatusEffect` stepping, `CooldownMap` |
-| `vein_inventory` | `pkg/vein_inventory` | `[]` | `ItemDef`, `ItemStack`, `LootTable`, slot/weight-capped `Inventory`, transactional `Recipe` crafting |
 | `vein_i18n` | `pkg/vein_i18n` | `[]` | `LocaleCatalog`, fallback lookup, template formatting, missing-key audit |
 | `vein_profiler` | `pkg/vein_profiler` | `[]` | `FrameProfiler` ring buffer, p95 frame budget check, `TelemetryRegistry` counters and gauges |
 | `vein_console` | `pkg/vein_console` | `[]` | Developer command tokenizer, `ConsoleRegistry`, prefix autocomplete, help JSON |
@@ -342,7 +316,7 @@ let json = vein_playtest.to_json(report)
 
 ## Build Speed
 
-Measured across the 32-member workspace with `./scripts/bench_incremental.sh`:
+Measured on the prior 32-member workspace with `./scripts/bench_incremental.sh`:
 
 | Scenario | Command | Time | Result |
 |---|---|---|---|

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vein — Build 2D and 3D games in Blood</title>
-  <meta name="description" content="27 Blood packages (26 pure caps: [] simulation libraries plus vein_app) and 5 runnable 2D/3D game examples." />
+  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) and 5 runnable 2D/3D game examples." />
   <meta name="theme-color" content="#0c0d10" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0d10'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -36,7 +36,7 @@
         <div class="hero-copy">
           <h1 id="hero-title">Build 2D and 3D games in Blood.</h1>
           <p class="hero-sub">
-            27 Blood packages (26 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) and 5 runnable game examples. Fast incremental checks, deterministic tests, no window required to verify gameplay.
+            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) and 5 runnable game examples. Fast incremental checks, deterministic tests, no window required to verify gameplay.
           </p>
           <div class="hero-ctas">
             <a href="#quickstart" class="btn btn-primary">Quickstart</a>
@@ -112,15 +112,15 @@
       <div class="container">
         <div class="section-head">
           <h2 id="packages-title">Packages</h2>
-          <p>26 of 27 library packages declare <code>caps: []</code> so gameplay logic runs directly inside <code>blood test</code>. Only <code>vein_app</code> touches clock, files, or stdio.</p>
+          <p>23 of 24 core library packages declare <code>caps: []</code> so gameplay logic runs directly inside <code>blood test</code>. Only <code>vein_app</code> touches clock, files, or stdio.</p>
         </div>
 
         <div class="filter-bar" role="group" aria-label="Filter packages">
-          <button type="button" class="filter-btn active" data-filter="all">All (27)</button>
+          <button type="button" class="filter-btn active" data-filter="all">All (24)</button>
           <button type="button" class="filter-btn" data-filter="core">Core &amp; App (5)</button>
           <button type="button" class="filter-btn" data-filter="2d">2D (9)</button>
           <button type="button" class="filter-btn" data-filter="3d">3D (3)</button>
-          <button type="button" class="filter-btn" data-filter="gameplay">Gameplay &amp; Tools (10)</button>
+          <button type="button" class="filter-btn" data-filter="gameplay">AI, Net &amp; Tools (7)</button>
         </div>
 
         <div class="table-wrap">
@@ -200,7 +200,7 @@ Package {
              data-tests-executed="40">
           <div class="section-head compact">
             <h2>Build speed</h2>
-            <p>Measured with <code>./scripts/bench_incremental.sh</code> (32 workspace members).</p>
+            <p>Measured on the prior 32-member workspace with <code>./scripts/bench_incremental.sh</code>.</p>
           </div>
           <div class="bench-box">
             <div class="bench-row">

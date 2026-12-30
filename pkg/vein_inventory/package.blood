@@ -1,8 +1,0 @@
-/// vein_inventory: Pure item stacks, slot/weight-capped inventory, and crafting recipes.
-Package {
-    name: "vein_inventory"
-    version: "1.34.0"
-    src: "."
-    caps: []
-    deps: []
-}

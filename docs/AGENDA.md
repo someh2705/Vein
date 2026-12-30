@@ -13,7 +13,7 @@ Run any example from the repository root with `blood run <name>.main`:
 | Top-down 2D arena / arcade | `examples/vein_arena` | `vein_app`, `vein_scene`, `vein_ecs`, `vein_physics`, `vein_audio`, `vein_ui`, `vein_render`, `vein_playtest`, `vein_inspect` |
 | Roguelike / dungeon crawler | `examples/dungeon_crawler` | `vein_procgen`, `vein_tilemap`, `vein_nav`, `vein_anim`, `vein_particles`, `vein_audio`, `vein_ui`, `vein_render`, `vein_playtest` |
 | 3D physics / voxel / synced state | `examples/voxel_scout` | `vein_physics3d`, `vein_render3d`, `vein_net`, `vein_ecs`, `vein_inspect` |
-| RPG / quest / NPC AI | `examples/quest_world` | `vein_tilemap`, `vein_nav`, `vein_ai`, `vein_dialogue`, `vein_save`, `vein_ecs`, `vein_inspect` |
+| RPG / NPC AI / saves | `examples/quest_world` | `vein_tilemap`, `vein_nav`, `vein_ai`, `vein_save`, `vein_ecs`, `vein_inspect` |
 | Physics toy / hierarchical orbits | `examples/orbit_sim` | `vein_app`, `vein_scene`, `vein_ecs`, `vein_math` |
 
 ## 2. Separate Game Rules from Platform Effects
@@ -119,9 +119,9 @@ world.commands.spawn()
 let ok = world.rollback_to(cp)
 ```
 
-### Check level and dialogue reachability automatically
+### Check level reachability automatically
 
-Catch broken maps and dead-end dialogue nodes in tests instead of discovering them while playing (`examples/dungeon_crawler/main.blood`, `examples/quest_world/main.blood`):
+Catch broken maps in tests instead of discovering them while playing (`examples/dungeon_crawler/main.blood`):
 
 ```blood
 let (grid, rooms) = vein_procgen.generate_dungeon(2026u64, 32u32, 18u32, 8u32)
@@ -129,24 +129,6 @@ assert grid.is_fully_connected()
 
 let report = vein_nav.audit_reachability(grid, start_pos, targets.view_of())
 assert report.all_reachable
-
-let dlg_audit = vein_dialogue.audit_dialogue_graph(dialogue)
-assert dlg_audit.is_clean()
-```
-
-### Track combat cooldowns and status effects
-
-Use `CooldownMap` for ability timers and `step_statuses` for stacked poison/burn damage over time (`pkg/vein_combat/combat.blood`):
-
-```blood
-let cooldowns = vein_combat.CooldownMap.new()
-if cooldowns.is_ready(SKILL_DASH) {
-    let _ = cooldowns.trigger(SKILL_DASH, 1.5f32)
-}
-cooldowns.step(dt)
-
-let dot_dmg = vein_combat.step_statuses(mut active_statuses, dt)
-let _ = target.apply_damage(dot_dmg)
 ```
 
 ### Verify audio output and HUD layout in tests
@@ -202,7 +184,7 @@ For runtime inspection, pass JSON-RPC 2.0 requests to `vein_inspect.dispatch_jso
 
 ## 5. Current Scope and Next Additions
 
-The current release covers the pure `caps: []` simulation, 2D, 3D, AI, dialogue, save, net-delta, combat, inventory, UI, audio-mixing, and playtest packages. Planned outer-edge adapters kept outside `caps: []`:
+The current release covers 24 core packages: pure `caps: []` simulation, 2D, 3D, AI, save, net-delta, UI, audio-mixing, and playtest packages plus `vein_app`. Planned outer-edge adapters kept outside `caps: []`:
 
 - Native GPU rendering and window/input host adapters feeding `DrawList`, `DrawList3D`, and `InputState`.
 - OS audio output driver consuming `vein_audio`'s `AudioMixer` buffers.

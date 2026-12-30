@@ -1,7 +1,7 @@
-/// quest_world: Autonomous NPC behavior tree, dialogue/quest auditing, save migration, and pathfinding showcase.
+/// quest_world: Autonomous NPC behavior tree, game-side quest/dialogue state, save migration, and pathfinding showcase.
 Package {
     name: "quest_world"
-    version: "1.25.0"
+    version: "3.0.0"
     src: "."
     entry: "quest_world.main"
     caps: [.Clock, .Fs, .Stdio]
@@ -13,7 +13,6 @@ Package {
         Dep { name: "vein_tilemap" }
         Dep { name: "vein_nav" }
         Dep { name: "vein_ai" }
-        Dep { name: "vein_dialogue" }
         Dep { name: "vein_save" }
     ]
 }

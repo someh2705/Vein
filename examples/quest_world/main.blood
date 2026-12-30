@@ -21,6 +21,224 @@ pub const UTIL_DELIVER: u32 = 3u32
 
 pub const QUEST_SHRINE_DELIVERY: u32 = 101u32
 
+/// Game-side quest progression state owned directly by `quest_world`.
+@derive(Copy, Eq, Show)
+pub enum QuestStatus {
+    NotStarted,
+    Active,
+    Completed,
+}
+
+/// Game-side dialogue edge connecting one node to another.
+pub struct DialogueChoice {
+    pub label: str,
+    pub next_node: u32,
+    pub cond_key: Option<u32>,
+}
+
+/// Game-side dialogue node owned directly by `quest_world`.
+pub struct DialogueNode {
+    pub id: u32,
+    pub speaker: str,
+    pub text: str,
+    pub is_end: bool,
+    pub choices: Vec<DialogueChoice>,
+}
+
+/// Minimal inline dialogue graph owned by the game instead of a core engine package.
+pub struct DialogueGraph {
+    pub start_id: u32,
+    pub nodes: Vec<DialogueNode>,
+}
+
+/// Creates an empty game-side `DialogueGraph`.
+pub fn DialogueGraph.new(start_id: u32) -> DialogueGraph {
+    DialogueGraph {
+        start_id,
+        nodes: Vec.new<DialogueNode>(),
+    }
+}
+
+/// Appends a dialogue node to `g`.
+pub fn DialogueGraph.add_node(
+    mut g: DialogueGraph,
+    id: u32,
+    speaker: str,
+    text: str,
+    is_end: bool,
+) {
+    g.nodes.push(DialogueNode {
+        id,
+        speaker: speaker.clone(),
+        text: text.clone(),
+        is_end,
+        choices: Vec.new<DialogueChoice>(),
+    })
+}
+
+/// Appends a choice edge to node `from_id`. Returns `true` if `from_id` existed.
+pub fn DialogueGraph.add_choice(
+    mut g: DialogueGraph,
+    from_id: u32,
+    label: str,
+    next_node: u32,
+    cond_key: Option<u32>,
+) -> bool {
+    let nodes = g.nodes.view_of_mut()
+    for i in 0u64..nodes.len() {
+        if nodes[i].id == from_id {
+            nodes[i].choices.push(DialogueChoice {
+                label: label.clone(),
+                next_node,
+                cond_key,
+            })
+            return true
+        }
+    }
+    false
+}
+
+/// Returns the number of nodes in `g`.
+pub fn DialogueGraph.len(g: DialogueGraph) -> u64 {
+    g.nodes.len()
+}
+
+/// Reachability report for the game-side dialogue graph.
+pub struct DialogueAuditReport {
+    pub reachable_count: u64,
+    pub issues: Vec<str>,
+}
+
+/// Returns `true` when no broken links or unreachable nodes were found.
+pub fn DialogueAuditReport.is_clean(r: DialogueAuditReport) -> bool {
+    r.issues.len() == 0u64
+}
+
+priv fn find_dialogue_node_idx(g: DialogueGraph, id: u32) -> Option<u64> {
+    for i in 0u64..g.nodes.len() {
+        if g.nodes[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Audits reachability and edge targets inside the game-side `DialogueGraph`.
+pub fn audit_dialogue_graph(g: DialogueGraph) -> DialogueAuditReport {
+    let issues = Vec.new<str>()
+    let visited = Vec.with_capacity<bool>(g.nodes.len())
+    for _ in 0u64..g.nodes.len() {
+        visited.push(false)
+    }
+    let queue = Vec.new<u64>()
+    let reachable = 0u64
+    match find_dialogue_node_idx(g, g.start_id) {
+        .Some(start_idx) => {
+            let v = visited.view_of_mut()
+            v[start_idx] = true
+            queue.push(start_idx)
+            reachable = 1u64
+        },
+        .None => {
+            issues.push("missing start node")
+        },
+    }
+    let head = 0u64
+    while head < queue.len() {
+        let cur_idx = queue[head]
+        head = head + 1u64
+        let choices = g.nodes[cur_idx].choices.view_of()
+        for ci in 0u64..choices.len() {
+            match find_dialogue_node_idx(g, choices[ci].next_node) {
+                .Some(next_idx) => {
+                    if !visited[next_idx] {
+                        let v = visited.view_of_mut()
+                        v[next_idx] = true
+                        queue.push(next_idx)
+                        reachable = reachable + 1u64
+                    }
+                },
+                .None => {
+                    issues.push("missing target node")
+                },
+            }
+        }
+    }
+    for i in 0u64..visited.len() {
+        if !visited[i] {
+            issues.push("unreachable node")
+        }
+    }
+    DialogueAuditReport {
+        reachable_count: reachable,
+        issues,
+    }
+}
+
+/// Formats `DialogueAuditReport` as compact JSON.
+pub fn audit_to_json(r: DialogueAuditReport) -> str {
+    let ok = if r.is_clean() { "true" } else { "false" }
+    "{\"ok\":${ok},\"issue_count\":${r.issues.len()}}"
+}
+
+@derive(Copy)
+priv struct QuestEntry {
+    pub id: u32,
+    pub status: QuestStatus,
+}
+
+/// Minimal inline quest tracker owned by `quest_world`.
+pub struct QuestLog {
+    priv entries: Vec<QuestEntry>,
+}
+
+/// Creates an empty game-side `QuestLog`.
+pub fn QuestLog.new() -> QuestLog {
+    QuestLog { entries: Vec.new<QuestEntry>() }
+}
+
+priv fn QuestLog.set_status(mut log: QuestLog, id: u32, status: QuestStatus) {
+    let slots = log.entries.view_of_mut()
+    for i in 0u64..slots.len() {
+        if slots[i].id == id {
+            slots[i].status = status
+            return
+        }
+    }
+    log.entries.push(QuestEntry { id, status })
+}
+
+/// Marks quest `id` as active.
+pub fn QuestLog.start(mut log: QuestLog, id: u32) {
+    log.set_status(id, .Active)
+}
+
+/// Marks quest `id` as completed.
+pub fn QuestLog.complete(mut log: QuestLog, id: u32) {
+    log.set_status(id, .Completed)
+}
+
+/// Returns the status of quest `id` (`.NotStarted` if unknown).
+pub fn QuestLog.status_of(log: QuestLog, id: u32) -> QuestStatus {
+    for i in 0u64..log.entries.len() {
+        if log.entries[i].id == id {
+            return log.entries[i].status
+        }
+    }
+    .NotStarted
+}
+
+/// Counts quests currently matching `status`.
+pub fn QuestLog.count_with_status(log: QuestLog, status: QuestStatus) -> u64 {
+    let count = 0u64
+    for i in 0u64..log.entries.len() {
+        if log.entries[i].status == status {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
 /// Aggregated result of executing the `quest_world` autonomous AI & narrative showcase.
 pub struct QuestWorldResult {
     pub grid: vein_tilemap.TileGrid,
@@ -35,9 +253,9 @@ pub struct QuestWorldResult {
     pub bt_trace_json: str,
     pub best_utility_id: Option<u32>,
     pub dialogue_node_count: u64,
-    pub dialogue_audit: vein_dialogue.DialogueAuditReport,
+    pub dialogue_audit: DialogueAuditReport,
     pub dialogue_audit_json: str,
-    pub quest_status: vein_dialogue.QuestStatus,
+    pub quest_status: QuestStatus,
     pub completed_quests: u64,
     pub save_v1_checksum: u64,
     pub save_v2_schema: u32,
@@ -139,8 +357,8 @@ pub fn select_courier_utility() -> Option<u32> {
 }
 
 /// Builds a clean branching dialogue graph from Elder greeting to Shrine completion.
-pub fn build_shrine_dialogue() -> vein_dialogue.DialogueGraph {
-    let g = vein_dialogue.DialogueGraph.new(1u32)
+pub fn build_shrine_dialogue() -> DialogueGraph {
+    let g = DialogueGraph.new(1u32)
     g.add_node(1u32, "Elder", "Will you carry this relic to the courtyard shrine?", false)
     g.add_node(2u32, "Courier", "I have the relic ready for the shrine keeper.", false)
     g.add_node(3u32, "Elder", "Follow the cobblestones past the fountain to the east.", false)
@@ -175,13 +393,13 @@ pub fn run_quest_world_showcase() -> QuestWorldResult {
     let bt_trace_json = vein_ai.trace_to_json(bt_result)
     let best_utility_id = select_courier_utility()
 
-    // 3. Branching DialogueGraph audit + QuestLog progression.
+    // 3. Branching DialogueGraph audit + QuestLog progression (game-side types).
     let dialogue = build_shrine_dialogue()
     let dialogue_node_count = dialogue.len()
-    let dialogue_audit = vein_dialogue.audit_dialogue_graph(dialogue)
-    let dialogue_audit_json = vein_dialogue.audit_to_json(dialogue_audit)
+    let dialogue_audit = audit_dialogue_graph(dialogue)
+    let dialogue_audit_json = audit_to_json(dialogue_audit)
 
-    let quest_log = vein_dialogue.QuestLog.new()
+    let quest_log = QuestLog.new()
     quest_log.start(QUEST_SHRINE_DELIVERY)
     if bt_result.status == .Success && dialogue_audit.is_clean() {
         quest_log.complete(QUEST_SHRINE_DELIVERY)

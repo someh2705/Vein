@@ -293,7 +293,7 @@
     {
       name: "quest_world",
       cmd: "blood run quest_world.main",
-      desc: "Village courtyard courier with A* detour, behavior tree and utility AI, branching dialogue reachability audit, quest log, and v1-to-v2 save migration.",
+      desc: "Village courtyard courier with A* detour, behavior tree and utility AI, and v1-to-v2 save migration.",
     },
     {
       name: "orbit_sim",
@@ -437,40 +437,14 @@ particles.emit_burst(px, py, 24u32, 90.0f32, 0.8f32, 4.0f32, 255u8, 215u8, 64u8,
 let _ = particles.step_soa(0.05f32, 45.0f32)`,
     },
     {
-      label: "Combat & Items",
-      file: "pkg/vein_combat & pkg/vein_inventory",
-      desc: "Clamp HP, mitigate damage by kind, and craft items atomically within slot/weight limits.",
-      code: `let hero = vein_combat.CombatStats.new(100.0f32, 100.0f32, 18.0f32, 6.0f32, 0.25f32, 2.0f32)
-let slime = vein_combat.CombatStats.new(60.0f32, 60.0f32, 8.0f32, 4.0f32, 0.05f32, 1.5f32)
-
-let dmg = vein_combat.compute_damage(hero, slime, 12.0f32, .Physical, false)
-let _ = slime.apply_damage(dmg)
-
-let cooldowns = vein_combat.CooldownMap.new()
-if cooldowns.is_ready(1u32) {
-    let _ = cooldowns.trigger(1u32, 1.5f32)
-}
-
-let inv = vein_inventory.Inventory.new(8u64, 50.0f32)
-let _ = inv.add_item(defs.view_of(), 1u32, 4u32)
-let crafted = vein_inventory.craft(mut inv, defs.view_of(), potion_recipe)`,
-    },
-    {
-      label: "AI, Dialogue & Save",
+      label: "AI & Save",
       file: "examples/quest_world/main.blood",
-      desc: "Tick a behavior tree, audit branching dialogue for dead ends, update quests, and migrate saves.",
+      desc: "Tick a behavior tree and migrate versioned save slots.",
       code: `let bt = vein_ai.BehaviorTree.new()
 let has_quest = bt.add_node("has_quest", .Condition { key: COND_HAS_QUEST })
 let deliver = bt.add_node("deliver_relic", .Action { id: ACT_DELIVER_RELIC })
 let seq = bt.add_node("deliver_seq", .Sequence { children: seq_children })
 bt.set_root(seq)
-
-let dialogue_audit = vein_dialogue.audit_dialogue_graph(dialogue)
-let quest_log = vein_dialogue.QuestLog.new()
-quest_log.start(QUEST_SHRINE_DELIVERY)
-if bt_result.status == .Success && dialogue_audit.is_clean() {
-    quest_log.complete(QUEST_SHRINE_DELIVERY)
-}
 
 let migrated = try { vein_save.migrate_to_latest(mut legacy_slot)? } catch {
     vein_save.SaveError.ChecksumMismatch => vein_save.SaveSlot.new(0u32),
@@ -597,7 +571,7 @@ assert report.passed`,
   }
 
   // ---------------------------------------------------------------------------
-  // 27-Package Table
+  // 24-Package Table
   // ---------------------------------------------------------------------------
   const packages = [
     { name: "vein_math", group: "core", caps: "[]", use: "Vec2/3/4, vec2/vec3, lerpf/clampf/move_towards, Spring1D/Spring2D, Quat, Mat4, Transform, BodyState2D.SoA, Fixed32/FixedVec2, curves" },
@@ -621,11 +595,8 @@ assert report.passed`,
     { name: "vein_voxel", group: "3d", caps: "[]", use: "16x16x16 VoxelChunk, fill_box, solid count, exposed-face culling, greedy_mesh_chunk/MergedQuad, 3D air connectivity" },
 
     { name: "vein_ai", group: "gameplay", caps: "[]", use: "Behavior trees, utility scoring, plan_goap/GoapAction, JSON decision traces, 2D steering and boids" },
-    { name: "vein_dialogue", group: "gameplay", caps: "[]", use: "DialogueGraph, FlagStore/ConditionalChoice, QuestLog, reachability/contradiction audit" },
     { name: "vein_save", group: "gameplay", caps: "[]", use: "Versioned SaveSlot storage, FNV-1a checksums, JSON encode/decode, v1 -> v2 migrations" },
     { name: "vein_net", group: "gameplay", caps: "[]", use: "WorldNetSnapshot, delta packets, snapshot hashing, interest culling, NetInputBuffer/check_state_sync" },
-    { name: "vein_combat", group: "gameplay", caps: "[]", use: "CombatStats, CombatTimeline/AttackFrameData, DamageKind mitigation, crits, DoT StatusEffect stepping, CooldownMap" },
-    { name: "vein_inventory", group: "gameplay", caps: "[]", use: "ItemDef, ItemStack, LootTable, slot/weight-capped Inventory, transactional Recipe crafting" },
     { name: "vein_i18n", group: "gameplay", caps: "[]", use: "LocaleCatalog, fallback lookup, template formatting, missing-key audit" },
     { name: "vein_profiler", group: "gameplay", caps: "[]", use: "FrameProfiler ring buffer, p95 frame budget check, TelemetryRegistry counters and gauges" },
     { name: "vein_console", group: "gameplay", caps: "[]", use: "Developer command tokenizer, ConsoleRegistry, prefix autocomplete, help JSON" },
