@@ -1,0 +1,267 @@
+namespace vein_procgen
+
+priv const SM64_GAMMA: u64 = 0x9E3779B97F4A7C15u64
+priv const SM64_MUL1: u64 = 0xBF58476D1CE4E5B9u64
+priv const SM64_MUL2: u64 = 0x94D049BB133111EBu64
+priv const HASH_MIX_X: u64 = 0xD1B54A32D192ED03u64
+priv const INV_2POW24: f32 = 16777216.0f32
+
+priv const TILE_FLOOR: u16 = 0u16
+priv const TILE_WALL: u16 = 1u16
+priv const MAX_FBM_OCTAVES: u32 = 16u32
+priv const MAX_DUNGEON_ATTEMPTS: u64 = 4096u64
+
+priv fn mix64(s: u64) -> u64 {
+    let z1 = std.u64.wrapping_mul(s ^ (s >> 30u64), SM64_MUL1)
+    let z2 = std.u64.wrapping_mul(z1 ^ (z1 >> 27u64), SM64_MUL2)
+    z2 ^ (z2 >> 31u64)
+}
+
+priv fn u64_to_unit_f32(v: u64) -> f32 {
+    (v >> 40u64).to_f32() / INV_2POW24
+}
+
+priv fn clamp01(v: f32) -> f32 {
+    if v < 0.0f32 {
+        0.0f32
+    } else if v > 1.0f32 {
+        1.0f32
+    } else {
+        v
+    }
+}
+
+priv fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+priv fn hash2d(seed: u64, ix: i64, iy: i64) -> f32 {
+    let ux = ix.to_u64()
+    let uy = iy.to_u64()
+    let h0 = std.u64.wrapping_add(seed, SM64_GAMMA)
+    let h1 = mix64(std.u64.wrapping_add(h0 ^ ux, HASH_MIX_X))
+    let h2 = mix64(std.u64.wrapping_add(h1 ^ uy, SM64_MUL2))
+    u64_to_unit_f32(h2)
+}
+
+priv fn smoothstep01(t: f32) -> f32 {
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn carve_h_corridor(mut grid: vein_tilemap.TileGrid, x0: i32, x1: i32, y: i32) {
+    let lo = if x0 < x1 { x0 } else { x1 }
+    let hi = if x0 < x1 { x1 } else { x0 }
+    let span = (hi.to_i64() - lo.to_i64() + 1).to_u32()
+    grid.fill_rect(lo, y, span, 1u32, TILE_FLOOR, false)
+}
+
+priv fn carve_v_corridor(mut grid: vein_tilemap.TileGrid, y0: i32, y1: i32, x: i32) {
+    let lo = if y0 < y1 { y0 } else { y1 }
+    let hi = if y0 < y1 { y1 } else { y0 }
+    let span = (hi.to_i64() - lo.to_i64() + 1).to_u32()
+    grid.fill_rect(x, lo, 1u32, span, TILE_FLOOR, false)
+}
+
+/// Deterministic SplitMix64 pseudorandom number generator.
+@derive(Copy, Show)
+pub struct Prng {
+    priv state: u64,
+}
+
+/// Creates a new generator initialized with `seed`.
+pub fn Prng.new(seed: u64) -> Prng {
+    Prng { state: seed }
+}
+
+/// Advances the generator and returns the next 64-bit unsigned value.
+pub fn Prng.next_u64(mut rng: Prng) -> u64 {
+    let s = std.u64.wrapping_add(rng.state, SM64_GAMMA)
+    rng.state = s
+    mix64(s)
+}
+
+/// Returns a uniformly distributed `f32` in `[0.0, 1.0)`.
+pub fn Prng.next_f32(mut rng: Prng) -> f32 {
+    u64_to_unit_f32(rng.next_u64())
+}
+
+/// Returns an integer in the inclusive range `[lo, hi]`.
+///
+/// When `lo >= hi`, returns `lo` without advancing overflow-prone bounds.
+pub fn Prng.range_i32(mut rng: Prng, lo: i32, hi: i32) -> i32 {
+    if lo >= hi {
+        return lo
+    }
+    let span = (hi.to_i64() - lo.to_i64()).to_u64() + 1u64
+    let offset = rng.next_u64() % span
+    (lo.to_i64() + offset.to_i64()).to_i32()
+}
+
+/// Picks an index proportional to `weights`, returning `.None` if empty or all-zero.
+pub fn Prng.pick_weighted(mut rng: Prng, weights: [u32]) -> Option<u64> {
+    let total: u64 = 0u64
+    for i in 0..weights.len() {
+        total = total + weights[i].to_u64()
+    }
+    if total == 0u64 {
+        return .None
+    }
+    let target = rng.next_u64() % total
+    let acc: u64 = 0u64
+    for i in 0..weights.len() {
+        let w = weights[i].to_u64()
+        if w > 0u64 {
+            acc = acc + w
+            if target < acc {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+/// Deterministic smooth 2D value noise in `[0.0, 1.0]`.
+pub fn noise2d(seed: u64, x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let ix = fx.to_i64()
+    let iy = fy.to_i64()
+    let ux = smoothstep01(x - fx)
+    let uy = smoothstep01(y - fy)
+    let v00 = hash2d(seed, ix, iy)
+    let v10 = hash2d(seed, ix + 1, iy)
+    let v01 = hash2d(seed, ix, iy + 1)
+    let v11 = hash2d(seed, ix + 1, iy + 1)
+    let a = v00 + (v10 - v00) * ux
+    let b = v01 + (v11 - v01) * ux
+    clamp01(a + (b - a) * uy)
+}
+
+/// Normalized multi-octave 2D fractal Brownian motion noise in `[0.0, 1.0]`.
+///
+/// Returns `0.0` when `octaves == 0`.
+pub fn fbm2d(seed: u64, x: f32, y: f32, octaves: u32) -> f32 {
+    if octaves == 0u32 {
+        return 0.0f32
+    }
+    let count = if octaves > MAX_FBM_OCTAVES {
+        MAX_FBM_OCTAVES
+    } else {
+        octaves
+    }
+    let sum: f32 = 0.0f32
+    let norm: f32 = 0.0f32
+    let amp: f32 = 1.0f32
+    let freq: f32 = 1.0f32
+    for i in 0..count {
+        let oct_seed = mix64(std.u64.wrapping_add(seed, std.u64.wrapping_mul(i.to_u64(), SM64_GAMMA)))
+        sum = sum + amp * noise2d(oct_seed, x * freq, y * freq)
+        norm = norm + amp
+        amp = amp * 0.5f32
+        freq = freq * 2.0f32
+    }
+    clamp01(sum / norm)
+}
+
+/// Axis-aligned dungeon room rectangle `[x, x + w) x [y, y + h)`.
+@derive(Copy, Eq, Show)
+pub struct Room {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Returns the integer center cell `(cx, cy)` inside the room.
+pub fn Room.center(r: Room) -> (i32, i32) {
+    let cx = r.x.to_i64() + (r.w / 2u32).to_i64()
+    let cy = r.y.to_i64() + (r.h / 2u32).to_i64()
+    (cx.to_i32(), cy.to_i32())
+}
+
+/// Returns `true` when `a` expanded by `pad` tiles on every side overlaps `b`.
+pub fn Room.intersects_padded(a: Room, b: Room, pad: i32) -> bool {
+    let p = pad.to_i64()
+    let ax0 = a.x.to_i64() - p
+    let ay0 = a.y.to_i64() - p
+    let ax1 = a.x.to_i64() + a.w.to_i64() + p
+    let ay1 = a.y.to_i64() + a.h.to_i64() + p
+    let bx0 = b.x.to_i64()
+    let by0 = b.y.to_i64()
+    let bx1 = b.x.to_i64() + b.w.to_i64()
+    let by1 = b.y.to_i64() + b.h.to_i64()
+    ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0
+}
+
+/// Generates a deterministic dungeon with non-overlapping rooms and L-shaped corridors.
+///
+/// Preserves a 1-tile solid outer border wall and connects every placed room's center
+/// to the previous room's center so `grid.is_fully_connected()` is always `true`.
+pub fn generate_dungeon(
+    seed: u64,
+    width: u32,
+    height: u32,
+    max_rooms: u32,
+) -> (vein_tilemap.TileGrid, Vec<Room>) {
+    let grid = vein_tilemap.TileGrid.new(width, height, TILE_WALL, true)
+    let rooms = Vec.new<Room>()
+    if width < 3u32 || height < 3u32 || max_rooms == 0u32 {
+        return (move grid, move rooms)
+    }
+    let rng = Prng.new(seed)
+    let inner_w = width - 2u32
+    let inner_h = height - 2u32
+    let min_w = if inner_w < 4u32 { inner_w } else { 4u32 }
+    let min_h = if inner_h < 4u32 { inner_h } else { 4u32 }
+    let max_w = clamp_u32(inner_w / 3u32, min_w, if inner_w < 10u32 { inner_w } else { 10u32 })
+    let max_h = clamp_u32(inner_h / 3u32, min_h, if inner_h < 10u32 { inner_h } else { 10u32 })
+    let target = max_rooms.to_u64()
+    let raw_attempts = std.u64.wrapping_mul(target, 12u64)
+    let max_attempts = if raw_attempts < target || raw_attempts > MAX_DUNGEON_ATTEMPTS {
+        MAX_DUNGEON_ATTEMPTS
+    } else {
+        raw_attempts
+    }
+    for _ in 0..max_attempts {
+        if rooms.len() >= target {
+            break
+        }
+        let rw = rng.range_i32(min_w.to_i32(), max_w.to_i32()).to_u32()
+        let rh = rng.range_i32(min_h.to_i32(), max_h.to_i32()).to_u32()
+        let max_x = (width - 1u32 - rw).to_i32()
+        let max_y = (height - 1u32 - rh).to_i32()
+        let rx = rng.range_i32(1, max_x)
+        let ry = rng.range_i32(1, max_y)
+        let cand = Room { x: rx, y: ry, w: rw, h: rh }
+        let overlaps = for j in 0..rooms.len() {
+            if cand.intersects_padded(rooms[j], 1) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !overlaps {
+            grid.fill_rect(cand.x, cand.y, cand.w, cand.h, TILE_FLOOR, false)
+            if rooms.len() > 0u64 {
+                let prev = rooms[rooms.len() - 1u64]
+                let (px, py) = prev.center()
+                let (cx, cy) = cand.center()
+                if (rng.next_u64() % 2u64) == 0u64 {
+                    carve_h_corridor(mut grid, px, cx, py)
+                    carve_v_corridor(mut grid, py, cy, cx)
+                } else {
+                    carve_v_corridor(mut grid, py, cy, px)
+                    carve_h_corridor(mut grid, px, cx, cy)
+                }
+            }
+            rooms.push(cand)
+        }
+    }
+    (move grid, move rooms)
+}

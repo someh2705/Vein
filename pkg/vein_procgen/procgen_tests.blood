@@ -1,0 +1,230 @@
+namespace vein_procgen
+
+test "vein_procgen version matches 1.10.0" {
+    assert version() == "1.10.0"
+}
+
+test "Prng is deterministic and diverges across seeds" {
+    let a = Prng.new(123456789u64)
+    let b = Prng.new(123456789u64)
+    let c = Prng.new(987654321u64)
+    let same_other = true
+    for _ in 0..16 {
+        let va = a.next_u64()
+        let vb = b.next_u64()
+        let vc = c.next_u64()
+        assert va == vb
+        if va != vc {
+            same_other = false
+        }
+    }
+    assert !same_other
+}
+
+test "Prng next_f32 stays strictly inside [0.0, 1.0)" {
+    let rng = Prng.new(0xDEADBEEFCAFEBABEu64)
+    let saw_low = false
+    let saw_high = false
+    for _ in 0..512 {
+        let v = rng.next_f32()
+        assert v >= 0.0f32
+        assert v < 1.0f32
+        if v < 0.25f32 {
+            saw_low = true
+        }
+        if v > 0.75f32 {
+            saw_high = true
+        }
+    }
+    assert saw_low
+    assert saw_high
+}
+
+test "Prng range_i32 covers inclusive bounds and handles lo >= hi" {
+    let rng = Prng.new(42u64)
+    assert rng.range_i32(7, 7) == 7
+    assert rng.range_i32(10, -5) == 10
+
+    let saw_lo = false
+    let saw_hi = false
+    for _ in 0..256 {
+        let v = rng.range_i32(-3, 3)
+        assert v >= -3
+        assert v <= 3
+        if v == -3 {
+            saw_lo = true
+        }
+        if v == 3 {
+            saw_hi = true
+        }
+    }
+    assert saw_lo
+    assert saw_hi
+}
+
+test "Prng pick_weighted handles empty, all-zero, single, and skewed weights" {
+    let rng = Prng.new(99u64)
+    let empty: [u32] = []
+    assert rng.pick_weighted(empty) == .None
+
+    let zeros: [u32] = [0u32, 0u32, 0u32]
+    assert rng.pick_weighted(zeros) == .None
+
+    let only_mid: [u32] = [0u32, 5u32, 0u32]
+    for _ in 0..32 {
+        assert rng.pick_weighted(only_mid) == .Some(1u64)
+    }
+
+    let skewed: [u32] = [1u32, 0u32, 99u32]
+    let c0: u64 = 0u64
+    let c1: u64 = 0u64
+    let c2: u64 = 0u64
+    for _ in 0..400 {
+        match rng.pick_weighted(skewed) {
+            .Some(0u64) => { c0 = c0 + 1u64 }
+            .Some(1u64) => { c1 = c1 + 1u64 }
+            .Some(2u64) => { c2 = c2 + 1u64 }
+            _ => { assert false }
+        }
+    }
+    assert c1 == 0u64
+    assert c2 > c0
+    assert c0 + c2 == 400u64
+}
+
+test "noise2d and fbm2d are deterministic, bounded, and vary spatially" {
+    let s: u64 = 2026u64
+    assert noise2d(s, 1.25f32, -3.75f32) == noise2d(s, 1.25f32, -3.75f32)
+    assert fbm2d(s, 1.25f32, -3.75f32, 4u32) == fbm2d(s, 1.25f32, -3.75f32, 4u32)
+    assert fbm2d(s, 0.5f32, 0.5f32, 0u32) == 0.0f32
+
+    let min_n: f32 = 1.0f32
+    let max_n: f32 = 0.0f32
+    let min_f: f32 = 1.0f32
+    let max_f: f32 = 0.0f32
+    for iy in 0..20 {
+        for ix in 0..20 {
+            let x = (ix.to_i32() - 10).to_f32() * 0.37f32
+            let y = (iy.to_i32() - 10).to_f32() * 0.53f32
+            let n = noise2d(s, x, y)
+            let f = fbm2d(s, x, y, 5u32)
+            assert n >= 0.0f32
+            assert n <= 1.0f32
+            assert f >= 0.0f32
+            assert f <= 1.0f32
+            if n < min_n { min_n = n }
+            if n > max_n { max_n = n }
+            if f < min_f { min_f = f }
+            if f > max_f { max_f = f }
+        }
+    }
+    assert max_n > min_n + 0.1f32
+    assert max_f > min_f + 0.05f32
+}
+
+test "Room center and intersects_padded geometry" {
+    let a = Room { x: 2, y: 3, w: 4u32, h: 6u32 }
+    assert a.center() == (4, 6)
+    let adjacent = Room { x: 6, y: 3, w: 3u32, h: 3u32 }
+    assert !a.intersects_padded(adjacent, 0)
+    assert a.intersects_padded(adjacent, 1)
+    assert adjacent.intersects_padded(a, 1)
+    let separated = Room { x: 7, y: 3, w: 3u32, h: 3u32 }
+    assert !a.intersects_padded(separated, 1)
+    assert a.intersects_padded(separated, 2)
+}
+
+test "generate_dungeon is deterministic, keeps border walls, and connects all rooms" {
+    let (g1, r1) = generate_dungeon(777u64, 40u32, 30u32, 10u32)
+    let (g2, r2) = generate_dungeon(777u64, 40u32, 30u32, 10u32)
+    assert g1.width == 40u32
+    assert g1.height == 30u32
+    assert g1.to_ascii() == g2.to_ascii()
+    assert r1.len() == r2.len()
+    assert r1.len() >= 2u64
+    assert r1.len() <= 10u64
+    assert g1.is_fully_connected()
+
+    for i in 0..r1.len() {
+        let rm = r1[i]
+        assert rm == r2[i]
+        let (cx, cy) = rm.center()
+        assert !g1.is_solid(cx, cy)
+        for j in (i + 1u64)..r1.len() {
+            assert !rm.intersects_padded(r1[j], 1)
+        }
+    }
+
+    // Outer 1-tile border must remain solid walls.
+    for x in 0..40 {
+        assert g1.is_solid(x.to_i32(), 0)
+        assert g1.is_solid(x.to_i32(), 29)
+    }
+    for y in 0..30 {
+        assert g1.is_solid(0, y.to_i32())
+        assert g1.is_solid(39, y.to_i32())
+    }
+
+    // Too-small and zero-room inputs return solid, connected grids with no rooms.
+    let (tiny, tiny_rooms) = generate_dungeon(1u64, 2u32, 2u32, 5u32)
+    assert tiny_rooms.len() == 0u64
+    assert tiny.walkable_count() == 0u64
+    assert tiny.is_fully_connected()
+
+    let (empty, empty_rooms) = generate_dungeon(1u64, 20u32, 20u32, 0u32)
+    assert empty_rooms.len() == 0u64
+    assert empty.walkable_count() == 0u64
+    assert empty.is_fully_connected()
+
+    // Minimum interior 3x3 places exactly 1 room at (1, 1, 1, 1).
+    let (min_g, min_rooms) = generate_dungeon(5u64, 3u32, 3u32, 4u32)
+    assert min_rooms.len() == 1u64
+    assert !min_g.is_solid(1, 1)
+    assert min_g.walkable_count() == 1u64
+    assert min_g.is_fully_connected()
+}
+
+test "property: generate_dungeon is always fully connected with solid borders" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let gen_seed = random.uint_span(0u64, 18446744073709551615u64) ^ seed
+    let w = random.uint_span(1u64, 48u64).to_u32()
+    let h = random.uint_span(1u64, 36u64).to_u32()
+    let max_rooms = random.uint_span(0u64, 20u64).to_u32()
+    let (grid, rooms) = generate_dungeon(gen_seed, w, h, max_rooms)
+    assert grid.width == w
+    assert grid.height == h
+    assert rooms.len() <= max_rooms.to_u64()
+    assert grid.is_fully_connected()
+    for i in 0..rooms.len() {
+        let rm = rooms[i]
+        let (cx, cy) = rm.center()
+        assert !grid.is_solid(cx, cy)
+        for j in (i + 1u64)..rooms.len() {
+            assert !rm.intersects_padded(rooms[j], 1)
+        }
+    }
+    for x in 0..w.to_i32() {
+        assert grid.is_solid(x, 0)
+        assert grid.is_solid(x, h.to_i32() - 1)
+    }
+    for y in 0..h.to_i32() {
+        assert grid.is_solid(0, y)
+        assert grid.is_solid(w.to_i32() - 1, y)
+    }
+}
+
+test "property: fbm2d stays within [0.0, 1.0] across arbitrary inputs" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let nseed = random.uint_span(0u64, 18446744073709551615u64) ^ seed
+    let x = random.int_span(-100000, 100000).to_f32() * 0.013f32
+    let y = random.int_span(-100000, 100000).to_f32() * 0.017f32
+    let octaves = random.uint_span(0u64, 24u64).to_u32()
+    let val = fbm2d(nseed, x, y, octaves)
+    assert val >= 0.0f32
+    assert val <= 1.0f32
+    assert val == fbm2d(nseed, x, y, octaves)
+}

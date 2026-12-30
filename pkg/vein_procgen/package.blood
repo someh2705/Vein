@@ -1,0 +1,11 @@
+/// vein_procgen: Deterministic PRNG, 2D value/fBM noise, weighted tables, and connected dungeon generator.
+Package {
+    name: "vein_procgen"
+    version: "1.10.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_tilemap" }
+    ]
+}

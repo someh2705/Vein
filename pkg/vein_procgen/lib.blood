@@ -1,0 +1,4 @@
+namespace vein_procgen
+
+/// Version string for vein_procgen.
+pub fn version() -> str { "1.10.0" }
