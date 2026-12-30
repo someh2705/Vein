@@ -1,0 +1,211 @@
+namespace vein_audio
+
+priv fn seq_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "midi_to_hz matches 12-TET reference pitches" {
+    assert seq_approx_f32(midi_to_hz(69u8), 440.0f32, 1.0e-5f32)
+    assert seq_approx_f32(midi_to_hz(57u8), 220.0f32, 1.0e-5f32)
+    assert seq_approx_f32(midi_to_hz(81u8), 880.0f32, 1.0e-5f32)
+    assert seq_approx_f32(midi_to_hz(45u8), 110.0f32, 1.0e-5f32)
+    assert seq_approx_f32(midi_to_hz(60u8), 261.62555f32, 1.0e-3f32)
+    assert seq_approx_f32(midi_to_hz(72u8), 523.2511f32, 1.0e-3f32)
+    assert seq_approx_f32(midi_to_hz(0u8), 8.175799f32, 1.0e-4f32)
+    assert seq_approx_f32(midi_to_hz(127u8), 12543.854f32, 1.0e-1f32)
+
+    // Octave doubling holds across the MIDI range.
+    for n in 0..115 {
+        let low = midi_to_hz(n.to_u8())
+        let high = midi_to_hz((n + 12).to_u8())
+        assert seq_approx_f32(high, low * 2.0f32, low * 1.0e-5f32)
+    }
+}
+
+test "midi_to_hz is strictly increasing over all u8 notes" {
+    let prev = midi_to_hz(0u8)
+    assert std.f32.is_finite(prev) && prev > 0.0f32
+    for n in 1..256 {
+        let cur = midi_to_hz(n.to_u8())
+        assert std.f32.is_finite(cur)
+        assert cur > prev
+        prev = cur
+    }
+}
+
+test "StepSequencer sanitizes invalid config and computes step duration" {
+    let s1 = StepSequencer.new(120.0f32, 4u32, 16u64)
+    assert seq_approx_f32(s1.step_duration_secs(), 0.125f32, 1.0e-6f32)
+    assert s1.current_step() == 0u64
+    assert s1.loop_count() == 0u32
+
+    let s2 = StepSequencer.new(-60.0f32, 0u32, 8u64)
+    assert seq_approx_f32(s2.step_duration_secs(), 0.5f32, 1.0e-6f32)
+
+    let s3 = StepSequencer.new(std.f32.NAN, 2u32, 8u64)
+    assert seq_approx_f32(s3.step_duration_secs(), 0.25f32, 1.0e-6f32)
+}
+
+test "StepSequencer step wrap-around, multi-track triggering, and reset" {
+    let seq = StepSequencer.new(120.0f32, 4u32, 4u64)
+    let lead = seq.add_track("lead", 0.6f32)
+    let bass = seq.add_track("bass", 0.4f32)
+    assert lead == 0u64
+    assert bass == 1u64
+
+    seq.set_step(lead, 0u64, StepNote.new(69u8, 1.0f32, .Square))
+    seq.set_step(lead, 2u64, StepNote.new(72u8, 0.8f32, .Triangle))
+    seq.set_step(bass, 0u64, StepNote.new(45u8, 0.9f32, .Sine))
+    seq.set_step(bass, 3u64, StepNote.new(50u8, 0.7f32, .Square))
+
+    // Out-of-bounds set_step calls are ignored safely.
+    seq.set_step(99u64, 0u64, StepNote.new(60u8, 1.0f32, .Sine))
+    seq.set_step(lead, 99u64, StepNote.new(60u8, 1.0f32, .Sine))
+
+    let mixer = AudioMixer.new()
+    let step_dt = seq.step_duration_secs()
+
+    // Non-positive and non-finite dt do not advance or trigger.
+    assert seq.advance(0.0f32, mut mixer) == 0u32
+    assert seq.advance(-1.0f32, mut mixer) == 0u32
+    assert seq.advance(std.f32.NAN, mut mixer) == 0u32
+    assert seq.current_step() == 0u64
+    assert seq.loop_count() == 0u32
+
+    // Half step does not trigger yet.
+    assert seq.advance(step_dt * 0.5f32, mut mixer) == 0u32
+    assert seq.current_step() == 0u64
+
+    // Completing step 0 triggers both lead and bass.
+    assert seq.advance(step_dt * 0.5f32, mut mixer) == 2u32
+    assert seq.current_step() == 1u64
+    assert seq.loop_count() == 0u32
+    assert mixer.active_voice_count() == 2u64
+
+    // Step 1 is all rests.
+    assert seq.advance(step_dt, mut mixer) == 0u32
+    assert seq.current_step() == 2u64
+
+    // Step 2 triggers lead only.
+    assert seq.advance(step_dt, mut mixer) == 1u32
+    assert seq.current_step() == 3u64
+
+    // Step 3 triggers bass only and wraps back to step 0, incrementing loop_count.
+    assert seq.advance(step_dt, mut mixer) == 1u32
+    assert seq.current_step() == 0u64
+    assert seq.loop_count() == 1u32
+
+    // Advancing an entire pattern triggers all 4 active notes and loops again.
+    assert seq.advance(step_dt * 4.0f32, mut mixer) == 4u32
+    assert seq.current_step() == 0u64
+    assert seq.loop_count() == 2u32
+
+    seq.reset()
+    assert seq.current_step() == 0u64
+    assert seq.loop_count() == 0u32
+}
+
+test "StepSequencer triggers non-silent PCM probe and respects track mute and Music bus" {
+    let sr = 8000u32
+    let seq = StepSequencer.new(120.0f32, 4u32, 4u64)
+    seq.sample_rate = sr
+    let lead = seq.add_track("lead", 0.7f32)
+    seq.set_step(lead, 0u64, StepNote.new(69u8, 1.0f32, .Square))
+
+    // Active note produces non-silent audio.
+    let mixer = AudioMixer.new()
+    let fired = seq.advance(seq.step_duration_secs(), mut mixer)
+    assert fired == 1u32
+    let probe = render_samples(mut mixer, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !probe.silent
+    assert probe.peak_amplitude > 0.5f32
+    assert std.f32.is_finite(probe.rms)
+
+    // Muting the Music bus silences sequencer output.
+    seq.reset()
+    let muted_bus = AudioMixer.new()
+    muted_bus.set_bus_muted(.Music, true)
+    assert seq.advance(seq.step_duration_secs(), mut muted_bus) == 1u32
+    let silent_probe = render_samples(mut muted_bus, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert silent_probe.silent
+    assert silent_probe.peak_amplitude == 0.0f32
+
+    // Muting the track skips triggering voices.
+    seq.reset()
+    seq.tracks[lead].muted = true
+    let mixer_muted_track = AudioMixer.new()
+    assert seq.advance(seq.step_duration_secs(), mut mixer_muted_track) == 0u32
+    assert mixer_muted_track.active_voice_count() == 0u64
+}
+
+test "StepSequencer handles zero pattern length safely" {
+    let seq = StepSequencer.new(120.0f32, 4u32, 0u64)
+    let t = seq.add_track("empty", 0.5f32)
+    assert t == 0u64
+    let mixer = AudioMixer.new()
+    assert seq.advance(1.0f32, mut mixer) == 0u32
+    assert seq.current_step() == 0u64
+    assert seq.loop_count() == 0u32
+}
+
+test "prop midi_to_hz strictly increasing for random ordered pairs" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let a = random.uint_span(0, 126).to_u8()
+    let delta = random.uint_span(1, 127u64 - a.to_u64()).to_u8()
+    let b = a + delta
+    let ha = midi_to_hz(a)
+    let hb = midi_to_hz(b)
+    assert std.f32.is_finite(ha) && std.f32.is_finite(hb)
+    assert ha > 0.0f32
+    assert hb > ha
+}
+
+test "prop StepSequencer exact step wrap-around and non-silent audio" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let pattern_len = random.uint_span(1, 16)
+    let steps_per_beat = random.uint_span(1, 8).to_u32()
+    let total_steps = random.uint_span(1, 32)
+    let seq = StepSequencer.new(120.0f32, steps_per_beat, pattern_len)
+    seq.sample_rate = 4000u32
+    let t = seq.add_track("chip", 0.5f32)
+
+    let midi = random.uint_span(36, 96).to_u8()
+    for s in 0..pattern_len {
+        seq.set_step(t, s, StepNote.new(midi, 0.8f32, .Square))
+    }
+
+    let mixer = AudioMixer.new()
+    let step_dt = seq.step_duration_secs()
+    let triggered = 0u32
+    for _ in 0..total_steps {
+        triggered = triggered + seq.advance(step_dt, mut mixer)
+    }
+
+    assert triggered == total_steps.to_u32()
+    assert seq.current_step() == (total_steps % pattern_len)
+    assert seq.loop_count() == (total_steps / pattern_len).to_u32()
+
+    let probe = render_samples(mut mixer, 4000u32, 32u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !probe.silent
+    assert probe.peak_amplitude > 0.0f32
+    assert std.f32.is_finite(probe.rms)
+}
