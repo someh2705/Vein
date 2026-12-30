@@ -1,0 +1,187 @@
+namespace vein_ecs
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "timer once lifecycle pause and reset" {
+    let t = Timer.once(1.0f32)
+    assert !t.finished()
+    assert !t.just_finished()
+    assert t.times_finished_this_tick() == 0u32
+    assert approx_f32(t.fraction(), 0.0f32, 0.0001f32)
+    assert approx_f32(t.remaining_secs(), 1.0f32, 0.0001f32)
+
+    t.tick(0.25f32)
+    assert !t.finished()
+    assert !t.just_finished()
+    assert approx_f32(t.elapsed_secs(), 0.25f32, 0.0001f32)
+    assert approx_f32(t.fraction(), 0.25f32, 0.0001f32)
+    assert approx_f32(t.fraction_remaining(), 0.75f32, 0.0001f32)
+
+    // Paused and non-positive ticks do not advance.
+    t.pause()
+    assert t.paused()
+    t.tick(5.0f32)
+    assert !t.finished()
+    assert approx_f32(t.elapsed_secs(), 0.25f32, 0.0001f32)
+    t.unpause()
+    t.tick(-1.0f32)
+    t.tick(0.0f32)
+    t.tick(std.f32.NAN)
+    assert approx_f32(t.elapsed_secs(), 0.25f32, 0.0001f32)
+
+    // Crossing duration finishes cleanly and clamps elapsed/fraction.
+    t.tick(2.0f32)
+    assert t.finished()
+    assert t.just_finished()
+    assert t.times_finished_this_tick() == 1u32
+    assert approx_f32(t.elapsed_secs(), 1.0f32, 0.0001f32)
+    assert approx_f32(t.remaining_secs(), 0.0f32, 0.0001f32)
+    assert approx_f32(t.fraction(), 1.0f32, 0.0001f32)
+
+    // Next tick clears just_finished while remaining finished.
+    t.tick(0.5f32)
+    assert t.finished()
+    assert !t.just_finished()
+    assert t.times_finished_this_tick() == 0u32
+
+    t.reset()
+    assert !t.finished()
+    assert !t.just_finished()
+    assert approx_f32(t.elapsed_secs(), 0.0f32, 0.0001f32)
+    assert approx_f32(t.fraction(), 0.0f32, 0.0001f32)
+}
+
+test "timer repeating wraps multi-cycle ticks and handles zero duration" {
+    let r = Timer.repeating(0.5f32)
+    r.tick(0.3f32)
+    assert !r.finished()
+    assert !r.just_finished()
+    assert approx_f32(r.elapsed_secs(), 0.3f32, 0.0001f32)
+
+    // 0.3 + 1.4 = 1.7 -> 3 wraps, remainder 0.2.
+    r.tick(1.4f32)
+    assert r.finished()
+    assert r.just_finished()
+    assert r.times_finished_this_tick() == 3u32
+    assert approx_f32(r.elapsed_secs(), 0.2f32, 0.0001f32)
+
+    // Subsequent sub-duration tick clears finished/just_finished flags.
+    r.tick(0.1f32)
+    assert !r.finished()
+    assert !r.just_finished()
+    assert r.times_finished_this_tick() == 0u32
+    assert approx_f32(r.elapsed_secs(), 0.3f32, 0.0001f32)
+
+    // Zero-duration timers sanitize cleanly and never produce NaN.
+    let z = Timer.once(-3.0f32)
+    assert z.duration == 0.0f32
+    assert z.fraction() == 0.0f32
+    z.tick(0.016f32)
+    assert z.finished()
+    assert z.just_finished()
+    assert z.fraction() == 1.0f32
+
+    let zr = Timer.repeating(0.0f32)
+    zr.tick(0.016f32)
+    assert zr.finished()
+    assert zr.just_finished()
+    assert zr.fraction() == 1.0f32
+}
+
+test "stopwatch accumulates pauses ignores invalid dt and resets" {
+    let sw = Stopwatch.new()
+    assert approx_f32(sw.elapsed_secs(), 0.0f32, 0.0001f32)
+    assert !sw.paused()
+
+    sw.tick(1.5f32)
+    sw.tick(-2.0f32)
+    sw.tick(std.f32.NAN)
+    assert approx_f32(sw.elapsed_secs(), 1.5f32, 0.0001f32)
+
+    sw.pause()
+    assert sw.paused()
+    sw.tick(4.0f32)
+    assert approx_f32(sw.elapsed_secs(), 1.5f32, 0.0001f32)
+
+    sw.unpause()
+    sw.tick(0.5f32)
+    assert approx_f32(sw.elapsed_secs(), 2.0f32, 0.0001f32)
+
+    sw.reset()
+    assert approx_f32(sw.elapsed_secs(), 0.0f32, 0.0001f32)
+}
+
+test "timer bank set replace tick_all reset remove and clear" {
+    let bank = TimerBank.new()
+    assert bank.count() == 0u64
+    assert !bank.finished("missing")
+    assert !bank.just_finished("missing")
+    assert !bank.reset("missing")
+    assert !bank.remove("missing")
+
+    bank.set("dash", Timer.once(0.4f32))
+    bank.set("spawn", Timer.repeating(0.5f32))
+    assert bank.count() == 2u64
+
+    // Replacing existing key preserves count.
+    bank.set("dash", Timer.once(0.5f32))
+    assert bank.count() == 2u64
+
+    bank.tick_all(0.5f32)
+    assert bank.finished("dash")
+    assert bank.just_finished("dash")
+    assert bank.finished("spawn")
+    assert bank.just_finished("spawn")
+
+    assert bank.reset("dash")
+    assert !bank.finished("dash")
+    assert bank.remove("spawn")
+    assert bank.count() == 1u64
+    assert bank.get("spawn") is .None
+
+    bank.clear()
+    assert bank.count() == 0u64
+}
+
+test "prop timer fraction stays within unit interval for any ticks" (seed: u64, mut random: std.Tape) {
+    let dur = random.uint_span(0, 500).to_f32() / 100.0f32
+    let is_rep = random.uint_span(0, 1) == 1u64
+    let t = if is_rep { Timer.repeating(dur) } else { Timer.once(dur) }
+    let steps = random.uint_span(1, 16)
+
+    for _ in 0u64..steps {
+        let dt = random.uint_span(0, 400).to_f32() / 100.0f32
+        t.tick(dt)
+        let f = t.fraction()
+        let fr = t.fraction_remaining()
+        assert std.f32.is_finite(f)
+        assert f >= 0.0f32 && f <= 1.0f32
+        assert fr >= 0.0f32 && fr <= 1.0f32
+    }
+    let _ = seed
+}
+
+test "prop repeating timer wraps elapsed below duration" (seed: u64, mut random: std.Tape) {
+    let dur = random.uint_span(1, 200).to_f32() / 10.0f32
+    let t = Timer.repeating(dur)
+    let steps = random.uint_span(1, 12)
+
+    for _ in 0u64..steps {
+        let dt = random.uint_span(1, 500).to_f32() / 10.0f32
+        let prev = t.elapsed_secs()
+        t.tick(dt)
+        assert std.f32.is_finite(t.elapsed_secs())
+        assert t.elapsed_secs() >= 0.0f32
+        assert t.elapsed_secs() < dur
+        if prev + dt >= dur {
+            assert t.just_finished()
+            assert t.times_finished_this_tick() >= 1u32
+        } else {
+            assert !t.just_finished()
+            assert t.times_finished_this_tick() == 0u32
+        }
+    }
+    let _ = seed
+}

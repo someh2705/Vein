@@ -1,0 +1,349 @@
+namespace vein_ecs
+
+/// Completion behavior for a `Timer`.
+@derive(Copy, Eq, Show)
+pub enum TimerMode {
+    Once,
+    Repeating,
+}
+
+priv fn sanitize_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 {
+        v
+    } else {
+        0.0f32
+    }
+}
+
+/// Pure, `Copy` countdown timer supporting one-shot and repeating modes.
+@derive(Copy, Show)
+pub struct Timer {
+    pub duration: f32,
+    pub elapsed: f32,
+    pub mode: TimerMode,
+    priv is_paused: bool,
+    priv is_finished: bool,
+    priv is_just_finished: bool,
+    priv times_finished: u32,
+}
+
+/// Creates a one-shot timer that stops once `secs` seconds have elapsed.
+/// Non-positive or non-finite durations are clamped to `0.0`.
+pub fn Timer.once(secs: f32) -> Timer {
+    Timer {
+        duration: sanitize_nonneg(secs),
+        elapsed: 0.0f32,
+        mode: .Once,
+        is_paused: false,
+        is_finished: false,
+        is_just_finished: false,
+        times_finished: 0u32,
+    }
+}
+
+/// Creates a repeating timer that wraps cleanly every `secs` seconds.
+/// Non-positive or non-finite durations are clamped to `0.0`.
+pub fn Timer.repeating(secs: f32) -> Timer {
+    Timer {
+        duration: sanitize_nonneg(secs),
+        elapsed: 0.0f32,
+        mode: .Repeating,
+        is_paused: false,
+        is_finished: false,
+        is_just_finished: false,
+        times_finished: 0u32,
+    }
+}
+
+/// Advances `t` by `dt` seconds.
+///
+/// Clears `just_finished()` and `times_finished_this_tick()` at the start of every call.
+/// Paused timers and non-positive or non-finite `dt` values do not advance elapsed time.
+pub fn Timer.tick(mut t: Timer, dt: f32) {
+    t.is_just_finished = false
+    t.times_finished = 0u32
+    if t.is_paused || !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return
+    }
+    match t.mode {
+        .Once => {
+            if t.is_finished {
+                return
+            }
+            let next = t.elapsed + dt
+            if !std.f32.is_finite(next) || next >= t.duration {
+                t.elapsed = t.duration
+                t.is_finished = true
+                t.is_just_finished = true
+                t.times_finished = 1u32
+            } else {
+                t.elapsed = next
+            }
+        },
+        .Repeating => {
+            if t.duration <= 0.0f32 {
+                t.elapsed = 0.0f32
+                t.is_finished = true
+                t.is_just_finished = true
+                t.times_finished = 1u32
+                return
+            }
+            let total = t.elapsed + dt
+            if !std.f32.is_finite(total) {
+                t.elapsed = 0.0f32
+                t.is_finished = true
+                t.is_just_finished = true
+                t.times_finished = std.u32.MAX
+                return
+            }
+            if total >= t.duration {
+                let cycles_f = std.f32.floor(total / t.duration)
+                let (cycles, rem) = if !std.f32.is_finite(cycles_f) || cycles_f >= 4294967295.0f32 {
+                    (std.u32.MAX, 0.0f32)
+                } else {
+                    let c = cycles_f.to_u32()
+                    let r = total - cycles_f * t.duration
+                    let clamped_r = if r < 0.0f32 || r >= t.duration || !std.f32.is_finite(r) {
+                        0.0f32
+                    } else {
+                        r
+                    }
+                    (if c == 0u32 { 1u32 } else { c }, clamped_r)
+                }
+                t.elapsed = rem
+                t.is_finished = true
+                t.is_just_finished = true
+                t.times_finished = cycles
+            } else {
+                t.elapsed = total
+                t.is_finished = false
+            }
+        },
+    }
+}
+
+/// Returns `true` if `t` finished on the most recent `tick` (or is currently complete for `Once`).
+pub fn Timer.finished(t: Timer) -> bool {
+    t.is_finished
+}
+
+/// Returns `true` only on a `tick` call where `t` reached or crossed its duration.
+pub fn Timer.just_finished(t: Timer) -> bool {
+    t.is_just_finished
+}
+
+/// Returns how many times `t` completed during the most recent `tick` call.
+pub fn Timer.times_finished_this_tick(t: Timer) -> u32 {
+    t.times_finished
+}
+
+/// Returns elapsed seconds stored in `t`.
+pub fn Timer.elapsed_secs(t: Timer) -> f32 {
+    t.elapsed
+}
+
+/// Returns seconds remaining until completion (`0.0` once elapsed reaches duration).
+pub fn Timer.remaining_secs(t: Timer) -> f32 {
+    if t.duration > t.elapsed {
+        t.duration - t.elapsed
+    } else {
+        0.0f32
+    }
+}
+
+/// Returns normalized progress strictly within `[0.0, 1.0]`.
+/// For zero-duration timers, returns `1.0` when finished and `0.0` otherwise.
+pub fn Timer.fraction(t: Timer) -> f32 {
+    if t.duration <= 0.0f32 {
+        return if t.is_finished { 1.0f32 } else { 0.0f32 }
+    }
+    let ratio = t.elapsed / t.duration
+    if !std.f32.is_finite(ratio) || ratio <= 0.0f32 {
+        0.0f32
+    } else if ratio >= 1.0f32 {
+        1.0f32
+    } else {
+        ratio
+    }
+}
+
+/// Returns `1.0 - t.fraction()`, strictly within `[0.0, 1.0]`.
+pub fn Timer.fraction_remaining(t: Timer) -> f32 {
+    1.0f32 - t.fraction()
+}
+
+/// Pauses `t` so future `tick` calls do not advance elapsed time.
+pub fn Timer.pause(mut t: Timer) {
+    t.is_paused = true
+}
+
+/// Resumes `t`.
+pub fn Timer.unpause(mut t: Timer) {
+    t.is_paused = false
+}
+
+/// Returns `true` if `t` is currently paused.
+pub fn Timer.paused(t: Timer) -> bool {
+    t.is_paused
+}
+
+/// Resets elapsed time and completion flags while preserving `duration`, `mode`, and paused state.
+pub fn Timer.reset(mut t: Timer) {
+    t.elapsed = 0.0f32
+    t.is_finished = false
+    t.is_just_finished = false
+    t.times_finished = 0u32
+}
+
+/// Pure, `Copy` monotonic stopwatch that accumulates positive elapsed seconds.
+@derive(Copy, Show)
+pub struct Stopwatch {
+    pub elapsed: f32,
+    priv is_paused: bool,
+}
+
+/// Creates a running stopwatch starting at `0.0` seconds.
+pub fn Stopwatch.new() -> Stopwatch {
+    Stopwatch {
+        elapsed: 0.0f32,
+        is_paused: false,
+    }
+}
+
+/// Advances `s` by `dt` seconds unless paused or `dt` is non-positive/non-finite.
+pub fn Stopwatch.tick(mut s: Stopwatch, dt: f32) {
+    if s.is_paused || !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return
+    }
+    let next = s.elapsed + dt
+    if std.f32.is_finite(next) {
+        s.elapsed = next
+    }
+}
+
+/// Returns total accumulated seconds.
+pub fn Stopwatch.elapsed_secs(s: Stopwatch) -> f32 {
+    s.elapsed
+}
+
+/// Pauses `s`.
+pub fn Stopwatch.pause(mut s: Stopwatch) {
+    s.is_paused = true
+}
+
+/// Resumes `s`.
+pub fn Stopwatch.unpause(mut s: Stopwatch) {
+    s.is_paused = false
+}
+
+/// Returns `true` if `s` is currently paused.
+pub fn Stopwatch.paused(s: Stopwatch) -> bool {
+    s.is_paused
+}
+
+/// Resets elapsed seconds to `0.0` while preserving paused state.
+pub fn Stopwatch.reset(mut s: Stopwatch) {
+    s.elapsed = 0.0f32
+}
+
+priv struct TimerEntry {
+    pub name: str,
+    pub timer: Timer,
+}
+
+/// Named collection of `Timer`s keyed by `str` for cooldowns, buffs, and periodic events.
+pub struct TimerBank {
+    priv entries: Vec<TimerEntry>,
+}
+
+/// Creates an empty `TimerBank`.
+pub fn TimerBank.new() -> TimerBank {
+    TimerBank {
+        entries: Vec.new<TimerEntry>(),
+    }
+}
+
+priv fn TimerBank.find_index(bank: TimerBank, name: str) -> Option<u64> {
+    let count = bank.entries.len()
+    for i in 0u64..count {
+        if bank.entries[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Inserts `timer` under `name`, replacing any existing timer with the same name.
+pub fn TimerBank.set(mut bank: TimerBank, name: str, timer: Timer) {
+    if bank.find_index(name) is .Some(idx) {
+        let slots = bank.entries.view_of_mut()
+        slots[idx].timer = timer
+        return
+    }
+    bank.entries.push(TimerEntry {
+        name: name.clone(),
+        timer,
+    })
+}
+
+/// Advances every stored timer by `dt` seconds.
+pub fn TimerBank.tick_all(mut bank: TimerBank, dt: f32) {
+    let slots = bank.entries.view_of_mut()
+    let count = slots.len()
+    for i in 0u64..count {
+        slots[i].timer.tick(dt)
+    }
+}
+
+/// Returns a copy of the timer named `name`, or `.None` if absent.
+pub fn TimerBank.get(bank: TimerBank, name: str) -> Option<Timer> {
+    let .Some(idx) = bank.find_index(name) else {
+        return .None
+    }
+    .Some(bank.entries[idx].timer)
+}
+
+/// Returns `true` if `name` exists and `finished()` is `true`.
+pub fn TimerBank.finished(bank: TimerBank, name: str) -> bool {
+    match bank.get(name) {
+        .Some(t) => t.finished(),
+        .None => false,
+    }
+}
+
+/// Returns `true` if `name` exists and `just_finished()` is `true`.
+pub fn TimerBank.just_finished(bank: TimerBank, name: str) -> bool {
+    match bank.get(name) {
+        .Some(t) => t.just_finished(),
+        .None => false,
+    }
+}
+
+/// Resets the timer named `name` if present. Returns `true` if found.
+pub fn TimerBank.reset(mut bank: TimerBank, name: str) -> bool {
+    let .Some(idx) = bank.find_index(name) else {
+        return false
+    }
+    let slots = bank.entries.view_of_mut()
+    slots[idx].timer.reset()
+    true
+}
+
+/// Removes the timer named `name` via swap-remove. Returns `true` if found.
+pub fn TimerBank.remove(mut bank: TimerBank, name: str) -> bool {
+    let .Some(idx) = bank.find_index(name) else {
+        return false
+    }
+    let _ = bank.entries.swap_remove(idx) catch { std.NotFound => return false }
+    true
+}
+
+/// Returns the number of named timers stored in `bank`.
+pub fn TimerBank.count(bank: TimerBank) -> u64 {
+    bank.entries.len()
+}
+
+/// Removes all timers from `bank`.
+pub fn TimerBank.clear(mut bank: TimerBank) {
+    bank.entries.clear()
+}
