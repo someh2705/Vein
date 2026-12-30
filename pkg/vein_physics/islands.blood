@@ -1,0 +1,343 @@
+namespace vein_physics
+
+/// Sentinel island ID assigned to static bodies and out-of-bounds queries.
+pub const ISLAND_NONE: u64 = std.u64.MAX
+
+/// Sleep threshold configuration for `IslandTracker`.
+@derive(Copy, Show)
+pub struct SleepConfig {
+    pub lin_vel_sq_thresh: f32,
+    pub time_to_sleep: f32,
+}
+
+/// Reusable array-backed Union-Find sleeping-island tracker for `RigidBody2D.SoA`.
+///
+/// Static bodies act as island terminators and never merge dynamic islands across floors or walls.
+/// All internal buffers are retained across steps via `reset_edges` for zero per-frame allocations
+/// after warm-up.
+pub struct IslandTracker {
+    priv parent: Vec<u64>,
+    priv rank: Vec<u8>,
+    priv is_static: Vec<bool>,
+    priv sleeping: Vec<bool>,
+    priv sleep_timer: Vec<f32>,
+    priv wake_flag: Vec<bool>,
+    priv island_id: Vec<u64>,
+    priv root_to_island: Vec<u64>,
+    priv island_active: Vec<bool>,
+    priv island_has_awake: Vec<bool>,
+    priv island_ready: Vec<bool>,
+    priv island_count: u64,
+}
+
+priv fn isl_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 { v } else { 0.0f32 }
+}
+
+/// Returns default sleep parameters (`lin_vel_sq_thresh = 0.04`, `time_to_sleep = 0.5s`).
+pub fn SleepConfig.default_config() -> SleepConfig {
+    SleepConfig {
+        lin_vel_sq_thresh: 0.04f32,
+        time_to_sleep: 0.5f32,
+    }
+}
+
+/// Creates a `SleepConfig` with negative/non-finite thresholds sanitized to `0.0`.
+pub fn SleepConfig.new(lin_vel_sq_thresh: f32, time_to_sleep: f32) -> SleepConfig {
+    SleepConfig {
+        lin_vel_sq_thresh: isl_nonneg(lin_vel_sq_thresh),
+        time_to_sleep: isl_nonneg(time_to_sleep),
+    }
+}
+
+/// Creates an empty `IslandTracker`.
+pub fn IslandTracker.new() -> IslandTracker {
+    IslandTracker {
+        parent: Vec.new<u64>(),
+        rank: Vec.new<u8>(),
+        is_static: Vec.new<bool>(),
+        sleeping: Vec.new<bool>(),
+        sleep_timer: Vec.new<f32>(),
+        wake_flag: Vec.new<bool>(),
+        island_id: Vec.new<u64>(),
+        root_to_island: Vec.new<u64>(),
+        island_active: Vec.new<bool>(),
+        island_has_awake: Vec.new<bool>(),
+        island_ready: Vec.new<bool>(),
+        island_count: 0u64,
+    }
+}
+
+/// Returns the number of tracked bodies.
+pub fn IslandTracker.body_count(tracker: IslandTracker) -> u64 {
+    tracker.parent.len()
+}
+
+/// Returns the number of dynamic islands computed by the most recent `update_sleep`.
+pub fn IslandTracker.island_count(tracker: IslandTracker) -> u64 {
+    tracker.island_count
+}
+
+/// Returns `true` if body `idx` is currently asleep (`false` for static or out-of-bounds).
+pub fn IslandTracker.is_sleeping(tracker: IslandTracker, idx: u64) -> bool {
+    if idx >= tracker.sleeping.len() || tracker.is_static[idx] {
+        return false
+    }
+    tracker.sleeping[idx]
+}
+
+/// Returns the compact island ID assigned to `idx`, or `ISLAND_NONE` for static/out-of-bounds.
+pub fn IslandTracker.island_of(tracker: IslandTracker, idx: u64) -> u64 {
+    if idx >= tracker.island_id.len() || tracker.is_static[idx] {
+        return ISLAND_NONE
+    }
+    tracker.island_id[idx]
+}
+
+/// Returns the accumulated rest timer for `idx` (`0.0` for static/out-of-bounds).
+pub fn IslandTracker.sleep_timer_of(tracker: IslandTracker, idx: u64) -> f32 {
+    if idx >= tracker.sleep_timer.len() || tracker.is_static[idx] {
+        return 0.0f32
+    }
+    tracker.sleep_timer[idx]
+}
+
+/// Returns `true` if `idx` is marked static (`false` if out-of-bounds).
+pub fn IslandTracker.is_static_body(tracker: IslandTracker, idx: u64) -> bool {
+    if idx >= tracker.is_static.len() {
+        return false
+    }
+    tracker.is_static[idx]
+}
+
+/// Returns the count of sleeping dynamic bodies.
+pub fn IslandTracker.sleeping_count(tracker: IslandTracker) -> u64 {
+    let total = 0u64
+    for i in 0u64..tracker.sleeping.len() {
+        if !tracker.is_static[i] && tracker.sleeping[i] {
+            total = total + 1u64
+        }
+    }
+    total
+}
+
+/// Resets union-find edges for `count` bodies while preserving `is_static`, `sleeping`,
+/// `sleep_timer`, and `wake_flag` across frames (reuses buffer capacity).
+pub fn IslandTracker.reset_edges(mut tracker: IslandTracker, count: u64) {
+    let cur = tracker.parent.len()
+    while cur < count {
+        tracker.parent.push(cur)
+        tracker.rank.push(0u8)
+        tracker.is_static.push(false)
+        tracker.sleeping.push(false)
+        tracker.sleep_timer.push(0.0f32)
+        tracker.wake_flag.push(false)
+        tracker.island_id.push(ISLAND_NONE)
+        tracker.root_to_island.push(ISLAND_NONE)
+        tracker.island_active.push(false)
+        tracker.island_has_awake.push(false)
+        tracker.island_ready.push(true)
+        cur = cur + 1u64
+    }
+    while tracker.parent.len() > count {
+        let _ = tracker.parent.pop() ?? 0u64
+        let _ = tracker.rank.pop() ?? 0u8
+        let _ = tracker.is_static.pop() ?? false
+        let _ = tracker.sleeping.pop() ?? false
+        let _ = tracker.sleep_timer.pop() ?? 0.0f32
+        let _ = tracker.wake_flag.pop() ?? false
+        let _ = tracker.island_id.pop() ?? ISLAND_NONE
+        let _ = tracker.root_to_island.pop() ?? ISLAND_NONE
+        let _ = tracker.island_active.pop() ?? false
+        let _ = tracker.island_has_awake.pop() ?? false
+        let _ = tracker.island_ready.pop() ?? true
+    }
+    for i in 0u64..count {
+        tracker.parent[i] = i
+        tracker.rank[i] = 0u8
+        tracker.island_id[i] = ISLAND_NONE
+        tracker.root_to_island[i] = ISLAND_NONE
+        tracker.island_active[i] = false
+        tracker.island_has_awake[i] = false
+        tracker.island_ready[i] = true
+    }
+    tracker.island_count = 0u64
+}
+
+/// Marks body `idx` static or dynamic. Static bodies never sleep and never merge islands.
+///
+/// Call `set_static` / `sync_static_from_soa` after `reset_edges` and **before** `union` each step
+/// so a newly-static body cannot become the union-find root of dynamic bodies.
+pub fn IslandTracker.set_static(mut tracker: IslandTracker, idx: u64, static_flag: bool) {
+    if idx >= tracker.is_static.len() {
+        return
+    }
+    tracker.is_static[idx] = static_flag
+    if static_flag {
+        tracker.sleeping[idx] = false
+        tracker.sleep_timer[idx] = 0.0f32
+        tracker.wake_flag[idx] = false
+        tracker.island_id[idx] = ISLAND_NONE
+    }
+}
+
+/// Synchronizes static flags from `RigidBody2D.SoA` (`inv_mass <= 0.0` or non-finite -> static).
+///
+/// Call **before** `union` each step so dynamic pairs never merge through a newly-static body.
+pub fn IslandTracker.sync_static_from_soa(mut tracker: IslandTracker, bodies: RigidBody2D.SoA) {
+    let cols = bodies.view_of()
+    let n = tracker.parent.len()
+    let bn = bodies.len()
+    let limit = if n < bn { n } else { bn }
+    for i in 0u64..limit {
+        let im = cols.inv_mass[i]
+        let is_st = !std.f32.is_finite(im) || im <= 0.0f32
+        tracker.set_static(i, is_st)
+    }
+}
+
+/// Marks dynamic body `idx` to wake its entire island and reset all member rest timers on `update_sleep`.
+pub fn IslandTracker.wake(mut tracker: IslandTracker, idx: u64) {
+    if idx >= tracker.parent.len() || tracker.is_static[idx] {
+        return
+    }
+    tracker.wake_flag[idx] = true
+    tracker.sleeping[idx] = false
+    tracker.sleep_timer[idx] = 0.0f32
+}
+
+/// Returns the union-find root of `idx` using iterative path halving (`ISLAND_NONE` if OOB).
+pub fn IslandTracker.find(mut tracker: IslandTracker, idx: u64) -> u64 {
+    if idx >= tracker.parent.len() {
+        return ISLAND_NONE
+    }
+    let x = idx
+    while tracker.parent[x] != x {
+        let p = tracker.parent[x]
+        tracker.parent[x] = tracker.parent[p]
+        x = tracker.parent[x]
+    }
+    x
+}
+
+/// Unions dynamic bodies `a` and `b` by rank.
+///
+/// Strict no-op returning `false` if `a == b`, out-of-bounds, or either body is static (preventing
+/// dynamic islands from merging through shared static floors or walls).
+pub fn IslandTracker.union(mut tracker: IslandTracker, a: u64, b: u64) -> bool {
+    let n = tracker.parent.len()
+    if a == b || a >= n || b >= n {
+        return false
+    }
+    // Check static terminators before calling `find`.
+    if tracker.is_static[a] || tracker.is_static[b] {
+        return false
+    }
+    let ra = tracker.find(a)
+    let rb = tracker.find(b)
+    if ra == rb {
+        return false
+    }
+    if tracker.rank[ra] < tracker.rank[rb] {
+        tracker.parent[ra] = rb
+    } else if tracker.rank[ra] > tracker.rank[rb] {
+        tracker.parent[rb] = ra
+    } else {
+        tracker.parent[rb] = ra
+        tracker.rank[ra] = tracker.rank[ra] + 1u8
+    }
+    true
+}
+
+/// Computes compact deterministic island IDs and updates sleep/wake states using post-step velocities.
+///
+/// `is_static` is strictly owned by `set_static` / `sync_static_from_soa` (call before `union`).
+/// Bodies with index `>= bodies.len()` are skipped and receive `ISLAND_NONE`. When
+/// `cfg.time_to_sleep == 0.0`, resting bodies sleep on the first step.
+///
+/// Uses three per-root flags (`island_active`, `island_has_awake`, `island_ready`):
+/// - When `island_active[r]` (any member moving above threshold or explicitly woken): wakes all
+///   dynamic members and resets their `sleep_timer` to `0.0`.
+/// - Else when `island_ready[r]` (every member at rest for `>= time_to_sleep`): sleeps all members.
+/// - Else when `island_has_awake[r]`: wakes sleeping members immediately without wiping resting timers.
+///
+/// Non-positive or non-finite `dt` is a safe no-op.
+pub fn IslandTracker.update_sleep(
+    mut tracker: IslandTracker,
+    bodies: RigidBody2D.SoA,
+    dt: f32,
+    cfg: SleepConfig,
+) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return
+    }
+    let n = tracker.parent.len()
+    let lin_thresh = isl_nonneg(cfg.lin_vel_sq_thresh)
+    let tts = isl_nonneg(cfg.time_to_sleep)
+    let cols = bodies.view_of()
+    let bn = bodies.len()
+
+    for i in 0u64..n {
+        tracker.island_id[i] = ISLAND_NONE
+        tracker.root_to_island[i] = ISLAND_NONE
+        tracker.island_active[i] = false
+        tracker.island_has_awake[i] = false
+        tracker.island_ready[i] = true
+    }
+
+    // Pass 1: accumulate per-body timers and aggregate root-level island flags.
+    for i in 0u64..n {
+        if tracker.is_static[i] || i >= bn {
+            tracker.sleeping[i] = false
+            tracker.sleep_timer[i] = 0.0f32
+            tracker.wake_flag[i] = false
+            continue
+        }
+
+        let vx = cols.vx[i]
+        let vy = cols.vy[i]
+        let speed_sq = vx * vx + vy * vy
+
+        let r = tracker.find(i)
+        let is_active = !std.f32.is_finite(speed_sq) || speed_sq > lin_thresh || tracker.wake_flag[i]
+        if is_active {
+            tracker.sleep_timer[i] = 0.0f32
+            tracker.island_active[r] = true
+        } else {
+            let next_t = tracker.sleep_timer[i] + dt
+            tracker.sleep_timer[i] = if std.f32.is_finite(next_t) && next_t < tts { next_t } else { tts }
+        }
+        tracker.wake_flag[i] = false
+
+        if !tracker.sleeping[i] {
+            tracker.island_has_awake[r] = true
+        }
+        if tracker.sleep_timer[i] < tts {
+            tracker.island_ready[r] = false
+        }
+    }
+
+    // Pass 2: assign compact island IDs in ascending body order and apply sleep/wake transitions.
+    let next_island = 0u64
+    for i in 0u64..n {
+        if tracker.is_static[i] || i >= bn {
+            continue
+        }
+        let r = tracker.find(i)
+        if tracker.root_to_island[r] == ISLAND_NONE {
+            tracker.root_to_island[r] = next_island
+            next_island = next_island + 1u64
+        }
+        tracker.island_id[i] = tracker.root_to_island[r]
+
+        if tracker.island_active[r] {
+            tracker.sleeping[i] = false
+            tracker.sleep_timer[i] = 0.0f32
+        } else if tracker.island_ready[r] {
+            tracker.sleeping[i] = true
+        } else if tracker.island_has_awake[r] {
+            tracker.sleeping[i] = false
+        }
+    }
+    tracker.island_count = next_island
+}

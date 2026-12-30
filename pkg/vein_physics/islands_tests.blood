@@ -1,0 +1,233 @@
+namespace vein_physics
+
+priv fn isl_make_bodies(count: u64, static_mask: Vec<bool>) -> RigidBody2D.SoA {
+    let soa = RigidBody2D.SoA.new()
+    for i in 0u64..count {
+        if static_mask[i] {
+            soa.push(RigidBody2D.static_body(0.0f32, 0.0f32, 0.0f32))
+        } else {
+            soa.push(RigidBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+        }
+    }
+    soa
+}
+
+test "static floor never merges two dynamic bodies into one island" {
+    let soa = RigidBody2D.SoA.new()
+    soa.push(RigidBody2D.static_body(0.0f32, 0.0f32, 0.0f32))
+    soa.push(RigidBody2D.dynamic(-2.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    soa.push(RigidBody2D.dynamic(2.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+
+    let tracker = IslandTracker.new()
+    tracker.reset_edges(3u64)
+    tracker.sync_static_from_soa(soa)
+
+    // Floor contacts must return false and never merge dynamic bodies 1 and 2.
+    assert !tracker.union(0u64, 1u64)
+    assert !tracker.union(2u64, 0u64)
+    assert !tracker.union(0u64, 0u64)
+    assert !tracker.union(1u64, 99u64)
+
+    tracker.update_sleep(soa, 0.1f32, SleepConfig.default_config())
+    assert tracker.island_of(0u64) == ISLAND_NONE
+    assert !tracker.is_sleeping(0u64)
+    assert tracker.island_of(1u64) != ISLAND_NONE
+    assert tracker.island_of(2u64) != ISLAND_NONE
+    assert tracker.island_of(1u64) != tracker.island_of(2u64)
+    assert tracker.island_count() == 2u64
+}
+
+test "resting pair sleeps after ceil time_to_sleep and waking one wakes whole chain" {
+    let soa = RigidBody2D.SoA.new()
+    soa.push(RigidBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    soa.push(RigidBody2D.dynamic(1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    soa.push(RigidBody2D.dynamic(2.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+
+    let cfg = SleepConfig.new(0.04f32, 0.5f32)
+    let tracker = IslandTracker.new()
+
+    // 3 steps of 0.2s = 0.6s >= 0.5s -> whole chain sleeps cleanly without timer wipe.
+    for step in 0u64..3u64 {
+        tracker.reset_edges(3u64)
+        assert tracker.union(0u64, 1u64)
+        assert tracker.union(1u64, 2u64)
+        tracker.update_sleep(soa, 0.2f32, cfg)
+        if step < 2u64 {
+            assert tracker.sleeping_count() == 0u64
+            assert tracker.sleep_timer_of(0u64) > 0.0f32
+        }
+    }
+    assert tracker.sleeping_count() == 3u64
+    assert tracker.island_count() == 1u64
+    assert tracker.island_of(0u64) == tracker.island_of(1u64)
+    assert tracker.island_of(1u64) == tracker.island_of(2u64)
+
+    // Waking body 2 wakes all three and resets all timers to 0.0.
+    tracker.reset_edges(3u64)
+    assert tracker.union(0u64, 1u64)
+    assert tracker.union(1u64, 2u64)
+    tracker.wake(2u64)
+    tracker.update_sleep(soa, 0.2f32, cfg)
+    assert tracker.sleeping_count() == 0u64
+    assert tracker.sleep_timer_of(0u64) == 0.0f32
+    assert tracker.sleep_timer_of(1u64) == 0.0f32
+    assert tracker.sleep_timer_of(2u64) == 0.0f32
+
+    // Removing contact splits chain cleanly into two islands on the next step.
+    tracker.reset_edges(3u64)
+    assert tracker.union(0u64, 1u64)
+    tracker.update_sleep(soa, 0.2f32, cfg)
+    assert tracker.island_count() == 2u64
+    assert tracker.island_of(0u64) == tracker.island_of(1u64)
+    assert tracker.island_of(2u64) != tracker.island_of(0u64)
+}
+
+test "awake resting neighbor wakes sleeping partner without wiping its own timer" {
+    let soa = RigidBody2D.SoA.new()
+    soa.push(RigidBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    soa.push(RigidBody2D.dynamic(2.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+
+    let cfg = SleepConfig.new(0.04f32, 0.5f32)
+    let tracker = IslandTracker.new()
+
+    // Put body 0 to sleep by itself; body 1 stays awake with timer 0.0.
+    tracker.reset_edges(2u64)
+    tracker.set_static(1u64, true)
+    tracker.update_sleep(soa, 0.6f32, cfg)
+    assert tracker.is_sleeping(0u64)
+    tracker.set_static(1u64, false)
+
+    // Now union sleeping body 0 with awake-at-rest body 1: body 0 wakes, body 1 timer advances!
+    tracker.reset_edges(2u64)
+    assert tracker.union(0u64, 1u64)
+    tracker.update_sleep(soa, 0.2f32, cfg)
+    assert !tracker.is_sleeping(0u64)
+    assert !tracker.is_sleeping(1u64)
+    assert std.f32.abs(tracker.sleep_timer_of(1u64) - 0.2f32) <= 1.0e-5f32
+
+    // Non-positive and NaN dt are safe no-ops.
+    let nan = 0.0f32 / 0.0f32
+    tracker.update_sleep(soa, 0.0f32, cfg)
+    tracker.update_sleep(soa, -1.0f32, cfg)
+    tracker.update_sleep(soa, nan, cfg)
+    assert std.f32.abs(tracker.sleep_timer_of(1u64) - 0.2f32) <= 1.0e-5f32
+}
+
+test "prop IslandTracker matches BFS connected components and find is idempotent" (seed: u64, mut random: std.Tape) {
+    let n = random.uint_span(2, 14)
+    let static_mask = Vec.new<bool>()
+    for _ in 0u64..n {
+        static_mask.push(random.uint_span(0, 3) == 0u64)
+    }
+    let soa = isl_make_bodies(n, static_mask)
+    let tracker = IslandTracker.new()
+    tracker.reset_edges(n)
+    tracker.sync_static_from_soa(soa)
+
+    // Build random undirected edge list for BFS reference.
+    let edges_a = Vec.new<u64>()
+    let edges_b = Vec.new<u64>()
+    let e_count = random.uint_span(0, n * 2u64)
+    for _ in 0u64..e_count {
+        let a = random.uint_span(0, n - 1u64)
+        let b = random.uint_span(0, n - 1u64)
+        let merged = tracker.union(a, b)
+        if static_mask[a] || static_mask[b] || a == b {
+            assert !merged
+        } else {
+            edges_a.push(a)
+            edges_b.push(b)
+        }
+    }
+
+    tracker.update_sleep(soa, 0.1f32, SleepConfig.default_config())
+
+    // Verify find idempotence and exact parity with BFS connected components.
+    for i in 0u64..n {
+        if static_mask[i] {
+            assert tracker.island_of(i) == ISLAND_NONE
+            continue
+        }
+        let r1 = tracker.find(i)
+        let r2 = tracker.find(r1)
+        assert r1 == r2
+
+        // BFS from i over dynamic edges.
+        let visited = Vec.with_capacity<bool>(n)
+        for _ in 0u64..n { visited.push(false) }
+        let queue = Vec.new<u64>()
+        visited[i] = true
+        queue.push(i)
+        let head = 0u64
+        while head < queue.len() {
+            let cur = queue[head]
+            head = head + 1u64
+            for ei in 0u64..edges_a.len() {
+                if edges_a[ei] == cur && !visited[edges_b[ei]] {
+                    visited[edges_b[ei]] = true
+                    queue.push(edges_b[ei])
+                } else if edges_b[ei] == cur && !visited[edges_a[ei]] {
+                    visited[edges_a[ei]] = true
+                    queue.push(edges_a[ei])
+                }
+            }
+        }
+        for j in 0u64..n {
+            if static_mask[j] { continue }
+            let same_island = tracker.island_of(i) == tracker.island_of(j)
+            assert same_island == visited[j]
+        }
+    }
+}
+
+test "velocity wake NaN wake zero time_to_sleep OOB body skip and grow-shrink-grow" {
+    let soa = RigidBody2D.SoA.new()
+    soa.push(RigidBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    soa.push(RigidBody2D.dynamic(1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+
+    let tracker = IslandTracker.new()
+    // Zero time_to_sleep sleeps resting bodies on step 1.
+    let zero_cfg = SleepConfig.new(0.04f32, 0.0f32)
+    tracker.reset_edges(2u64)
+    assert tracker.union(0u64, 1u64)
+    tracker.update_sleep(soa, 0.016f32, zero_cfg)
+    assert tracker.sleeping_count() == 2u64
+
+    // Velocity-driven wake: moving body 1 wakes sleeping partner 0 and resets timers.
+    let cfg = SleepConfig.new(0.04f32, 0.5f32)
+    let cols = soa.view_of_mut()
+    cols.vx[1u64] = 1.0f32
+    tracker.reset_edges(2u64)
+    assert tracker.union(0u64, 1u64)
+    tracker.update_sleep(soa, 0.1f32, cfg)
+    assert tracker.sleeping_count() == 0u64
+    assert tracker.sleep_timer_of(0u64) == 0.0f32
+    assert tracker.sleep_timer_of(1u64) == 0.0f32
+
+    // Non-finite velocity wakes the island and keeps sleep_timer at 0.0.
+    let nan = 0.0f32 / 0.0f32
+    let cols2 = soa.view_of_mut()
+    cols2.vx[1u64] = nan
+    tracker.reset_edges(2u64)
+    assert tracker.union(0u64, 1u64)
+    tracker.update_sleep(soa, 0.1f32, cfg)
+    assert tracker.sleeping_count() == 0u64
+    assert tracker.sleep_timer_of(0u64) == 0.0f32
+
+    // Bodies past bodies.len() are skipped with ISLAND_NONE and never sleep.
+    let cols3 = soa.view_of_mut()
+    cols3.vx[1u64] = 0.0f32
+    tracker.reset_edges(4u64)
+    tracker.update_sleep(soa, 1.0f32, cfg)
+    assert tracker.island_of(2u64) == ISLAND_NONE
+    assert tracker.island_of(3u64) == ISLAND_NONE
+    assert !tracker.is_sleeping(2u64)
+
+    // Grow -> shrink -> grow yields clean defaults.
+    tracker.set_static(3u64, true)
+    tracker.reset_edges(1u64)
+    tracker.reset_edges(4u64)
+    assert !tracker.is_static_body(3u64)
+    assert !tracker.is_sleeping(3u64)
+    assert tracker.sleep_timer_of(3u64) == 0.0f32
+}
