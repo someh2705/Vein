@@ -1,0 +1,206 @@
+namespace vein_procgen
+
+priv const BIOME_WATER_MAX: f32 = 0.30f32
+priv const BIOME_SAND_MAX: f32 = 0.38f32
+priv const BIOME_GRASS_MAX: f32 = 0.62f32
+priv const BIOME_FOREST_MAX: f32 = 0.76f32
+priv const BIOME_ROCK_MAX: f32 = 0.88f32
+
+priv fn terrain_clamp01(v: f32) -> f32 {
+    if v > 0.0f32 {
+        if v < 1.0f32 {
+            v
+        } else {
+            1.0f32
+        }
+    } else {
+        0.0f32
+    }
+}
+
+priv fn terrain_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v > lo {
+        if v < hi {
+            v
+        } else {
+            hi
+        }
+    } else {
+        lo
+    }
+}
+
+priv fn terrain_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+priv fn terrain_cell_count(width: u32, height: u32) -> u64 {
+    width.to_u64() * height.to_u64()
+}
+
+priv fn terrain_cell_index(width: u32, x: u32, y: u32) -> u64 {
+    y.to_u64() * width.to_u64() + x.to_u64()
+}
+
+/// Terrain biome classification derived from normalized height in `[0.0, 1.0]`.
+@derive(Copy, Eq, Show)
+pub enum Biome {
+    Water,
+    Sand,
+    Grass,
+    Forest,
+    Rock,
+    Snow,
+}
+
+/// Classifies a height value into one of six ordered terrain biomes.
+///
+/// Thresholds: `< 0.30` Water, `< 0.38` Sand, `< 0.62` Grass,
+/// `< 0.76` Forest, `< 0.88` Rock, otherwise Snow.
+pub fn classify_biome(height: f32) -> Biome {
+    let h = terrain_clamp01(height)
+    if h < BIOME_WATER_MAX {
+        .Water
+    } else if h < BIOME_SAND_MAX {
+        .Sand
+    } else if h < BIOME_GRASS_MAX {
+        .Grass
+    } else if h < BIOME_FOREST_MAX {
+        .Forest
+    } else if h < BIOME_ROCK_MAX {
+        .Rock
+    } else {
+        .Snow
+    }
+}
+
+/// Dense 2D procedural heightmap storing normalized elevations in `[0.0, 1.0]`.
+pub struct Heightmap {
+    pub width: u32,
+    pub height: u32,
+    priv heights: Vec<f32>,
+}
+
+/// Generates a deterministic heightmap using multi-octave `fbm2d` noise.
+///
+/// Non-positive or NaN `scale` values safely fall back to `1.0`.
+/// Zero `width` or `height` returns an empty heightmap with no allocations.
+pub fn generate_heightmap(
+    seed: u64,
+    width: u32,
+    height: u32,
+    scale: f32,
+    octaves: u32,
+) -> Heightmap {
+    if width == 0u32 || height == 0u32 {
+        return Heightmap {
+            width,
+            height,
+            heights: Vec.new<f32>(),
+        }
+    }
+    let safe_scale = if scale > 0.0f32 {
+        scale
+    } else {
+        1.0f32
+    }
+    let count = terrain_cell_count(width, height)
+    let heights = Vec.with_capacity<f32>(count)
+    for y in 0..height {
+        let fy = y.to_f32() / safe_scale
+        for x in 0..width {
+            let fx = x.to_f32() / safe_scale
+            let sample = fbm2d(seed, fx, fy, octaves)
+            heights.push(terrain_clamp01(sample))
+        }
+    }
+    Heightmap {
+        width,
+        height,
+        heights: move heights,
+    }
+}
+
+/// Returns the elevation at `(x, y)`, or `0.0` when out of bounds.
+pub fn Heightmap.get(hm: Heightmap, x: u32, y: u32) -> f32 {
+    if x >= hm.width || y >= hm.height {
+        return 0.0f32
+    }
+    let idx = terrain_cell_index(hm.width, x, y)
+    hm.heights[idx]
+}
+
+/// Samples the heightmap with clamped bilinear interpolation in `[0.0, 1.0]`.
+///
+/// Returns `0.0` when the heightmap is empty.
+pub fn Heightmap.sample_bilinear(hm: Heightmap, fx: f32, fy: f32) -> f32 {
+    if hm.width == 0u32 || hm.height == 0u32 {
+        return 0.0f32
+    }
+    let max_x = (hm.width - 1u32).to_f32()
+    let max_y = (hm.height - 1u32).to_f32()
+    let cx = terrain_clamp_f32(fx, 0.0f32, max_x)
+    let cy = terrain_clamp_f32(fy, 0.0f32, max_y)
+    let flx = std.f32.floor(cx)
+    let fly = std.f32.floor(cy)
+    let x0 = flx.to_u32()
+    let y0 = fly.to_u32()
+    let x1 = if x0 + 1u32 < hm.width {
+        x0 + 1u32
+    } else {
+        x0
+    }
+    let y1 = if y0 + 1u32 < hm.height {
+        y0 + 1u32
+    } else {
+        y0
+    }
+    let tx = terrain_clamp01(cx - flx)
+    let ty = terrain_clamp01(cy - fly)
+    let v00 = hm.get(x0, y0)
+    let v10 = hm.get(x1, y0)
+    let v01 = hm.get(x0, y1)
+    let v11 = hm.get(x1, y1)
+    let top = v00 + (v10 - v00) * tx
+    let bot = v01 + (v11 - v01) * tx
+    terrain_clamp01(top + (bot - top) * ty)
+}
+
+/// Applies one 3x3 clamped box-blur pass to smooth terrain transitions.
+pub fn Heightmap.smooth_pass(mut hm: Heightmap) {
+    if hm.width == 0u32 || hm.height == 0u32 {
+        return
+    }
+    let w = hm.width.to_i64()
+    let h = hm.height.to_i64()
+    let count = terrain_cell_count(hm.width, hm.height)
+    let next = Vec.with_capacity<f32>(count)
+    for y in 0..h {
+        for x in 0..w {
+            let sum: f32 = 0.0f32
+            for dy in 0..3 {
+                let ny = terrain_clamp_i64(y + dy.to_i64() - 1, 0, h - 1)
+                let row_off = ny.to_u64() * hm.width.to_u64()
+                for dx in 0..3 {
+                    let nx = terrain_clamp_i64(x + dx.to_i64() - 1, 0, w - 1)
+                    sum = sum + hm.heights[row_off + nx.to_u64()]
+                }
+            }
+            next.push(terrain_clamp01(sum / 9.0f32))
+        }
+    }
+    hm.heights = move next
+}
+
+/// Returns the biome classification for cell `(x, y)`.
+///
+/// Out-of-bounds coordinates read elevation `0.0` and classify as `Biome.Water`.
+pub fn Heightmap.biome_at(hm: Heightmap, x: u32, y: u32) -> Biome {
+    classify_biome(hm.get(x, y))
+}

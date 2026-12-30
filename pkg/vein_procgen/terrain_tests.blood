@@ -1,0 +1,198 @@
+namespace vein_procgen
+
+priv fn terrain_test_approx(a: f32, b: f32, eps: f32) -> bool {
+    let diff = a - b
+    let abs_diff = if diff < 0.0f32 {
+        -diff
+    } else {
+        diff
+    }
+    abs_diff <= eps
+}
+
+priv fn terrain_test_make_2x2(v00: f32, v10: f32, v01: f32, v11: f32) -> Heightmap {
+    let heights = Vec.with_capacity<f32>(4u64)
+    heights.push(v00)
+    heights.push(v10)
+    heights.push(v01)
+    heights.push(v11)
+    Heightmap {
+        width: 2u32,
+        height: 2u32,
+        heights: move heights,
+    }
+}
+
+priv fn terrain_test_make_spike_3x3(peak: f32) -> Heightmap {
+    let heights = Vec.with_capacity<f32>(9u64)
+    for i in 0..9 {
+        if i == 4 {
+            heights.push(peak)
+        } else {
+            heights.push(0.0f32)
+        }
+    }
+    Heightmap {
+        width: 3u32,
+        height: 3u32,
+        heights: move heights,
+    }
+}
+
+test "classify_biome covers all six ordered bands and clamps extremes" {
+    assert classify_biome(-1.0f32) == .Water
+    assert classify_biome(0.0f32) == .Water
+    assert classify_biome(0.299f32) == .Water
+    assert classify_biome(0.30f32) == .Sand
+    assert classify_biome(0.379f32) == .Sand
+    assert classify_biome(0.38f32) == .Grass
+    assert classify_biome(0.619f32) == .Grass
+    assert classify_biome(0.62f32) == .Forest
+    assert classify_biome(0.759f32) == .Forest
+    assert classify_biome(0.76f32) == .Rock
+    assert classify_biome(0.879f32) == .Rock
+    assert classify_biome(0.88f32) == .Snow
+    assert classify_biome(1.0f32) == .Snow
+    assert classify_biome(2.5f32) == .Snow
+}
+
+test "generate_heightmap is deterministic for same seed and varies across seeds" {
+    let a = generate_heightmap(4242u64, 16u32, 12u32, 4.0f32, 4u32)
+    let b = generate_heightmap(4242u64, 16u32, 12u32, 4.0f32, 4u32)
+    let c = generate_heightmap(9999u64, 16u32, 12u32, 4.0f32, 4u32)
+    assert a.width == 16u32
+    assert a.height == 12u32
+    let saw_diff = false
+    for y in 0..12 {
+        for x in 0..16 {
+            let ux = x.to_u32()
+            let uy = y.to_u32()
+            let va = a.get(ux, uy)
+            let vb = b.get(ux, uy)
+            let vc = c.get(ux, uy)
+            assert va == vb
+            assert a.biome_at(ux, uy) == b.biome_at(ux, uy)
+            assert a.biome_at(ux, uy) == classify_biome(va)
+            if va != vc {
+                saw_diff = true
+            }
+        }
+    }
+    assert saw_diff
+    assert a.get(16u32, 0u32) == 0.0f32
+    assert a.get(0u32, 12u32) == 0.0f32
+    assert a.biome_at(99u32, 99u32) == .Water
+}
+
+test "sample_bilinear matches corners, midpoints, and clamped out-of-bounds" {
+    let eps: f32 = 0.0001f32
+    let hm = terrain_test_make_2x2(0.0f32, 0.4f32, 0.2f32, 1.0f32)
+    assert terrain_test_approx(hm.sample_bilinear(0.0f32, 0.0f32), 0.0f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(1.0f32, 0.0f32), 0.4f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(0.0f32, 1.0f32), 0.2f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(1.0f32, 1.0f32), 1.0f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(0.5f32, 0.0f32), 0.2f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(0.5f32, 1.0f32), 0.6f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(0.0f32, 0.5f32), 0.1f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(1.0f32, 0.5f32), 0.7f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(0.5f32, 0.5f32), 0.4f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(-5.0f32, -2.0f32), 0.0f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(9.0f32, -2.0f32), 0.4f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(-5.0f32, 9.0f32), 0.2f32, eps)
+    assert terrain_test_approx(hm.sample_bilinear(9.0f32, 9.0f32), 1.0f32, eps)
+}
+
+test "smooth_pass reduces sharp peak spike and averages neighbors" {
+    let eps: f32 = 0.0001f32
+    let hm = terrain_test_make_spike_3x3(0.9f32)
+    assert terrain_test_approx(hm.get(1u32, 1u32), 0.9f32, eps)
+    hm.smooth_pass()
+    for y in 0..3 {
+        for x in 0..3 {
+            let v = hm.get(x.to_u32(), y.to_u32())
+            assert terrain_test_approx(v, 0.1f32, eps)
+        }
+    }
+    assert hm.get(1u32, 1u32) < 0.9f32
+
+    let peak_again = terrain_test_make_spike_3x3(1.0f32)
+    peak_again.smooth_pass()
+    assert peak_again.get(1u32, 1u32) < 0.2f32
+    assert peak_again.get(0u32, 0u32) > 0.0f32
+}
+
+test "heightmap handles zero sizes and non-positive scale safely" {
+    let empty_both = generate_heightmap(1u64, 0u32, 0u32, 8.0f32, 4u32)
+    assert empty_both.get(0u32, 0u32) == 0.0f32
+    assert empty_both.sample_bilinear(0.5f32, 0.5f32) == 0.0f32
+    assert empty_both.biome_at(0u32, 0u32) == .Water
+    empty_both.smooth_pass()
+    assert empty_both.get(0u32, 0u32) == 0.0f32
+
+    let empty_w = generate_heightmap(1u64, 0u32, 5u32, 8.0f32, 4u32)
+    assert empty_w.get(0u32, 2u32) == 0.0f32
+    assert empty_w.sample_bilinear(0.0f32, 2.0f32) == 0.0f32
+    empty_w.smooth_pass()
+
+    let empty_h = generate_heightmap(1u64, 5u32, 0u32, 8.0f32, 4u32)
+    assert empty_h.get(2u32, 0u32) == 0.0f32
+    assert empty_h.sample_bilinear(2.0f32, 0.0f32) == 0.0f32
+    empty_h.smooth_pass()
+
+    let zero_scale = generate_heightmap(7u64, 6u32, 6u32, 0.0f32, 3u32)
+    let neg_scale = generate_heightmap(7u64, 6u32, 6u32, -5.0f32, 3u32)
+    let unit_scale = generate_heightmap(7u64, 6u32, 6u32, 1.0f32, 3u32)
+    for y in 0..6 {
+        for x in 0..6 {
+            let ux = x.to_u32()
+            let uy = y.to_u32()
+            let vz = zero_scale.get(ux, uy)
+            let vn = neg_scale.get(ux, uy)
+            let vu = unit_scale.get(ux, uy)
+            assert vz == vu
+            assert vn == vu
+            assert vz >= 0.0f32
+            assert vz <= 1.0f32
+        }
+    }
+
+    let zero_oct = generate_heightmap(7u64, 4u32, 4u32, 2.0f32, 0u32)
+    assert zero_oct.get(2u32, 2u32) == 0.0f32
+    assert zero_oct.biome_at(2u32, 2u32) == .Water
+}
+
+test "property: generate_heightmap and smooth_pass keep all heights in [0.0, 1.0]" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let gen_seed = random.uint_span(0u64, 18446744073709551615u64) ^ seed
+    let w = random.uint_span(0u64, 24u64).to_u32()
+    let h = random.uint_span(0u64, 24u64).to_u32()
+    let scale = random.int_span(-100, 100).to_f32() * 0.25f32
+    let octaves = random.uint_span(0u64, 10u64).to_u32()
+    let hm = generate_heightmap(gen_seed, w, h, scale, octaves)
+    assert hm.width == w
+    assert hm.height == h
+    for y in 0..h {
+        for x in 0..w {
+            let v = hm.get(x, y)
+            assert v >= 0.0f32
+            assert v <= 1.0f32
+            assert hm.biome_at(x, y) == classify_biome(v)
+        }
+    }
+    hm.smooth_pass()
+    for y in 0..h {
+        for x in 0..w {
+            let vs = hm.get(x, y)
+            assert vs >= 0.0f32
+            assert vs <= 1.0f32
+            assert hm.biome_at(x, y) == classify_biome(vs)
+        }
+    }
+    let sx = random.int_span(-10, 40).to_f32() * 0.75f32
+    let sy = random.int_span(-10, 40).to_f32() * 0.75f32
+    let sampled = hm.sample_bilinear(sx, sy)
+    assert sampled >= 0.0f32
+    assert sampled <= 1.0f32
+}
