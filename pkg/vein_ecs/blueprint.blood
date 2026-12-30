@@ -1,0 +1,144 @@
+namespace vein_ecs
+
+/// Typed entity archetype descriptor pairing a blueprint name, a 64-bit
+/// component presence mask, free-form classification tags, and a default layer.
+pub struct Blueprint {
+    pub name: str,
+    pub mask: ComponentMask,
+    pub tags: Vec<str>,
+    pub default_layer: u32,
+}
+
+/// Creates a new `Blueprint` with an empty tag list.
+pub fn Blueprint.new(name: str, mask: ComponentMask, default_layer: u32) -> Blueprint {
+    Blueprint {
+        name: name.clone(),
+        mask,
+        tags: Vec.new<str>(),
+        default_layer,
+    }
+}
+
+/// Appends a classification tag to `bp` and returns the updated blueprint.
+pub fn Blueprint.with_tag(move bp: Blueprint, tag: str) -> Blueprint {
+    bp.tags.push(tag.clone())
+    bp
+}
+
+priv fn mask_to_ids(mask: ComponentMask) -> Vec<u32> {
+    let ids = Vec.new<u32>()
+    for bit in 0u64..64u64 {
+        let id = bit.to_u32()
+        if mask.has_id(id) {
+            ids.push(id)
+        }
+    }
+    ids
+}
+
+/// Returns the ascending list of component IDs (`0..64`) set in `bp.mask`.
+pub fn Blueprint.component_ids(bp: Blueprint) -> Vec<u32> {
+    mask_to_ids(bp.mask)
+}
+
+/// Registry storing named entity blueprints with single/batch spawning and
+/// invariant validation against a `ComponentRegistry`.
+pub struct BlueprintRegistry {
+    priv by_name: std.Map<str, u64>,
+    priv entries: Vec<Blueprint>,
+}
+
+/// Creates an empty blueprint registry.
+pub fn BlueprintRegistry.new() -> BlueprintRegistry {
+    BlueprintRegistry {
+        by_name: std.Map.new<str, u64>(),
+        entries: Vec.new<Blueprint>(),
+    }
+}
+
+/// Registers `bp` by its `name`, replacing any existing blueprint with the same name.
+pub fn BlueprintRegistry.register(mut reg: BlueprintRegistry, move bp: Blueprint) {
+    if reg.by_name.get_view_str(bp.name) is .Some(idx) {
+        let slots = reg.entries.view_of_mut()
+        slots[idx] = move bp
+        return
+    }
+    let idx = reg.entries.len()
+    let key = bp.name.clone()
+    reg.entries.push(move bp)
+    reg.by_name.insert(key, idx)
+}
+
+/// Returns `true` if a blueprint with `name` is registered.
+pub fn BlueprintRegistry.has(reg: BlueprintRegistry, name: str) -> bool {
+    reg.by_name.contains_str(name)
+}
+
+/// Returns the number of registered blueprints.
+pub fn BlueprintRegistry.count(reg: BlueprintRegistry) -> u64 {
+    reg.entries.len()
+}
+
+/// Returns the component mask of the blueprint named `name`, or `.None` if absent.
+pub fn BlueprintRegistry.get_mask(reg: BlueprintRegistry, name: str) -> Option<ComponentMask> {
+    let .Some(idx) = reg.by_name.get_view_str(name) else {
+        return .None
+    }
+    match reg.entries.get_view(idx) {
+        .Some(bp) => .Some(bp.mask),
+        .None => .None,
+    }
+}
+
+/// Spawns one live entity in `world` if `name` is registered.
+/// Allocates the `Entity` handle only; callers apply `get_mask(name)` and layer metadata
+/// to their component storage. Returns `.None` without mutating `world` if `name` is unknown.
+pub fn BlueprintRegistry.spawn_one(reg: BlueprintRegistry, mut world: World, name: str) -> Option<Entity> {
+    if !reg.has(name) {
+        return .None
+    }
+    .Some(world.spawn())
+}
+
+/// Spawns `count` live entities in `world` if `name` is registered.
+/// Allocates `Entity` handles only; callers apply `get_mask(name)` and layer metadata
+/// to their component storage. Returns an empty vector if `name` is unknown or `count == 0`.
+pub fn BlueprintRegistry.spawn_batch(reg: BlueprintRegistry, mut world: World, name: str, count: u64) -> Vec<Entity> {
+    if !reg.has(name) || count == 0 {
+        return Vec.new<Entity>()
+    }
+    let spawned = Vec.with_capacity<Entity>(count)
+    for _ in 0..count {
+        spawned.push(world.spawn())
+    }
+    spawned
+}
+
+/// Validates the component mask of the blueprint named `name` against `reqs`
+/// using `ComponentRegistry.validate_component_set`.
+///
+/// Returns an empty vector when the blueprint is valid or when `name` is not registered;
+/// callers validating dynamic names should guard with `has(name)` first.
+pub fn BlueprintRegistry.validate_blueprint(
+    reg: BlueprintRegistry,
+    name: str,
+    reqs: ComponentRegistry,
+) -> Vec<InvariantError> {
+    let errors = Vec.new<InvariantError>()
+    let .Some(idx) = reg.by_name.get_view_str(name) else {
+        return errors
+    }
+    let .Some(bp) = reg.entries.get_view(idx) else {
+        return errors
+    }
+    let ids = mask_to_ids(bp.mask)
+    reqs.validate_component_set(ids.view_of()) catch {
+        InvariantError.MutuallyExclusive { a, b } => {
+            errors.push(.MutuallyExclusive { a, b })
+        },
+        InvariantError.RequirementConflict { component, required, conflicts_with } => {
+            errors.push(.RequirementConflict { component, required, conflicts_with })
+        },
+    }
+    errors
+}
