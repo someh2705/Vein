@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vein — Build 2D and 3D games in Blood</title>
-  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) and 5 runnable 2D/3D game examples." />
+  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) and 6 runnable 2D/3D examples." />
   <meta name="theme-color" content="#0c0d10" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0d10'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -36,7 +36,7 @@
         <div class="hero-copy">
           <h1 id="hero-title">Build 2D and 3D games in Blood.</h1>
           <p class="hero-sub">
-            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) and 5 runnable game examples. Fast incremental checks, deterministic tests, no window required to verify gameplay.
+            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) and 6 runnable examples. Fast incremental checks, deterministic tests, no window required to verify gameplay.
           </p>
           <div class="hero-ctas">
             <a href="#quickstart" class="btn btn-primary">Quickstart</a>
@@ -48,12 +48,12 @@
               <dd>192 ms</dd>
             </div>
             <div>
-              <dt>Cached tests</dt>
-              <dd>396 / 436</dd>
+              <dt>Ray tracer</dt>
+              <dd>2.12 Mrays/s</dd>
             </div>
             <div>
               <dt>Examples</dt>
-              <dd>5 runnable</dd>
+              <dd>6 runnable</dd>
             </div>
             <div>
               <dt>Blood</dt>
@@ -80,7 +80,7 @@
     <section class="section" id="examples" aria-labelledby="examples-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="examples-title">Five runnable examples</h2>
+          <h2 id="examples-title">Six runnable examples</h2>
           <p>Start from the closest working example and run it directly with <code>blood run</code>.</p>
         </div>
         <div class="examples-grid" id="examplesGrid"></div>
@@ -231,6 +231,9 @@ Package {
           </div>
         </div>
         <!-- BENCH_DATA_END -->
+        <p class="bench-note">
+          Native ray tracer (<code>blood run --release glass_room.main</code>): 480x270 @ 16 SPP, max depth 12, 99 primitives / 115 BVH nodes, 10,797,294 rays in 5,085.34 ms (<strong>2.12 Mrays/sec</strong>, single-threaded pure Blood).
+        </p>
       </div>
     </section>
   </main>

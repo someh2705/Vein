@@ -2,7 +2,7 @@
 
 **A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
 
-Vein ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 5 runnable game examples targeting **Blood `0.0.28`**.
+Vein ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 6 runnable examples targeting **Blood `0.0.28`**.
 
 [Guide](docs/AGENDA.md) · [Create a Game](#create-a-game) · [Examples](#examples) · [Building a Game](#building-a-game) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
 
@@ -101,6 +101,7 @@ blood run my_game.main
 | `voxel_scout` | `blood run voxel_scout.main` | 3D scene: falling crate and scout sphere with ground bounce, 3D spatial hash, target raycast, perspective SVG projection, network delta sync and interest culling |
 | `quest_world` | `blood run quest_world.main` | Village courier: courtyard tilemap, A* detour, behavior tree and utility AI, `v1 -> v2` save migration with FNV-1a checksum |
 | `orbit_sim` | `blood run orbit_sim.main` | Solar system: parent-child orbital transforms (Sun -> Earth -> Moon, Mars), 96 SoA asteroids, app phase cleanup, checkpoint rollback, ASCII frame output |
+| `glass_room` | `blood run --release glass_room.main` | Path-traced PBR scene: 99 primitives (7 spheres, 92 boxes), 115 BVH nodes, 17 materials (chrome, gold, titanium, dielectric glass panes, crystal cube), P6 PPM output (`480x270 @ 16 SPP`, `10,797,294` rays in `5,085.34 ms`, `2.12 Mrays/sec`) |
 
 ## Building a Game
 
@@ -275,17 +276,17 @@ let json = vein_playtest.to_json(report)
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
 | `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `lerpf`/`clampf`/`move_towards`, `Spring1D`/`Spring2D`, `hash2d`/`value_noise2d`/`worley2d`, `Quat`, `Mat4`, `Fixed32`/`FixedVec2`, curves |
-| `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `BlueprintRegistry`, `QueryFilter`, `Timer`/`Stopwatch`/`TimerBank`, `ChildOf`, `forbid_pair`, schedules, `SparseSet`/`RingBuffer`, checkpoints |
+| `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `ArchetypeStore`, `ScratchArena`/`BitSet`, `BlueprintRegistry`, `QueryFilter`, `Timer`/`TimerBank`, `ChildOf`, `forbid_pair`, schedules, checkpoints |
 | `vein_scene` | `pkg/vein_scene` | `[]` | `SceneBuilder`, `SceneNode` trees, bottom-up `OnReady`, JSON serialization, `PrefabCatalog` templates |
 | `vein_inspect` | `pkg/vein_inspect` | `[]` | JSON-RPC 2.0 queries for world counts, entities, schedules, invariants, and batch calls |
-| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `spawn_at`/`position_of`/`set_position`/`step_ticks`, `FixedTime`, `AppState<S>`, `DespawnOnExit`, `InputState`, `ActionMap`, `Clock.Test` / `MemFs` |
+| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `effects_di` (auto-DI), `spawn_at`/`position_of`/`set_position`/`step_ticks`, `FixedTime`, `AppState<S>`, `InputState`, `ActionMap`, `Clock.Test` / `MemFs` |
 
 ### 2D (9)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_physics` | `pkg/vein_physics` | `[]` | `Body2D`/`Physics2D`, `move_and_slide_2d`, `RigidBody2D.SoA`, `SpatialHash2D`, contacts, impulse solver, `raycast_2d`, `TriggerTracker2D`, constraints, CCD |
-| `vein_render` | `pkg/vein_render` | `[]` | `Canvas2D`, `Camera2D`, `CameraRig2D`, `TileColorPalette`/`push_tile_grid`, z-sorted `DrawList`, `SpriteAtlas`, primitives, 2D lighting, SVG snapshots |
+| `vein_physics` | `pkg/vein_physics` | `[]` | `Body2D`/`Physics2D`, `Bvh2D`, `IslandTracker`, `XpbdSolver2D`, `SiSolver2D`, `move_and_slide_2d`, `RigidBody2D.SoA`, `SpatialHash2D`, `raycast_2d`, `TriggerTracker2D`, CCD |
+| `vein_render` | `pkg/vein_render` | `[]` | `Canvas2D`, `RenderGraph`, `TiledLightGrid2D`, `batch_sort`, `Camera2D`, `CameraRig2D`, `TileColorPalette`, `DrawList`, `SpriteAtlas`, SVG snapshots |
 | `vein_ui` | `pkg/vein_ui` | `[]` | `UiBuilder`, `GridLayout`, flex layout (`UiTree`), hit-testing, widgets, layout overlap audit, WCAG contrast check |
 | `vein_audio` | `pkg/vein_audio` | `[]` | `Sound`/`play_sound`/`play_sound_at`, `BusController`, `AudioMixer`, spatial pan, `PcmProbe`, ADSR/DSP, `StepSequencer`/`midi_to_hz` |
 | `vein_anim` | `pkg/vein_anim` | `[]` | `Tween`/`Animator`, `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
@@ -298,8 +299,8 @@ let json = vein_playtest.to_json(report)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
-| `vein_render3d` | `pkg/vein_render3d` | `[]` | `Canvas3D`, `Camera3D` perspective projection, frustum culling, depth-sorted `DrawList3D`, 3D SVG snapshots |
+| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Physics3D`/`Body3D`, `Bvh3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
+| `vein_render3d` | `pkg/vein_render3d` | `[]` | `Canvas3D`, `Camera3D`, `Frustum3D` (6-plane cull), `RtBvh`, PBR `raytracer`, depth-sorted `DrawList3D`, 3D SVG snapshots |
 | `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling, `greedy_mesh_chunk`/`MergedQuad`, 3D air connectivity |
 
 ### AI, Networking & Tools (7)
@@ -326,6 +327,14 @@ Measured on the prior 32-member workspace with `./scripts/bench_incremental.sh`:
 | 1-line edit test suite | `blood test` | `2.841s` | `436/436` passed (`396` cached, `40` executed) |
 
 _Measured on `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`, Intel Xeon Platinum 8581C @ 2.10 GHz (`x86_64`)._
+
+### Ray-Tracing Benchmark (`glass_room`)
+
+`blood run --release glass_room.main` renders a path-traced PBR scene (`99` primitives, `115` BVH nodes, `17` materials) to `/tmp/vein_glass_room.ppm` (`388,815` B, P6) on a single thread in pure Blood:
+
+| Resolution | SPP | Max Depth | Total Rays | Primary | Bounce | Time | Throughput |
+|---|---|---|---|---|---|---|---|
+| `480x270` | `16` | `12` | `10,797,294` | `2,073,600` | `8,723,694` | `5,085.34 ms` | **`2.12 Mrays/sec`** |
 
 ## Contributing & Engine Tests
 

@@ -30,6 +30,7 @@ Workspace {
         "examples/dungeon_crawler",
         "examples/voxel_scout",
         "examples/quest_world",
+        "examples/glass_room",
     ]
     toolchain: "0.0.28"
 }

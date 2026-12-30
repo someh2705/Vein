@@ -300,6 +300,11 @@
       cmd: "blood run orbit_sim.main",
       desc: "Solar system with parent-child orbital transforms (Sun, Earth, Moon, Mars), 96 SoA asteroids, phase cleanup, checkpoint rollback, and ASCII output.",
     },
+    {
+      name: "glass_room",
+      cmd: "blood run --release glass_room.main",
+      desc: "Path-traced PBR scene (99 primitives, 115 BVH nodes, 17 materials: chrome, gold, titanium, dielectric glass panes, crystal cube). 480x270 @ 16 SPP, 10.80M rays in 5,085.34 ms (2.12 Mrays/sec single-threaded).",
+    },
   ];
 
   const examplesGrid = document.getElementById("examplesGrid");
@@ -575,13 +580,13 @@ assert report.passed`,
   // ---------------------------------------------------------------------------
   const packages = [
     { name: "vein_math", group: "core", caps: "[]", use: "Vec2/3/4, vec2/vec3, lerpf/clampf/move_towards, Spring1D/Spring2D, hash2d/value_noise2d/worley2d, Quat, Mat4, Fixed32/FixedVec2, curves" },
-    { name: "vein_ecs", group: "core", caps: "[]", use: "Entities, BlueprintRegistry, QueryFilter, Timer/Stopwatch/TimerBank, ChildOf, forbid_pair, schedules, SparseSet/RingBuffer, checkpoints" },
+    { name: "vein_ecs", group: "core", caps: "[]", use: "Entities, ArchetypeStore, ScratchArena/BitSet, BlueprintRegistry, QueryFilter, Timer/TimerBank, ChildOf, forbid_pair, schedules, checkpoints" },
     { name: "vein_scene", group: "core", caps: "[]", use: "SceneBuilder, SceneNode trees, bottom-up OnReady, JSON serialization, PrefabCatalog templates" },
     { name: "vein_inspect", group: "core", caps: "[]", use: "JSON-RPC 2.0 queries for world summary, entities, schedules, invariants, and batch calls" },
-    { name: "vein_app", group: "core", caps: "[.Clock, .Fs, .Stdio]", use: "App loop, spawn_at/position_of/set_position/step_ticks, FixedTime, AppState, DespawnOnExit, InputState, ActionMap, Clock.Test / MemFs" },
+    { name: "vein_app", group: "core", caps: "[.Clock, .Fs, .Stdio]", use: "App loop, effects_di (auto-DI), spawn_at/position_of/set_position/step_ticks, FixedTime, AppState, InputState, ActionMap, Clock.Test / MemFs" },
 
-    { name: "vein_physics", group: "2d", caps: "[]", use: "Body2D/Physics2D, move_and_slide_2d, RigidBody2D.SoA, SpatialHash2D, contacts, impulse solver, raycast_2d, TriggerTracker2D, constraints, CCD" },
-    { name: "vein_render", group: "2d", caps: "[]", use: "Canvas2D, Camera2D, CameraRig2D, TileColorPalette/push_tile_grid, z-sorted DrawList, SpriteAtlas, primitives, 2D lighting, SVG snapshots" },
+    { name: "vein_physics", group: "2d", caps: "[]", use: "Body2D/Physics2D, Bvh2D, IslandTracker, XpbdSolver2D, SiSolver2D, move_and_slide_2d, RigidBody2D.SoA, SpatialHash2D, raycast_2d, TriggerTracker2D, CCD" },
+    { name: "vein_render", group: "2d", caps: "[]", use: "Canvas2D, RenderGraph, TiledLightGrid2D, batch_sort, Camera2D, CameraRig2D, TileColorPalette, DrawList, SpriteAtlas, SVG snapshots" },
     { name: "vein_ui", group: "2d", caps: "[]", use: "UiBuilder, GridLayout, flex layout (UiTree), hit-testing, widgets, layout audit, WCAG contrast check" },
     { name: "vein_audio", group: "2d", caps: "[]", use: "Sound/play_sound/play_sound_at, BusController, AudioMixer, spatial pan, PcmProbe, ADSR/DSP, StepSequencer/midi_to_hz" },
     { name: "vein_anim", group: "2d", caps: "[]", use: "Tween/Animator, TweenTrack.SoA, EaseKind easing curves, keyframe tracks, animation state machines" },
@@ -590,8 +595,8 @@ assert report.passed`,
     { name: "vein_nav", group: "2d", caps: "[]", use: "4/8-way A* pathfinding, BFS distance fields, FlowField2D, PatrolRoute/PatrolAgent, reachability checks" },
     { name: "vein_procgen", group: "2d", caps: "[]", use: "Seeded PRNG, 2D value/fBM noise, WfcRules/solve_wfc, weighted tables, dungeon generator, heightmap terrain" },
 
-    { name: "vein_physics3d", group: "3d", caps: "[]", use: "Physics3D/Body3D, move_and_slide_3d, RigidBody3D.SoA, SpatialHash3D, sphere/AABB contacts, raycast_3d" },
-    { name: "vein_render3d", group: "3d", caps: "[]", use: "Canvas3D, Camera3D perspective projection, frustum culling, depth-sorted DrawList3D, 3D SVG snapshots" },
+    { name: "vein_physics3d", group: "3d", caps: "[]", use: "Physics3D/Body3D, Bvh3D, move_and_slide_3d, RigidBody3D.SoA, SpatialHash3D, sphere/AABB contacts, raycast_3d" },
+    { name: "vein_render3d", group: "3d", caps: "[]", use: "Canvas3D, Camera3D, Frustum3D (6-plane cull), RtBvh, PBR raytracer, depth-sorted DrawList3D, 3D SVG snapshots" },
     { name: "vein_voxel", group: "3d", caps: "[]", use: "16x16x16 VoxelChunk, fill_box, solid count, exposed-face culling, greedy_mesh_chunk/MergedQuad, 3D air connectivity" },
 
     { name: "vein_ai", group: "gameplay", caps: "[]", use: "BtBuilder, BehaviorTree, utility scoring, plan_goap/GoapAction, JSON decision traces, 2D steering and boids" },

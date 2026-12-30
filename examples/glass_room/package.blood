@@ -1,0 +1,13 @@
+/// glass_room: Flagship ray-traced glass room showcase with metallic spheres, glass cubes, and BVH benchmark.
+Package {
+    name: "glass_room"
+    version: "3.26.0"
+    src: "."
+    entry: "glass_room.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_render" }
+        Dep { name: "vein_render3d" }
+    ]
+}
