@@ -1,0 +1,419 @@
+namespace vein_physics
+
+/// Epsilon guarding degenerate contact normals.
+priv const SI_EPS: f32 = 1.0e-12f32
+
+/// Contact constraint solved by `SiSolver2D` with persistent warm-start impulses.
+///
+/// `normal_x`/`normal_y` points from body `idx_a` to body `idx_b`. Callers may match contacts
+/// across frames and carry `normal_impulse` and `tangent_impulse` forward for warm-starting.
+@derive(Copy, Show)
+pub struct SiContact2D {
+    pub idx_a: u64,
+    pub idx_b: u64,
+    pub normal_x: f32,
+    pub normal_y: f32,
+    pub penetration: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub normal_impulse: f32,
+    pub tangent_impulse: f32,
+}
+
+/// Tuning parameters for the Sequential Impulses 2D contact solver.
+@derive(Copy, Show)
+pub struct SiSolverConfig {
+    pub iterations: u32,
+    pub baumgarte: f32,
+    pub slop: f32,
+    pub max_bias: f32,
+    pub bounce_vel_thresh: f32,
+    pub warm_start: bool,
+    pub warm_start_scale: f32,
+}
+
+/// Compact pre-stepped contact entry (32 B, 2 entries / 64 B cache line).
+@derive(Copy)
+priv struct SiPreparedContact {
+    nx: f32,
+    ny: f32,
+    im_a: f32,
+    im_b: f32,
+    eff_mass: f32,
+    bias: f32,
+    mu: f32,
+    valid: bool,
+}
+
+/// Reusable scratch state for Erin Catto Sequential Impulses 2D contact solving.
+///
+/// Retains a single compact `Vec<SiPreparedContact>` buffer across frames for zero per-frame
+/// allocations after warm-up and optimal hot-loop cache locality.
+pub struct SiSolver2D {
+    priv prepared: Vec<SiPreparedContact>,
+}
+
+priv fn si_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 { v } else { 0.0f32 }
+}
+
+priv fn si_clamp01(v: f32) -> f32 {
+    if !std.f32.is_finite(v) {
+        return 0.0f32
+    }
+    std.f32.clamp(v, 0.0f32, 1.0f32)
+}
+
+priv fn si_empty_prepared() -> SiPreparedContact {
+    SiPreparedContact {
+        nx: 0.0f32,
+        ny: 0.0f32,
+        im_a: 0.0f32,
+        im_b: 0.0f32,
+        eff_mass: 0.0f32,
+        bias: 0.0f32,
+        mu: 0.0f32,
+        valid: false,
+    }
+}
+
+/// Creates a `SiContact2D` with zero accumulated warm-start impulses.
+pub fn SiContact2D.new(
+    idx_a: u64,
+    idx_b: u64,
+    normal_x: f32,
+    normal_y: f32,
+    penetration: f32,
+    friction: f32,
+    restitution: f32,
+) -> SiContact2D {
+    SiContact2D {
+        idx_a,
+        idx_b,
+        normal_x,
+        normal_y,
+        penetration,
+        friction,
+        restitution,
+        normal_impulse: 0.0f32,
+        tangent_impulse: 0.0f32,
+    }
+}
+
+/// Returns default solver settings (`8` iterations, Baumgarte `0.2`, slop `0.005`, warm-start on).
+pub fn SiSolverConfig.default_config() -> SiSolverConfig {
+    SiSolverConfig {
+        iterations: 8u32,
+        baumgarte: 0.2f32,
+        slop: 0.005f32,
+        max_bias: 4.0f32,
+        bounce_vel_thresh: 1.0f32,
+        warm_start: true,
+        warm_start_scale: 1.0f32,
+    }
+}
+
+/// Creates an empty `SiSolver2D`.
+pub fn SiSolver2D.new() -> SiSolver2D {
+    SiSolver2D {
+        prepared: Vec.new<SiPreparedContact>(),
+    }
+}
+
+priv fn si_ensure_capacity(mut solver: SiSolver2D, m: u64) {
+    let cur = solver.prepared.len()
+    if cur < m {
+        let extra = m - cur
+        solver.prepared.reserve(extra)
+        for _ in 0u64..extra {
+            solver.prepared.push(si_empty_prepared())
+        }
+    }
+}
+
+priv fn si_normalize_2d(x: f32, y: f32) -> Option<(f32, f32)> {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+        return .None
+    }
+    let scale = std.f32.max(std.f32.abs(x), std.f32.abs(y))
+    if !std.f32.is_finite(scale) || scale <= SI_EPS {
+        return .None
+    }
+    let sx = x / scale
+    let sy = y / scale
+    let inv_len = 1.0f32 / std.f32.sqrt(sx * sx + sy * sy)
+    let nx = sx * inv_len
+    let ny = sy * inv_len
+    if !std.f32.is_finite(nx) || !std.f32.is_finite(ny) {
+        return .None
+    }
+    .Some((nx, ny))
+}
+
+/// Computes post-impulse velocities `(nax, nay, nbx, nby)` atomically, returning `.None` if any
+/// resulting component would overflow or become non-finite.
+priv fn si_compute_impulse_pair(
+    vax: f32,
+    vay: f32,
+    vbx: f32,
+    vby: f32,
+    ima: f32,
+    imb: f32,
+    px: f32,
+    py: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if !std.f32.is_finite(px) || !std.f32.is_finite(py) {
+        return .None
+    }
+    let nax = vax
+    let nay = vay
+    let nbx = vbx
+    let nby = vby
+    if ima > 0.0f32 {
+        nax = nax - ima * px
+        nay = nay - ima * py
+        if !std.f32.is_finite(nax) || !std.f32.is_finite(nay) {
+            return .None
+        }
+    }
+    if imb > 0.0f32 {
+        nbx = nbx + imb * px
+        nby = nby + imb * py
+        if !std.f32.is_finite(nbx) || !std.f32.is_finite(nby) {
+            return .None
+        }
+    }
+    .Some((nax, nay, nbx, nby))
+}
+
+/// Applies Sequential Impulses velocity solving with warm-starting, Coulomb friction, and
+/// Baumgarte position stabilization (with slop and max bias cap) to `bodies` and `contacts`.
+///
+/// Updates `contacts[i].normal_impulse` (`>= 0.0`) and `contacts[i].tangent_impulse`
+/// (`[-mu * jn, +mu * jn]`) in place. Splits pre-step bias evaluation from warm-start application
+/// so `v_bounce` uses untouched pre-solve velocities, and solves orthogonal normal before tangent
+/// so Coulomb friction works even at `iterations == 1` while keeping `vn >= bias` exact.
+/// Returns `false` if `dt <= 0.0` or non-finite. When `cfg.iterations == 0`, invalid contacts are
+/// zeroed and no impulses are applied.
+pub fn SiSolver2D.solve_contacts_soa(
+    mut solver: SiSolver2D,
+    mut bodies: RigidBody2D.SoA,
+    mut contacts: Vec<SiContact2D>,
+    dt: f32,
+    cfg: SiSolverConfig,
+) -> bool {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return false
+    }
+    let inv_dt = 1.0f32 / dt
+    if !std.f32.is_finite(inv_dt) {
+        return false
+    }
+
+    let m = contacts.len()
+    if m == 0u64 {
+        return true
+    }
+
+    let baum = si_clamp01(cfg.baumgarte)
+    let slop = si_nonneg(cfg.slop)
+    let max_bias = si_nonneg(cfg.max_bias)
+    let bounce_thresh = si_nonneg(cfg.bounce_vel_thresh)
+    let ws_scale = si_clamp01(cfg.warm_start_scale)
+
+    si_ensure_capacity(mut solver, m)
+    let cols = bodies.view_of_mut()
+    let body_n = cols.x.len()
+
+    // Phase 1a: prepare contacts and compute bounce/Baumgarte bias from untouched pre-solve velocities.
+    for i in 0u64..m {
+        let c = contacts[i]
+        if c.idx_a == c.idx_b || c.idx_a >= body_n || c.idx_b >= body_n || !std.f32.is_finite(c.penetration) {
+            solver.prepared[i] = si_empty_prepared()
+            contacts[i].normal_impulse = 0.0f32
+            contacts[i].tangent_impulse = 0.0f32
+            continue
+        }
+        let .Some((nx, ny)) = si_normalize_2d(c.normal_x, c.normal_y) else {
+            solver.prepared[i] = si_empty_prepared()
+            contacts[i].normal_impulse = 0.0f32
+            contacts[i].tangent_impulse = 0.0f32
+            continue
+        }
+
+        let ima = effective_inv_mass(cols.inv_mass[c.idx_a])
+        let imb = effective_inv_mass(cols.inv_mass[c.idx_b])
+        let inv_sum = ima + imb
+        if !std.f32.is_finite(inv_sum) || inv_sum <= 0.0f32 {
+            solver.prepared[i] = si_empty_prepared()
+            contacts[i].normal_impulse = 0.0f32
+            contacts[i].tangent_impulse = 0.0f32
+            continue
+        }
+        let k_mass = 1.0f32 / inv_sum
+        if !std.f32.is_finite(k_mass) {
+            solver.prepared[i] = si_empty_prepared()
+            contacts[i].normal_impulse = 0.0f32
+            contacts[i].tangent_impulse = 0.0f32
+            continue
+        }
+
+        let vax = cols.vx[c.idx_a]
+        let vay = cols.vy[c.idx_a]
+        let vbx = cols.vx[c.idx_b]
+        let vby = cols.vy[c.idx_b]
+        if !std.f32.is_finite(vax) || !std.f32.is_finite(vay) || !std.f32.is_finite(vbx) || !std.f32.is_finite(vby) {
+            solver.prepared[i] = si_empty_prepared()
+            contacts[i].normal_impulse = 0.0f32
+            contacts[i].tangent_impulse = 0.0f32
+            continue
+        }
+
+        let mu = si_nonneg(c.friction)
+        let e = si_clamp01(c.restitution)
+        let vn = (vbx - vax) * nx + (vby - vay) * ny
+        let v_bounce = if e > 0.0f32 && vn < -bounce_thresh { -e * vn } else { 0.0f32 }
+        let pen_err = std.f32.max(0.0f32, c.penetration - slop)
+        let raw_baum = baum * inv_dt * pen_err
+        let v_baum = if std.f32.is_finite(raw_baum) { std.f32.min(max_bias, raw_baum) } else { max_bias }
+        let bias = std.f32.max(v_baum, v_bounce)
+
+        solver.prepared[i] = SiPreparedContact {
+            nx,
+            ny,
+            im_a: ima,
+            im_b: imb,
+            eff_mass: k_mass,
+            bias: if std.f32.is_finite(bias) { bias } else { 0.0f32 },
+            mu,
+            valid: true,
+        }
+    }
+
+    if cfg.iterations == 0u32 {
+        return true
+    }
+
+    // Phase 1b: sanitize and apply warm-start impulses after all pre-solve biases are computed.
+    for i in 0u64..m {
+        let p = solver.prepared[i]
+        if !p.valid {
+            continue
+        }
+        let c = contacts[i]
+        if cfg.warm_start && ws_scale > 0.0f32 {
+            let jn = if std.f32.is_finite(c.normal_impulse) && c.normal_impulse > 0.0f32 {
+                c.normal_impulse * ws_scale
+            } else {
+                0.0f32
+            }
+            let max_f_raw = p.mu * jn
+            let max_f = if std.f32.is_finite(max_f_raw) { max_f_raw } else { 0.0f32 }
+            let jt = if std.f32.is_finite(c.tangent_impulse) {
+                std.f32.clamp(c.tangent_impulse * ws_scale, -max_f, max_f)
+            } else {
+                0.0f32
+            }
+            let tx = -p.ny
+            let ty = p.nx
+            let px = jn * p.nx + jt * tx
+            let py = jn * p.ny + jt * ty
+            if si_compute_impulse_pair(
+                cols.vx[c.idx_a], cols.vy[c.idx_a],
+                cols.vx[c.idx_b], cols.vy[c.idx_b],
+                p.im_a, p.im_b, px, py,
+            ) is .Some((nax, nay, nbx, nby)) {
+                if p.im_a > 0.0f32 {
+                    cols.vx[c.idx_a] = nax
+                    cols.vy[c.idx_a] = nay
+                }
+                if p.im_b > 0.0f32 {
+                    cols.vx[c.idx_b] = nbx
+                    cols.vy[c.idx_b] = nby
+                }
+                contacts[i].normal_impulse = jn
+                contacts[i].tangent_impulse = jt
+            } else {
+                contacts[i].normal_impulse = 0.0f32
+                contacts[i].tangent_impulse = 0.0f32
+            }
+        } else {
+            contacts[i].normal_impulse = 0.0f32
+            contacts[i].tangent_impulse = 0.0f32
+        }
+    }
+
+    // Phase 2: Gauss-Seidel iterations (orthogonal normal first, Coulomb tangent second).
+    // Because t is perpendicular to n, tangent updates never disturb vn while guaranteeing
+    // |jt| <= mu * jn strictly at every iteration exit (including iterations == 1 cold-start).
+    for _ in 0u32..cfg.iterations {
+        for i in 0u64..m {
+            let p = solver.prepared[i]
+            if !p.valid {
+                continue
+            }
+            let ia = contacts[i].idx_a
+            let ib = contacts[i].idx_b
+            let tx = -p.ny
+            let ty = p.nx
+
+            // 1. Normal impulse (accumulated impulse clamped to >= 0.0).
+            let vn = (cols.vx[ib] - cols.vx[ia]) * p.nx + (cols.vy[ib] - cols.vy[ia]) * p.ny
+            let djn_raw = -(vn - p.bias) * p.eff_mass
+            let old_jn = contacts[i].normal_impulse
+            let new_jn = std.f32.max(0.0f32, old_jn + djn_raw)
+            let djn = new_jn - old_jn
+            if std.f32.is_finite(djn) && std.f32.is_finite(new_jn) {
+                let pnx = djn * p.nx
+                let pny = djn * p.ny
+                if si_compute_impulse_pair(
+                    cols.vx[ia], cols.vy[ia],
+                    cols.vx[ib], cols.vy[ib],
+                    p.im_a, p.im_b, pnx, pny,
+                ) is .Some((nax, nay, nbx, nby)) {
+                    if p.im_a > 0.0f32 {
+                        cols.vx[ia] = nax
+                        cols.vy[ia] = nay
+                    }
+                    if p.im_b > 0.0f32 {
+                        cols.vx[ib] = nbx
+                        cols.vy[ib] = nby
+                    }
+                    contacts[i].normal_impulse = new_jn
+                }
+            }
+
+            // 2. Coulomb friction impulse (accumulated impulse clamped to [-mu * jn, +mu * jn]).
+            let max_f = p.mu * contacts[i].normal_impulse
+            if !std.f32.is_finite(max_f) {
+                continue
+            }
+            let vt = (cols.vx[ib] - cols.vx[ia]) * tx + (cols.vy[ib] - cols.vy[ia]) * ty
+            let djt_raw = -vt * p.eff_mass
+            let old_jt = contacts[i].tangent_impulse
+            let new_jt = std.f32.clamp(old_jt + djt_raw, -max_f, max_f)
+            let djt = new_jt - old_jt
+            if std.f32.is_finite(djt) && std.f32.is_finite(new_jt) {
+                let ptx = djt * tx
+                let pty = djt * ty
+                if si_compute_impulse_pair(
+                    cols.vx[ia], cols.vy[ia],
+                    cols.vx[ib], cols.vy[ib],
+                    p.im_a, p.im_b, ptx, pty,
+                ) is .Some((nax, nay, nbx, nby)) {
+                    if p.im_a > 0.0f32 {
+                        cols.vx[ia] = nax
+                        cols.vy[ia] = nay
+                    }
+                    if p.im_b > 0.0f32 {
+                        cols.vx[ib] = nbx
+                        cols.vy[ib] = nby
+                    }
+                    contacts[i].tangent_impulse = new_jt
+                }
+            }
+        }
+    }
+
+    true
+}
