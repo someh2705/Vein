@@ -330,6 +330,41 @@
   // ---------------------------------------------------------------------------
   const snippets = [
     {
+      label: "Minimal Loop",
+      file: "my_game/main.blood",
+      desc: "Spawn a player, step 2D physics, and render a frame with Vein's fluent APIs.",
+      code: `namespace my_game
+
+pub fn main() needs { std.sys.Stdio } {
+    let app = vein_app.App.new().with_fixed_hz(60u32)
+    app.add_plugin(vein_app.DefaultPlugins {})
+
+    let player = vein_app.spawn_at(mut app, vein_math.vec2(0.0f32, 0.0f32))
+    let world = vein_physics.Physics2D.new()
+    let body = world.add(
+        vein_physics.Body2D.dynamic_at(vein_math.vec2(0.0f32, 0.0f32))
+            .velocity(vein_math.vec2(48.0f32, 0.0f32))
+            .mass(1.0f32)
+            .bounce(0.8f32),
+    )
+
+    for _ in 0..60u64 {
+        world.step(1.0f32 / 60.0f32)
+    }
+    vein_app.step_ticks(mut app, 60u64)
+    vein_app.set_position(mut app, player, world.pos(body))
+
+    let svg = vein_render.Canvas2D.new(1280.0f32, 720.0f32)
+        .clear(vein_render.Color.rgb(18u8, 22u8, 30u8))
+        .circle(world.pos(body), 12.0f32, vein_render.Color.cyan())
+        .to_svg()
+
+    provide { vein_app.StdioRenderer } {
+        vein_app.Renderer.submit_frame(60u64, svg)
+    }
+}`,
+    },
+    {
       label: "Scene",
       file: "examples/vein_arena/main.blood",
       desc: "Build a parent-child scene hierarchy and spawn it into app.world.",
@@ -565,16 +600,16 @@ assert report.passed`,
   // 27-Package Table
   // ---------------------------------------------------------------------------
   const packages = [
-    { name: "vein_math", group: "core", caps: "[]", use: "Vec2/3/4, Quat, Mat4, Transform, BodyState2D.SoA, Fixed32/FixedVec2, geometry primitives, Bezier/Catmull-Rom curves" },
+    { name: "vein_math", group: "core", caps: "[]", use: "Vec2/3/4, vec2/vec3, lerpf/clampf/move_towards, Quat, Mat4, Transform, BodyState2D.SoA, Fixed32/FixedVec2, geometry, curves" },
     { name: "vein_ecs", group: "core", caps: "[]", use: "Entities, BlueprintRegistry, component masks, ChildOf hierarchies, forbid_pair rules, schedules, SparseSet/RingBuffer, checkpoints" },
     { name: "vein_scene", group: "core", caps: "[]", use: "SceneNode trees, bottom-up OnReady, JSON serialization, PrefabCatalog templates" },
     { name: "vein_inspect", group: "core", caps: "[]", use: "JSON-RPC 2.0 queries for world summary, entities, schedules, invariants, and batch calls" },
-    { name: "vein_app", group: "core", caps: "[.Clock, .Fs, .Stdio]", use: "App loop, FixedTime, AppState, DespawnOnExit, InputState, ActionMap, asset registry, Clock.Test / MemFs" },
+    { name: "vein_app", group: "core", caps: "[.Clock, .Fs, .Stdio]", use: "App loop, spawn_at/position_of/set_position/step_ticks, FixedTime, AppState, DespawnOnExit, InputState, ActionMap, Clock.Test / MemFs" },
 
-    { name: "vein_physics", group: "2d", caps: "[]", use: "RigidBody2D.SoA, SpatialHash2D, circle/AABB contacts, impulse solver, raycast_2d, TriggerTracker2D, constraints, swept CCD" },
-    { name: "vein_render", group: "2d", caps: "[]", use: "Camera2D, CameraRig2D (follow/deadzone/shake), z-sorted DrawList, SpriteAtlas, primitives, 2D lighting, SVG snapshots" },
+    { name: "vein_physics", group: "2d", caps: "[]", use: "Body2D/Physics2D/BodyHandle, RigidBody2D.SoA, SpatialHash2D, contacts, impulse solver, raycast_2d, TriggerTracker2D, constraints, CCD" },
+    { name: "vein_render", group: "2d", caps: "[]", use: "Canvas2D, Camera2D, CameraRig2D (follow/deadzone/shake), z-sorted DrawList, SpriteAtlas, primitives, 2D lighting, SVG snapshots" },
     { name: "vein_ui", group: "2d", caps: "[]", use: "Flex layout (UiTree), hit-testing, panels/buttons/progress bars/slot rows, layout audit, WCAG contrast check" },
-    { name: "vein_audio", group: "2d", caps: "[]", use: "AudioMixer, spatial pan/attenuation, PcmProbe, ADSR/lowpass/delay/soft-clip DSP, StepSequencer/midi_to_hz, procedural SFX" },
+    { name: "vein_audio", group: "2d", caps: "[]", use: "Sound/play_sound/play_sound_at, AudioMixer, spatial pan/attenuation, PcmProbe, ADSR/lowpass/delay/soft-clip DSP, StepSequencer/midi_to_hz" },
     { name: "vein_anim", group: "2d", caps: "[]", use: "TweenTrack.SoA, EaseKind easing curves, keyframe tracks, animation state machines" },
     { name: "vein_tilemap", group: "2d", caps: "[]", use: "Dense 2D TileGrid, solid flags, rectangular fills, ASCII preview, connectivity check" },
     { name: "vein_particles", group: "2d", caps: "[]", use: "ParticleBank emitter, radial bursts, gravity stepping, DrawList integration" },

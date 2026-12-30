@@ -58,40 +58,33 @@ pub fn main() needs { std.sys.Stdio } {
     let app = vein_app.App.new().with_fixed_hz(60u32)
     app.add_plugin(vein_app.DefaultPlugins {})
 
-    let player_node = vein_scene.SceneNode.new("Player")
-        .with_xyz(0.0f32, 0.0f32, 0.0f32)
-        .with_component(vein_app.COMPONENT_TRANSFORM)
-    let spawned = vein_scene.spawn_scene(
-        mut app.world,
-        vein_scene.Scene.new("MyGame", move player_node),
+    let player = vein_app.spawn_at(mut app, vein_math.vec2(0.0f32, 0.0f32))
+    let world = vein_physics.Physics2D.new()
+    let body = world.add(
+        vein_physics.Body2D.dynamic_at(vein_math.vec2(0.0f32, 0.0f32))
+            .velocity(vein_math.vec2(48.0f32, 0.0f32))
+            .mass(1.0f32)
+            .bounce(0.8f32),
     )
-    let .Some(player) = spawned.find_by_name("Player") else {
-        return
-    }
 
-    let bodies = vein_physics.RigidBody2D.SoA.with_capacity(1u64)
-    bodies.push(vein_physics.RigidBody2D.dynamic(0.0f32, 0.0f32, 48.0f32, 0.0f32, 1.0f32, 0.8f32))
-
-    // Fixed 60 Hz simulation step (1 second)
-    let dt = 1.0f32 / 60.0f32
     for _ in 0..60u64 {
-        let _ = app.world.increment_tick()
-        vein_physics.step_physics_soa(mut bodies, dt, 0.0f32, 0.01f32)
+        world.step(1.0f32 / 60.0f32)
     }
+    vein_app.step_ticks(mut app, 60u64)
+    vein_app.set_position(mut app, player, world.pos(body))
 
-    let cols = bodies.view_of()
-    let dl = vein_render.DrawList.new()
-    dl.push_clear(vein_render.Color.rgb(18u8, 22u8, 30u8))
-    dl.push_circle(player.raw(), 1i32, cols.x[0], cols.y[0], 12.0f32, vein_render.Color.cyan())
-
-    let cam = vein_render.Camera2D.new(1280.0f32, 720.0f32)
-    let svg = vein_render.render_svg(dl, cam)
+    let svg = vein_render.Canvas2D.new(1280.0f32, 720.0f32)
+        .clear(vein_render.Color.rgb(18u8, 22u8, 30u8))
+        .circle(world.pos(body), 12.0f32, vein_render.Color.cyan())
+        .to_svg()
 
     provide { vein_app.StdioRenderer } {
         vein_app.Renderer.submit_frame(60u64, svg)
     }
 }
 ```
+
+In loops, chain `Canvas2D` via `canvas = (move canvas).circle(...)`. For one-shot sound effects, build a `Sound` preset and pass it to `vein_audio.play_sound(mut mixer, vein_audio.Sound.tone(440.0f32, 0.15f32).wave(.Square).volume(0.6f32))` (or `play_sound_at` with world/listener positions).
 
 ### 3. Run it
 
@@ -304,20 +297,20 @@ let json = vein_playtest.to_json(report)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `Quat`, `Mat4`, `Transform`, `BodyState2D.SoA`, `Fixed32`/`FixedVec2`, geometry primitives, Bezier/Catmull-Rom curves |
+| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `lerpf`/`clampf`/`move_towards`, `Quat`, `Mat4`, `Transform`, `BodyState2D.SoA`, `Fixed32`/`FixedVec2`, geometry, curves |
 | `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `BlueprintRegistry`, component masks, `ChildOf` hierarchies, `forbid_pair` checks, schedules, `SparseSet`/`RingBuffer`, checkpoints |
 | `vein_scene` | `pkg/vein_scene` | `[]` | `SceneNode` trees, bottom-up `OnReady`, JSON serialization, `PrefabCatalog` templates |
 | `vein_inspect` | `pkg/vein_inspect` | `[]` | JSON-RPC 2.0 queries for world counts, entities, schedules, invariants, and batch calls |
-| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `FixedTime`, `AppState<S>`, `DespawnOnExit`, `InputState`, `ActionMap`, asset registry, `Clock.Test` / `MemFs` |
+| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `spawn_at`/`position_of`/`set_position`/`step_ticks`, `FixedTime`, `AppState<S>`, `DespawnOnExit`, `InputState`, `ActionMap`, `Clock.Test` / `MemFs` |
 
 ### 2D (9)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_physics` | `pkg/vein_physics` | `[]` | `RigidBody2D.SoA`, `SpatialHash2D`, circle/AABB contacts, impulse solver, `raycast_2d`, `TriggerTracker2D`, constraints, swept CCD |
-| `vein_render` | `pkg/vein_render` | `[]` | `Camera2D`, `CameraRig2D` (follow/deadzone/shake), z-sorted `DrawList`, `SpriteAtlas`, primitives, 2D lighting, SVG snapshots |
+| `vein_physics` | `pkg/vein_physics` | `[]` | `Body2D`/`Physics2D`/`BodyHandle`, `RigidBody2D.SoA`, `SpatialHash2D`, contacts, impulse solver, `raycast_2d`, `TriggerTracker2D`, constraints, CCD |
+| `vein_render` | `pkg/vein_render` | `[]` | `Canvas2D`, `Camera2D`, `CameraRig2D` (follow/deadzone/shake), z-sorted `DrawList`, `SpriteAtlas`, primitives, 2D lighting, SVG snapshots |
 | `vein_ui` | `pkg/vein_ui` | `[]` | Flex layout (`UiTree`), hit-testing, panels/buttons/progress bars/slot rows, layout overlap audit, WCAG contrast check |
-| `vein_audio` | `pkg/vein_audio` | `[]` | `AudioMixer`, spatial pan/attenuation, `PcmProbe`, ADSR/lowpass/delay/soft-clip DSP, `StepSequencer`/`midi_to_hz`, procedural SFX |
+| `vein_audio` | `pkg/vein_audio` | `[]` | `Sound`/`play_sound`/`play_sound_at`, `AudioMixer`, spatial pan/attenuation, `PcmProbe`, ADSR/lowpass/delay/soft-clip DSP, `StepSequencer`/`midi_to_hz` |
 | `vein_anim` | `pkg/vein_anim` | `[]` | `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
 | `vein_tilemap` | `pkg/vein_tilemap` | `[]` | Dense 2D `TileGrid`, solid flags, rectangular fills, ASCII preview, connectivity check |
 | `vein_particles` | `pkg/vein_particles` | `[]` | `ParticleBank` emitter, radial bursts, gravity stepping, `DrawList` integration |
