@@ -1,0 +1,451 @@
+namespace vein_physics3d
+
+/// Hard cap on allocated cells (`256 * 256`) so extreme `half_extent / cell_size`
+/// ratios never exhaust memory.
+pub const MAX_XZ_GRID_SIDE: u32 = 256u32
+
+priv const INVALID_CELL: u32 = 0xFFFF_FFFFu32
+priv const MAX_U32_U64: u64 = 0xFFFF_FFFFu64
+
+/// Zero-allocation 2D XZ flat-CSR uniform spatial grid for broadphase sphere-pair
+/// queries across thousands of ocean-surface or seabed balls.
+///
+/// Uses a **5-cell forward half-stencil** — `(0, 0)` with `j > i`, `(1, 0)`,
+/// `(-1, 1)`, `(0, 1)`, `(1, 1)` — so every candidate sphere pair is visited
+/// **exactly once** with zero duplicate pairs and zero sorting required.
+/// Coordinates outside `[-half_extent, +half_extent]` are clamped into boundary
+/// cells so out-of-bounds spheres still collide accurately.
+///
+/// Effective `cell_size` is automatically raised to at least `2.0 * max_radius`
+/// (and sized so `cols * rows <= MAX_XZ_GRID_SIDE^2`), guaranteeing exact parity
+/// with brute-force `O(N^2)` sphere-sphere overlap checks.
+pub struct XzCsrGrid {
+    priv cols: u32,
+    priv rows: u32,
+    priv origin_x: f64,
+    priv origin_z: f64,
+    priv cell_size: f64,
+    priv item_count: u64,
+    priv offsets: Vec<u32>,
+    priv counts: Vec<u32>,
+    priv write_cursor: Vec<u32>,
+    priv indices: Vec<u32>,
+    priv cell_of: Vec<u32>,
+}
+
+/// Creates an empty `XzCsrGrid`.
+pub fn XzCsrGrid.new() -> XzCsrGrid {
+    XzCsrGrid {
+        cols: 0u32,
+        rows: 0u32,
+        origin_x: 0.0f64,
+        origin_z: 0.0f64,
+        cell_size: 1.0f64,
+        item_count: 0u64,
+        offsets: Vec.new<u32>(),
+        counts: Vec.new<u32>(),
+        write_cursor: Vec.new<u32>(),
+        indices: Vec.new<u32>(),
+        cell_of: Vec.new<u32>(),
+    }
+}
+
+/// Creates an empty `XzCsrGrid` preallocated for `max_items` spheres and `max_cells` cells.
+pub fn XzCsrGrid.with_capacity(max_items: u64, max_cells: u64) -> XzCsrGrid {
+    let capped_cells = if max_cells > (MAX_XZ_GRID_SIDE.to_u64() * MAX_XZ_GRID_SIDE.to_u64()) {
+        MAX_XZ_GRID_SIDE.to_u64() * MAX_XZ_GRID_SIDE.to_u64()
+    } else {
+        max_cells
+    }
+    let off_cap = if capped_cells == 0u64 { 0u64 } else { capped_cells + 1u64 }
+    XzCsrGrid {
+        cols: 0u32,
+        rows: 0u32,
+        origin_x: 0.0f64,
+        origin_z: 0.0f64,
+        cell_size: 1.0f64,
+        item_count: 0u64,
+        offsets: Vec.with_capacity<u32>(off_cap),
+        counts: Vec.with_capacity<u32>(capped_cells),
+        write_cursor: Vec.with_capacity<u32>(capped_cells),
+        indices: Vec.with_capacity<u32>(max_items),
+        cell_of: Vec.with_capacity<u32>(max_items),
+    }
+}
+
+/// Returns the number of grid columns along X.
+pub fn XzCsrGrid.cols(grid: XzCsrGrid) -> u32 { grid.cols }
+
+/// Returns the number of grid rows along Z.
+pub fn XzCsrGrid.rows(grid: XzCsrGrid) -> u32 { grid.rows }
+
+/// Returns the total allocated cell count (`cols * rows`).
+pub fn XzCsrGrid.cell_count(grid: XzCsrGrid) -> u64 {
+    grid.cols.to_u64() * grid.rows.to_u64()
+}
+
+/// Returns the effective cell width along X and Z (always `>= 2 * max_radius`).
+pub fn XzCsrGrid.cell_size(grid: XzCsrGrid) -> f32 { grid.cell_size.to_f32() }
+
+/// Returns the world-space minimum X coordinate of cell column `0`.
+pub fn XzCsrGrid.origin_x(grid: XzCsrGrid) -> f32 { grid.origin_x.to_f32() }
+
+/// Returns the world-space minimum Z coordinate of cell row `0`.
+pub fn XzCsrGrid.origin_z(grid: XzCsrGrid) -> f32 { grid.origin_z.to_f32() }
+
+/// Returns the item slice length tracked by the last `rebuild()`.
+pub fn XzCsrGrid.item_count(grid: XzCsrGrid) -> u64 { grid.item_count }
+
+/// Returns the sphere indices stored in cell `(cx, cz)`, or an empty slice if OOB.
+pub fn XzCsrGrid.cell_items(grid: XzCsrGrid, cx: u32, cz: u32) -> [u32] {
+    if cx >= grid.cols || cz >= grid.rows {
+        return grid.indices.view_of()[0u64..0u64]
+    }
+    let cid = cz.to_u64() * grid.cols.to_u64() + cx.to_u64()
+    if cid + 1u64 >= grid.offsets.len() {
+        return grid.indices.view_of()[0u64..0u64]
+    }
+    let start = grid.offsets[cid].to_u64()
+    let end = grid.offsets[cid + 1u64].to_u64()
+    if end <= start || end > grid.indices.len() {
+        return grid.indices.view_of()[0u64..0u64]
+    }
+    grid.indices.view_of()[start..end]
+}
+
+priv fn ensure_u32_len(mut vec: Vec<u32>, target: u64) {
+    let cur = vec.len()
+    if cur < target {
+        vec.reserve(target - cur)
+        for _ in cur..target {
+            vec.push(0u32)
+        }
+    } else if cur > target {
+        vec.truncate(target)
+    }
+}
+
+priv fn zero_u32_all(mut vec: Vec<u32>) {
+    let view = vec.view_of_mut()
+    for i in 0u64..view.len() {
+        view[i] = 0u32
+    }
+}
+
+priv fn clamp_cell_coord(v: f64, origin: f64, cell_size: f64, side: u32) -> u32 {
+    if side <= 1u32 {
+        return 0u32
+    }
+    let rel = (v - origin) / cell_size
+    if !std.f64.is_finite(rel) {
+        return if rel > 0.0f64 { side - 1u32 } else { 0u32 }
+    }
+    let idx_f = std.f64.floor(rel)
+    if idx_f <= 0.0f64 {
+        0u32
+    } else if idx_f >= (side - 1u32).to_f64() {
+        side - 1u32
+    } else {
+        idx_f.to_u32()
+    }
+}
+
+/// Rebuilds the flat CSR grid in place for spheres `(xs[i], zs[i], radii[i])` over
+/// `[-half_extent, +half_extent]` in XZ.
+///
+/// Reuses all internal buffers for zero per-frame heap allocations after warm-up
+/// (only `counts` is zero-filled each rebuild). Invalid/non-finite or negative-radius
+/// entries are skipped cleanly. Non-positive or non-finite `half_extent` defaults to `1.0`.
+/// Callers must pass the same `xs`, `zs`, and `radii` slices to `query_pairs_into`.
+pub fn XzCsrGrid.rebuild(
+    mut grid: XzCsrGrid,
+    xs: [f32],
+    zs: [f32],
+    radii: [f32],
+    half_extent: f32,
+    cell_size: f32,
+) {
+    let raw_n = xs.len()
+    if zs.len() < raw_n { raw_n = zs.len() }
+    if radii.len() < raw_n { raw_n = radii.len() }
+    if raw_n > MAX_U32_U64 { raw_n = MAX_U32_U64 }
+    grid.item_count = raw_n
+
+    if raw_n == 0u64 {
+        grid.cols = 0u32
+        grid.rows = 0u32
+        grid.offsets.clear()
+        grid.counts.clear()
+        grid.write_cursor.clear()
+        grid.indices.clear()
+        grid.cell_of.clear()
+        return
+    }
+
+    // Compute maximum valid sphere radius so cell_size stays strictly > 2 * max_radius.
+    let max_r = 0.0f64
+    let valid_count = 0u64
+    for i in 0u64..raw_n {
+        let xf = xs[i]
+        let zf = zs[i]
+        let rf = radii[i]
+        if std.f32.is_finite(xf) && std.f32.is_finite(zf) && std.f32.is_finite(rf) && rf >= 0.0f32 {
+            let rd = rf.to_f64()
+            if rd > max_r {
+                max_r = rd
+            }
+            valid_count = valid_count + 1u64
+        }
+    }
+
+    if valid_count == 0u64 {
+        grid.cols = 0u32
+        grid.rows = 0u32
+        grid.offsets.clear()
+        grid.counts.clear()
+        grid.write_cursor.clear()
+        grid.indices.clear()
+        grid.cell_of.clear()
+        return
+    }
+
+    let eff_half = if std.f32.is_finite(half_extent) && half_extent > 0.0f32 {
+        half_extent.to_f64()
+    } else {
+        1.0f64
+    }
+    let req_cell = if std.f32.is_finite(cell_size) && cell_size > 0.0f32 {
+        cell_size.to_f64()
+    } else {
+        1.0f64
+    }
+    // Add a small relative + absolute safety margin so tangentially touching spheres
+    // (|dx| == 2 * max_radius) can never straddle >= 2 cell boundaries from 1-ULP rounding.
+    let min_cell = max_r * 2.0f64 * (1.0f64 + 1.0e-6f64) + 1.0e-9f64
+    let eff_cell = if req_cell >= min_cell { req_cell } else { min_cell }
+    if eff_cell <= 0.0f64 {
+        eff_cell = 1.0f64
+    }
+
+    let span = eff_half * 2.0f64
+    let side_f = std.f64.ceil(span / eff_cell)
+    let side: u32 = if !std.f64.is_finite(side_f) || side_f <= 1.0f64 {
+        1u32
+    } else if side_f >= MAX_XZ_GRID_SIDE.to_f64() {
+        eff_cell = span / MAX_XZ_GRID_SIDE.to_f64()
+        MAX_XZ_GRID_SIDE
+    } else {
+        side_f.to_u32()
+    }
+    // Re-enforce cell_size >= min_cell even if clamped to MAX_XZ_GRID_SIDE.
+    if eff_cell < min_cell && min_cell > 0.0f64 {
+        eff_cell = min_cell
+        let adj_f = std.f64.ceil(span / eff_cell)
+        side = if !std.f64.is_finite(adj_f) || adj_f <= 1.0f64 {
+            1u32
+        } else if adj_f >= MAX_XZ_GRID_SIDE.to_f64() {
+            MAX_XZ_GRID_SIDE
+        } else {
+            adj_f.to_u32()
+        }
+    }
+
+    grid.cols = side
+    grid.rows = side
+    grid.origin_x = -eff_half
+    grid.origin_z = -eff_half
+    grid.cell_size = eff_cell
+
+    let cell_total = side.to_u64() * side.to_u64()
+    ensure_u32_len(mut grid.counts, cell_total)
+    zero_u32_all(mut grid.counts)
+    ensure_u32_len(mut grid.write_cursor, cell_total)
+    ensure_u32_len(mut grid.offsets, cell_total + 1u64)
+    ensure_u32_len(mut grid.cell_of, raw_n)
+
+    // Pass 1: bin every valid sphere and count per cell.
+    let counts_v = grid.counts.view_of_mut()
+    let cell_of_v = grid.cell_of.view_of_mut()
+    let cols_u64 = side.to_u64()
+    for i in 0u64..raw_n {
+        let xf = xs[i]
+        let zf = zs[i]
+        let rf = radii[i]
+        if std.f32.is_finite(xf) && std.f32.is_finite(zf) && std.f32.is_finite(rf) && rf >= 0.0f32 {
+            let cx = clamp_cell_coord(xf.to_f64(), grid.origin_x, eff_cell, side)
+            let cz = clamp_cell_coord(zf.to_f64(), grid.origin_z, eff_cell, side)
+            let cid = cz.to_u64() * cols_u64 + cx.to_u64()
+            cell_of_v[i] = cid.to_u32()
+            counts_v[cid] = counts_v[cid] + 1u32
+        } else {
+            cell_of_v[i] = INVALID_CELL
+        }
+    }
+
+    // Prefix sum into offsets and initialize write_cursor.
+    let off_v = grid.offsets.view_of_mut()
+    let cur_v = grid.write_cursor.view_of_mut()
+    let counts_ro = grid.counts.view_of()
+    let running = 0u64
+    for c in 0u64..cell_total {
+        off_v[c] = running.to_u32()
+        cur_v[c] = running.to_u32()
+        running = running + counts_ro[c].to_u64()
+    }
+    off_v[cell_total] = running.to_u32()
+
+    // Pass 2: scatter valid sphere indices into contiguous CSR storage.
+    ensure_u32_len(mut grid.indices, valid_count)
+    let idx_v = grid.indices.view_of_mut()
+    let cell_of_ro = grid.cell_of.view_of()
+    let off_ro = grid.offsets.view_of()
+    let cur_mut = grid.write_cursor.view_of_mut()
+    for i in 0u64..raw_n {
+        let cid_u32 = cell_of_ro[i]
+        if cid_u32 != INVALID_CELL {
+            let cid = cid_u32.to_u64()
+            let pos = cur_mut[cid].to_u64()
+            let end = off_ro[cid + 1u64].to_u64()
+            if pos < end {
+                idx_v[pos] = i.to_u32()
+                cur_mut[cid] = (pos + 1u64).to_u32()
+            }
+        }
+    }
+}
+
+priv fn spheres_overlap_f64(
+    a: u64,
+    b: u64,
+    xs: [f32],
+    ys: [f32],
+    zs: [f32],
+    radii: [f32],
+) -> bool {
+    let ya = ys[a]
+    let yb = ys[b]
+    if !std.f32.is_finite(ya) || !std.f32.is_finite(yb) {
+        return false
+    }
+    let dx = xs[b].to_f64() - xs[a].to_f64()
+    let dy = yb.to_f64() - ya.to_f64()
+    let dz = zs[b].to_f64() - zs[a].to_f64()
+    let rsum = radii[a].to_f64() + radii[b].to_f64()
+    (dx * dx + dy * dy + dz * dz) <= (rsum * rsum)
+}
+
+priv fn emit_cross_cell(
+    base_items: [u32],
+    nbr_items: [u32],
+    xs: [f32],
+    ys: [f32],
+    zs: [f32],
+    radii: [f32],
+    mut pairs: Vec<(u64, u64)>,
+) {
+    for ii in 0u64..base_items.len() {
+        let a = base_items[ii].to_u64()
+        for jj in 0u64..nbr_items.len() {
+            let b = nbr_items[jj].to_u64()
+            if spheres_overlap_f64(a, b, xs, ys, zs, radii) {
+                if a < b {
+                    pairs.push((a, b))
+                } else {
+                    pairs.push((b, a))
+                }
+            }
+        }
+    }
+}
+
+/// Clears `pairs` and appends every canonical `(min, max)` overlapping sphere pair
+/// using the 5-cell forward half-stencil (`(0,0)` with `j > i`, `(1,0)`, `(-1,1)`,
+/// `(0,1)`, `(1,1)`).
+///
+/// Exact `f64` sphere-sphere overlap test (`dist_sq <= (r_a + r_b)^2`, zero `sqrt`).
+/// Emits each overlapping pair exactly once with zero duplicates and zero sorting.
+pub fn XzCsrGrid.query_pairs_into(
+    grid: XzCsrGrid,
+    xs: [f32],
+    ys: [f32],
+    zs: [f32],
+    radii: [f32],
+    mut pairs: Vec<(u64, u64)>,
+) {
+    pairs.clear()
+    let cols = grid.cols
+    let rows = grid.rows
+    if cols == 0u32 || rows == 0u32 {
+        return
+    }
+    let lim = grid.item_count
+    if xs.len() < lim || ys.len() < lim || zs.len() < lim || radii.len() < lim {
+        return
+    }
+
+    let indices = grid.indices.view_of()
+    let offsets = grid.offsets.view_of()
+    let cols_u64 = cols.to_u64()
+
+    for cz in 0u32..rows {
+        let row_base = cz.to_u64() * cols_u64
+        for cx in 0u32..cols {
+            let cid = row_base + cx.to_u64()
+            let s0 = offsets[cid].to_u64()
+            let e0 = offsets[cid + 1u64].to_u64()
+            if s0 >= e0 {
+                continue
+            }
+            let base = indices[s0..e0]
+
+            // (0, 0): intra-cell pairs with jj > ii (indices inserted in ascending order).
+            let blen = base.len()
+            for ii in 0u64..blen {
+                let a = base[ii].to_u64()
+                for jj in (ii + 1u64)..blen {
+                    let b = base[jj].to_u64()
+                    if spheres_overlap_f64(a, b, xs, ys, zs, radii) {
+                        pairs.push((a, b))
+                    }
+                }
+            }
+
+            // (1, 0): east neighbor.
+            if cx + 1u32 < cols {
+                let nid = cid + 1u64
+                let ns = offsets[nid].to_u64()
+                let ne = offsets[nid + 1u64].to_u64()
+                if ns < ne {
+                    emit_cross_cell(base, indices[ns..ne], xs, ys, zs, radii, mut pairs)
+                }
+            }
+
+            // Next row (+1 Z): (-1, 1), (0, 1), (1, 1).
+            if cz + 1u32 < rows {
+                let next_row = row_base + cols_u64
+                if cx > 0u32 {
+                    let nid = next_row + (cx - 1u32).to_u64()
+                    let ns = offsets[nid].to_u64()
+                    let ne = offsets[nid + 1u64].to_u64()
+                    if ns < ne {
+                        emit_cross_cell(base, indices[ns..ne], xs, ys, zs, radii, mut pairs)
+                    }
+                }
+                let nid_s = next_row + cx.to_u64()
+                let ns_s = offsets[nid_s].to_u64()
+                let ne_s = offsets[nid_s + 1u64].to_u64()
+                if ns_s < ne_s {
+                    emit_cross_cell(base, indices[ns_s..ne_s], xs, ys, zs, radii, mut pairs)
+                }
+                if cx + 1u32 < cols {
+                    let nid_se = next_row + (cx + 1u32).to_u64()
+                    let ns_se = offsets[nid_se].to_u64()
+                    let ne_se = offsets[nid_se + 1u64].to_u64()
+                    if ns_se < ne_se {
+                        emit_cross_cell(base, indices[ns_se..ne_se], xs, ys, zs, radii, mut pairs)
+                    }
+                }
+            }
+        }
+    }
+}

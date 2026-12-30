@@ -409,7 +409,7 @@ priv fn app_set_parent(
     slot.with { mut opt =>
         match std.mem.take(mut opt) {
             .Some(app) => {
-                let ok = app.world.set_parent(child, parent)
+                let ok = app.set_parent(child, parent)
                 opt = .Some(move app)
                 ok
             },

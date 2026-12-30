@@ -1,6 +1,6 @@
 namespace vein_scene
 
-/// Declarative scene hierarchy node inspired by Bevy 0.20's BSN ergonomics.
+/// Declarative scene hierarchy node for composable entity trees.
 /// Compose trees with fluent builders and instantiate them with `spawn_scene`.
 pub struct SceneNode {
     pub name: str,
@@ -193,7 +193,7 @@ priv fn spawn_scene_impl(
         mut tags,
     )
 
-    // Bevy 0.20 bottom-up readiness: children fire OnReady before their parents.
+    // Bottom-up readiness: children fire OnReady before their parents.
     let _ = world.mark_ready_subtree(root)
     let node_count = entities.len()
 

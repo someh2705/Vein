@@ -313,4 +313,24 @@ test "effects_di AppCtx is safe across concurrent fork tasks" {
     }
 }
 
+test "effects_di App.set_parent propagates on same tick without advancing clock" {
+    provide { AppCtx.New } {
+        let parent = AppCtx.spawn()
+        let child = AppCtx.spawn()
+        AppCtx.set_transform(parent, vein_math.Transform.from_xyz(10.0f32, 0.0f32, 0.0f32))
+        AppCtx.set_transform(child, vein_math.Transform.from_xyz(3.0f32, 1.0f32, 0.0f32))
+        let _ = AppCtx.propagate_transforms()
+        // Same change tick: reparenting alone must mark hierarchy_dirty and recompute global.
+        let tick_before = AppCtx.change_tick()
+        assert AppCtx.set_parent(child, parent)
+        assert AppCtx.change_tick() == tick_before
+        assert AppCtx.propagate_transforms() == 2u64
+        let .Some(cg) = AppCtx.get_global_transform(child) else {
+            assert false
+            return
+        }
+        assert cg.translation().x == 13.0f32 && cg.translation().y == 1.0f32
+    }
+}
+
 

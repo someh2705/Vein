@@ -99,7 +99,7 @@ priv fn ensure_core_schedules(mut app: App) {
     }
 }
 
-/// Creates a new `App` pre-populated with all 7 Bevy 0.20 schedule stages and a 60 Hz `FixedTime`.
+/// Creates a new `App` pre-populated with all 7 core schedule stages and a 60 Hz `FixedTime`.
 pub fn App.new() -> App {
     App {
         world: vein_ecs.World.new(),
@@ -249,6 +249,17 @@ pub fn App.get_transform(app: App, entity: vein_ecs.Entity) -> Option<view vein_
 /// Borrows an entity's propagated `GlobalTransform`, if present.
 pub fn App.get_global_transform(app: App, entity: vein_ecs.Entity) -> Option<view vein_math.GlobalTransform> {
     app.global_transforms.get_view(entity)
+}
+
+/// Reparents `child` under `parent` in `app.world.hierarchy` and marks the
+/// transform hierarchy dirty so the next `propagate_transforms()` refreshes
+/// world transforms even when no local `Transform` changed on the same tick.
+pub fn App.set_parent(mut app: App, child: vein_ecs.Entity, parent: vein_ecs.Entity) -> bool {
+    let ok = app.world.set_parent(child, parent)
+    if ok {
+        app.hierarchy_dirty = true
+    }
+    ok
 }
 
 /// Spawns a declarative `vein_scene.Scene` into `app.world`, installs every node's local `Transform`,
