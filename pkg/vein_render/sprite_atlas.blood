@@ -1,0 +1,226 @@
+namespace vein_render
+
+/// Normalized texture UV rectangle with top-left `(u0, v0)` and bottom-right `(u1, v1)`.
+@derive(Copy, Show)
+pub struct UvRect {
+    pub u0: f32,
+    pub v0: f32,
+    pub u1: f32,
+    pub v1: f32,
+}
+
+/// Named pixel-space sub-rectangle inside a `SpriteAtlas` paired with its computed UV bounds.
+@derive(Show)
+pub struct AtlasRegion {
+    pub name: str,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub uv: UvRect,
+}
+
+/// Pure, Zero-RC UV sprite atlas and grid frame slicer with overlap auditing.
+pub struct SpriteAtlas {
+    pub tex_w: u32,
+    pub tex_h: u32,
+    priv regions: Vec<AtlasRegion>,
+}
+
+/// Computes `x * step` without `u64` overflow, returning `false` if the product exceeds `limit`.
+priv fn atlas_mul_fits(count: u64, step: u64, limit: u64) -> bool {
+    if count == 0u64 {
+        return true
+    }
+    if step > limit / count {
+        return false
+    }
+    true
+}
+
+/// Returns `true` when two half-open pixel rectangles `[x, x + w) x [y, y + h)` strictly intersect.
+priv fn atlas_regions_overlap(a: AtlasRegion, b: AtlasRegion) -> bool {
+    let ax0 = a.x.to_u64()
+    let ay0 = a.y.to_u64()
+    let ax1 = ax0 + a.w.to_u64()
+    let ay1 = ay0 + a.h.to_u64()
+    let bx0 = b.x.to_u64()
+    let by0 = b.y.to_u64()
+    let bx1 = bx0 + b.w.to_u64()
+    let by1 = by0 + b.h.to_u64()
+    ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1
+}
+
+/// Formats a human-readable overlap diagnostic for two intersecting atlas regions.
+priv fn atlas_overlap_message(a: AtlasRegion, b: AtlasRegion) -> str {
+    let ax0 = a.x.to_u64()
+    let ay0 = a.y.to_u64()
+    let ax1 = ax0 + a.w.to_u64()
+    let ay1 = ay0 + a.h.to_u64()
+    let bx0 = b.x.to_u64()
+    let by0 = b.y.to_u64()
+    let bx1 = bx0 + b.w.to_u64()
+    let by1 = by0 + b.h.to_u64()
+    let ox0 = if ax0 > bx0 { ax0 } else { bx0 }
+    let oy0 = if ay0 > by0 { ay0 } else { by0 }
+    let ox1 = if ax1 < bx1 { ax1 } else { bx1 }
+    let oy1 = if ay1 < by1 { ay1 } else { by1 }
+    let ow = ox1 - ox0
+    let oh = oy1 - oy0
+    "overlap: '${a.name}' [${a.x},${a.y} ${a.w}x${a.h}] and '${b.name}' [${b.x},${b.y} ${b.w}x${b.h}] intersect at [${ox0},${oy0} ${ow}x${oh}]"
+}
+
+/// Creates an empty `SpriteAtlas` for a texture of size `(tex_w, tex_h)` pixels.
+pub fn SpriteAtlas.new(tex_w: u32, tex_h: u32) -> SpriteAtlas {
+    SpriteAtlas {
+        tex_w,
+        tex_h,
+        regions: Vec.new<AtlasRegion>(),
+    }
+}
+
+/// Registers a named pixel region in `atlas`, computing clamped UVs in `[0.0, 1.0]`.
+///
+/// Rejects zero-sized atlas textures, zero-sized regions, and out-of-bounds rectangles.
+/// Duplicate names are appended (so `audit_overlaps` still checks every stored entry);
+/// `get_uv` returns the first matching region.
+pub fn SpriteAtlas.add_region(
+    mut atlas: SpriteAtlas,
+    name: str,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> bool {
+    if atlas.tex_w == 0u32 || atlas.tex_h == 0u32 {
+        return false
+    }
+    if w == 0u32 || h == 0u32 {
+        return false
+    }
+    let tw = atlas.tex_w.to_u64()
+    let th = atlas.tex_h.to_u64()
+    let x_end = x.to_u64() + w.to_u64()
+    let y_end = y.to_u64() + h.to_u64()
+    if x_end > tw || y_end > th {
+        return false
+    }
+
+    let fw = atlas.tex_w.to_f32()
+    let fh = atlas.tex_h.to_f32()
+    let uv = UvRect {
+        u0: clamp01(x.to_f32() / fw),
+        v0: clamp01(y.to_f32() / fh),
+        u1: clamp01(x_end.to_f32() / fw),
+        v1: clamp01(y_end.to_f32() / fh),
+    }
+    atlas.regions.push(AtlasRegion {
+        name: name.clone(),
+        x,
+        y,
+        w,
+        h,
+        uv,
+    })
+    true
+}
+
+/// Slices a row-major grid of `cols * rows` cells separated by `pad` pixels between adjacent cells.
+///
+/// Regions are named `"${prefix}_${index}"` using the row-major cell index (`row * cols + col`).
+/// Out-of-bounds cells are skipped while preserving cell indices for remaining cells.
+/// Returns the number of regions successfully added.
+pub fn SpriteAtlas.slice_grid(
+    mut atlas: SpriteAtlas,
+    prefix: str,
+    cols: u32,
+    rows: u32,
+    cell_w: u32,
+    cell_h: u32,
+    pad: u32,
+) -> u64 {
+    if atlas.tex_w == 0u32 || atlas.tex_h == 0u32 {
+        return 0u64
+    }
+    if cols == 0u32 || rows == 0u32 || cell_w == 0u32 || cell_h == 0u32 {
+        return 0u64
+    }
+
+    let tw = atlas.tex_w.to_u64()
+    let th = atlas.tex_h.to_u64()
+    let cw = cell_w.to_u64()
+    let ch = cell_h.to_u64()
+    let step_x = cw + pad.to_u64()
+    let step_y = ch + pad.to_u64()
+
+    let added = 0u64
+    let frame_idx = 0u64
+    let row_count = rows.to_u64()
+    let col_count = cols.to_u64()
+
+    for r in 0u64..row_count {
+        if !atlas_mul_fits(r, step_y, th) {
+            frame_idx = frame_idx + col_count
+            continue
+        }
+        let cy = r * step_y
+        if cy > th || ch > th - cy {
+            frame_idx = frame_idx + col_count
+            continue
+        }
+        for c in 0u64..col_count {
+            if atlas_mul_fits(c, step_x, tw) {
+                let cx = c * step_x
+                if cx <= tw && cw <= tw - cx {
+                    let frame_name = "${prefix}_${frame_idx}"
+                    if atlas.add_region(frame_name, cx.to_u32(), cy.to_u32(), cell_w, cell_h) {
+                        added = added + 1u64
+                    }
+                }
+            }
+            frame_idx = frame_idx + 1u64
+        }
+    }
+    added
+}
+
+/// Returns the `UvRect` registered under `name`, or `.None` if absent.
+pub fn SpriteAtlas.get_uv(atlas: SpriteAtlas, name: str) -> Option<UvRect> {
+    let count = atlas.regions.len()
+    for i in 0u64..count {
+        if atlas.regions[i].name == name {
+            return .Some(atlas.regions[i].uv)
+        }
+    }
+    .None
+}
+
+/// Returns the `UvRect` for grid frame `"${prefix}_${index}"`, or `.None` if absent.
+pub fn SpriteAtlas.frame_uv(atlas: SpriteAtlas, prefix: str, index: u64) -> Option<UvRect> {
+    let frame_name = "${prefix}_${index}"
+    atlas.get_uv(frame_name)
+}
+
+/// Returns the total number of registered regions in `atlas`.
+pub fn SpriteAtlas.region_count(atlas: SpriteAtlas) -> u64 {
+    atlas.regions.len()
+}
+
+/// Audits all pairs of stored regions for strict pixel-space intersections.
+///
+/// Returns an empty vector when all regions are disjoint, or one human-readable
+/// diagnostic message per overlapping pair.
+pub fn SpriteAtlas.audit_overlaps(atlas: SpriteAtlas) -> Vec<str> {
+    let out = Vec.new<str>()
+    let count = atlas.regions.len()
+    for i in 0u64..count {
+        let j = i + 1u64
+        while j < count {
+            if atlas_regions_overlap(atlas.regions[i], atlas.regions[j]) {
+                out.push(atlas_overlap_message(atlas.regions[i], atlas.regions[j]))
+            }
+            j = j + 1u64
+        }
+    }
+    out
+}
