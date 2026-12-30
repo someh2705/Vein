@@ -1,0 +1,118 @@
+namespace vein_ui
+
+priv fn theme_approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    let diff = a - b
+    let abs_d = if diff < 0.0f32 { -diff } else { diff }
+    abs_d <= eps
+}
+
+test "black and white relative luminance and contrast ratio match WCAG 2.1 endpoints" {
+    let black = Rgb { r: 0u8, g: 0u8, b: 0u8 }
+    let white = Rgb { r: 255u8, g: 255u8, b: 255u8 }
+
+    assert theme_approx_eq(relative_luminance(black), 0.0f32, 0.0001f32)
+    assert theme_approx_eq(relative_luminance(white), 1.0f32, 0.0001f32)
+    assert theme_approx_eq(contrast_ratio(black, white), 21.0f32, 0.001f32)
+    assert theme_approx_eq(contrast_ratio(white, black), 21.0f32, 0.001f32)
+}
+
+test "sRGB linearization threshold and midtone luminance match WCAG 2.1" {
+    // 10 / 255 = 0.0392157 <= 0.04045 (linear branch)
+    let low_gray = Rgb { r: 10u8, g: 10u8, b: 10u8 }
+    let expected_low = (10.0f32 / 255.0f32) / 12.92f32
+    assert theme_approx_eq(relative_luminance(low_gray), expected_low, 0.0001f32)
+
+    // 128 / 255 = 0.5019608 > 0.04045 (gamma branch)
+    let mid_gray = Rgb { r: 128u8, g: 128u8, b: 128u8 }
+    assert theme_approx_eq(relative_luminance(mid_gray), 0.21586f32, 0.0005f32)
+
+    // Pure primaries verify WCAG luminance weights (0.2126, 0.7152, 0.0722).
+    let red = Rgb { r: 255u8, g: 0u8, b: 0u8 }
+    let green = Rgb { r: 0u8, g: 255u8, b: 0u8 }
+    let blue = Rgb { r: 0u8, g: 0u8, b: 255u8 }
+    assert theme_approx_eq(relative_luminance(red), 0.2126f32, 0.0001f32)
+    assert theme_approx_eq(relative_luminance(green), 0.7152f32, 0.0001f32)
+    assert theme_approx_eq(relative_luminance(blue), 0.0722f32, 0.0001f32)
+}
+
+test "identical colors always have contrast ratio 1.0" {
+    let samples = [
+        Rgb { r: 0u8, g: 0u8, b: 0u8 },
+        Rgb { r: 37u8, g: 99u8, b: 235u8 },
+        Rgb { r: 128u8, g: 128u8, b: 128u8 },
+        Rgb { r: 250u8, g: 248u8, b: 243u8 },
+        Rgb { r: 255u8, g: 255u8, b: 255u8 },
+    ]
+    for c in samples {
+        assert theme_approx_eq(contrast_ratio(c, c), 1.0f32, 0.0001f32)
+    }
+}
+
+test "built-in themes distinguish elevation contexts and fall back deterministically" {
+    let dark = ThemePalette.dark_obsidian()
+    let light = ThemePalette.light_paper()
+    let custom = ThemePalette { name: "unknown_theme" }
+
+    assert dark.name == "dark_obsidian"
+    assert light.name == "light_paper"
+
+    assert dark.resolve(.Base, .Bg) != dark.resolve(.Elevated, .Bg)
+    assert dark.resolve(.Elevated, .Bg) != dark.resolve(.Floating, .Bg)
+    assert dark.resolve(.Base, .Surface) != dark.resolve(.Elevated, .Surface)
+    assert dark.resolve(.Elevated, .Surface) != dark.resolve(.Floating, .Surface)
+
+    assert light.resolve(.Base, .Bg) != light.resolve(.Elevated, .Bg)
+    assert light.resolve(.Base, .Surface) != light.resolve(.Floating, .Surface)
+
+    assert custom.resolve(.Base, .Bg) == dark.resolve(.Base, .Bg)
+    assert custom.resolve(.Floating, .Accent) == dark.resolve(.Floating, .Accent)
+}
+
+test "dark_obsidian and light_paper pass WCAG AA 4.5 contrast audit across all contexts" {
+    let dark_report = audit_theme_contrast(ThemePalette.dark_obsidian(), 4.5f32)
+    assert dark_report.checked_pairs == 30u64
+    assert dark_report.is_accessible()
+    assert dark_report.violations.is_empty()
+
+    let light_report = audit_theme_contrast(ThemePalette.light_paper(), 4.5f32)
+    assert light_report.checked_pairs == 30u64
+    assert light_report.is_accessible()
+    assert light_report.violations.is_empty()
+}
+
+test "audit_theme_contrast reports violations when min_ratio exceeds palette contrast" {
+    let report = audit_theme_contrast(ThemePalette.dark_obsidian(), 20.5f32)
+    assert report.checked_pairs == 30u64
+    assert !report.is_accessible()
+    assert report.violations.len() == 30u64
+    for v in report.violations.view_of() {
+        assert v.ratio >= 1.0f32
+        assert v.ratio < 20.5f32
+    }
+}
+
+test "prop contrast_ratio is symmetric and bounded in 1.0..=21.0" (seed: u64, mut random: std.Tape) {
+    let a = Rgb {
+        r: random.uint_span(0u64, 255u64).to_u8(),
+        g: random.uint_span(0u64, 255u64).to_u8(),
+        b: random.uint_span(0u64, 255u64).to_u8(),
+    }
+    let b = Rgb {
+        r: random.uint_span(0u64, 255u64).to_u8(),
+        g: random.uint_span(0u64, 255u64).to_u8(),
+        b: random.uint_span(0u64, 255u64).to_u8(),
+    }
+    let la = relative_luminance(a)
+    let lb = relative_luminance(b)
+    assert std.f32.is_finite(la) && la >= 0.0f32 && la <= 1.0f32
+    assert std.f32.is_finite(lb) && lb >= 0.0f32 && lb <= 1.0f32
+
+    let ab = contrast_ratio(a, b)
+    let ba = contrast_ratio(b, a)
+    assert std.f32.is_finite(ab)
+    assert std.f32.is_finite(ba)
+    assert ab >= 1.0f32 && ab <= 21.0f32
+    assert ba >= 1.0f32 && ba <= 21.0f32
+    assert theme_approx_eq(ab, ba, 0.0001f32)
+    let _ = seed
+}
