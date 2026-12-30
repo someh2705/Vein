@@ -1,0 +1,11 @@
+/// vein_particles: Pure SoA 2D particle emitter, simulation, and DrawList integration.
+Package {
+    name: "vein_particles"
+    version: "1.5.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_render" }
+    ]
+}

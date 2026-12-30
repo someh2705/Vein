@@ -1,0 +1,224 @@
+namespace vein_particles
+
+/// SoA-ready 2D particle state with position, velocity, lifetime, radius, and RGBA color.
+@derive(Copy, std.SoA)
+pub struct Particle2D {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub age: f32,
+    pub lifetime: f32,
+    pub size: f32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+/// Pure Structure-of-Arrays container owning active 2D particles.
+pub struct ParticleBank {
+    pub particles: Particle2D.SoA,
+}
+
+/// Returns `true` when all floating-point fields of `p` are finite.
+priv fn is_particle_finite(p: Particle2D) -> bool {
+    std.f32.is_finite(p.x)
+        && std.f32.is_finite(p.y)
+        && std.f32.is_finite(p.vx)
+        && std.f32.is_finite(p.vy)
+        && std.f32.is_finite(p.age)
+        && std.f32.is_finite(p.lifetime)
+        && std.f32.is_finite(p.size)
+}
+
+/// Converts base byte alpha and normalized age/lifetime into linearly faded alpha.
+priv fn faded_alpha(base_a: u8, age: f32, lifetime: f32) -> u8 {
+    if !std.f32.is_finite(age) || !std.f32.is_finite(lifetime) || lifetime <= 0.0f32 {
+        return 0u8
+    }
+    let life_ratio = std.f32.clamp(1.0f32 - age / lifetime, 0.0f32, 1.0f32)
+    let scaled = base_a.to_f32() * life_ratio
+    std.f32.clamp(scaled + 0.5f32, 0.0f32, 255.0f32).to_u8()
+}
+
+/// Creates an empty `ParticleBank`.
+pub fn ParticleBank.new() -> ParticleBank {
+    ParticleBank { particles: Particle2D.SoA.new() }
+}
+
+/// Returns the number of particles currently stored in `b`.
+pub fn ParticleBank.len(b: ParticleBank) -> u64 {
+    b.particles.len()
+}
+
+/// Returns `true` when `b` contains no particles.
+pub fn ParticleBank.is_empty(b: ParticleBank) -> bool {
+    b.particles.is_empty()
+}
+
+/// Removes all particles from `b`.
+pub fn ParticleBank.clear(mut b: ParticleBank) {
+    b.particles.clear()
+}
+
+/// Appends `p` to `b`, skipping particles with non-finite floats or `lifetime <= 0.0`.
+pub fn ParticleBank.emit(mut b: ParticleBank, p: Particle2D) {
+    if !is_particle_finite(p) || p.lifetime <= 0.0f32 {
+        return
+    }
+    b.particles.push(p)
+}
+
+/// Emits `count` particles evenly spaced around a full circle from `(x, y)`.
+///
+/// Angles are distributed deterministically across `[0, TAU)` using `std.f32.sin_cos`.
+/// Non-finite parameters, `count == 0`, or `lifetime <= 0.0` are ignored as a no-op.
+pub fn ParticleBank.emit_burst(
+    mut b: ParticleBank,
+    x: f32,
+    y: f32,
+    count: u32,
+    speed: f32,
+    lifetime: f32,
+    size: f32,
+    r: u8,
+    g: u8,
+    b_col: u8,
+    a: u8,
+) {
+    if count == 0u32 {
+        return
+    }
+    if !std.f32.is_finite(x)
+        || !std.f32.is_finite(y)
+        || !std.f32.is_finite(speed)
+        || !std.f32.is_finite(lifetime)
+        || !std.f32.is_finite(size)
+        || lifetime <= 0.0f32
+    {
+        return
+    }
+    let angle_step = std.f32.TAU / count.to_f32()
+    for i in 0..count {
+        let angle = i.to_f32() * angle_step
+        let sc = std.f32.sin_cos(angle)
+        let vx = sc.1 * speed
+        let vy = sc.0 * speed
+        b.emit(Particle2D {
+            x,
+            y,
+            vx,
+            vy,
+            age: 0.0f32,
+            lifetime,
+            size,
+            r,
+            g,
+            b: b_col,
+            a,
+        })
+    }
+}
+
+/// Integrates all particles using disjoint SoA column passes and swap-removes expired entries.
+///
+/// Non-positive or non-finite `dt` is ignored and returns `0`.
+/// Non-finite `gravity_y` is treated as `0.0`.
+/// Particles with `age >= lifetime` (or non-finite kinematics) are removed via `swap_remove`.
+/// Returns the exact count of expired particles removed during this step.
+pub fn ParticleBank.step_soa(mut b: ParticleBank, dt: f32, gravity_y: f32) -> u64 {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return 0u64
+    }
+    let gy = if std.f32.is_finite(gravity_y) { gravity_y } else { 0.0f32 }
+    let n = b.particles.len()
+    if n == 0u64 {
+        return 0u64
+    }
+
+    {
+        let cols = b.particles.view_of_mut()
+        for i in 0..n {
+            cols.vy[i] = cols.vy[i] + gy * dt
+        }
+        for i in 0..n {
+            cols.x[i] = cols.x[i] + cols.vx[i] * dt
+        }
+        for i in 0..n {
+            cols.y[i] = cols.y[i] + cols.vy[i] * dt
+        }
+        for i in 0..n {
+            cols.age[i] = cols.age[i] + dt
+        }
+    }
+
+    let dead_rev = Vec.new<u64>()
+    {
+        let read_cols = b.particles.view_of()
+        let idx = n
+        while idx > 0u64 {
+            idx = idx - 1u64
+            let age = read_cols.age[idx]
+            let life = read_cols.lifetime[idx]
+            let invalid = !std.f32.is_finite(age)
+                || !std.f32.is_finite(life)
+                || !std.f32.is_finite(read_cols.x[idx])
+                || !std.f32.is_finite(read_cols.y[idx])
+                || !std.f32.is_finite(read_cols.vx[idx])
+                || !std.f32.is_finite(read_cols.vy[idx])
+            if invalid || life <= 0.0f32 || age >= life {
+                dead_rev.push(idx)
+            }
+        }
+    }
+
+    let expired = 0u64
+    let dead_count = dead_rev.len()
+    for j in 0..dead_count {
+        let removed_ok = try {
+            let _ = b.particles.swap_remove(dead_rev[j])?
+            true
+        } catch {
+            std.NotFound => false
+        }
+        if removed_ok {
+            expired = expired + 1u64
+        }
+    }
+    expired
+}
+
+/// Pushes one filled circle command per live particle into `dl` with linear alpha fade.
+///
+/// Alpha is computed as `a * (1 - age / lifetime)` clamped to `[0, 255]`.
+/// Returns the number of circle draw commands pushed.
+pub fn ParticleBank.render_to_draw_list(
+    b: ParticleBank,
+    mut dl: vein_render.DrawList,
+    layer: i32,
+) -> u64 {
+    let cols = b.particles.view_of()
+    let n = cols.x.len()
+    let pushed = 0u64
+    for i in 0..n {
+        let age = cols.age[i]
+        let life = cols.lifetime[i]
+        if !std.f32.is_finite(age)
+            || !std.f32.is_finite(life)
+            || !std.f32.is_finite(cols.x[i])
+            || !std.f32.is_finite(cols.y[i])
+            || !std.f32.is_finite(cols.size[i])
+            || life <= 0.0f32
+            || age >= life
+        {
+            continue
+        }
+        let radius = if cols.size[i] > 0.0f32 { cols.size[i] } else { 0.0f32 }
+        let alpha = faded_alpha(cols.a[i], age, life)
+        let color = vein_render.Color.rgba(cols.r[i], cols.g[i], cols.b[i], alpha)
+        dl.push_circle(0u64, layer, cols.x[i], cols.y[i], radius, color)
+        pushed = pushed + 1u64
+    }
+    pushed
+}

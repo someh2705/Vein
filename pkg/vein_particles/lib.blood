@@ -1,0 +1,4 @@
+namespace vein_particles
+
+/// Version string for vein_particles.
+pub fn version() -> str { "1.5.0" }
