@@ -1,0 +1,85 @@
+namespace vein_render3d
+
+priv const CANVAS3D_NO_ENTITY: u64 = 0u64
+
+/// Returns `v` when finite and positive, otherwise `0.0`.
+priv fn canvas3d_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 { v } else { 0.0f32 }
+}
+
+/// Fluent 3D canvas wrapping a `DrawList3D`, `Camera3D`, and background clear color.
+///
+/// Mirrors `vein_render.Canvas2D` so 3D SVG snapshots need no raw entity IDs or
+/// manual half-extent conversion.
+pub struct Canvas3D {
+    pub dl: DrawList3D,
+    pub cam: Camera3D,
+    pub bg: vein_render.Color,
+}
+
+/// Creates a new `Canvas3D` with viewport `(w, h)`, default camera at `(0, 3, 8)`
+/// looking at the origin, and an opaque black background.
+pub fn Canvas3D.new(w: f32, h: f32) -> Canvas3D {
+    Canvas3D {
+        dl: DrawList3D.new(),
+        cam: Camera3D.new(
+            vein_math.vec3(0.0f32, 3.0f32, 8.0f32),
+            vein_math.Vec3.zero(),
+            w,
+            h,
+        ),
+        bg: vein_render.Color.black(),
+    }
+}
+
+/// Aims the camera from `pos` toward `target` while preserving viewport and projection settings.
+pub fn Canvas3D.camera_at(
+    move c: Canvas3D,
+    pos: vein_math.Vec3,
+    target: vein_math.Vec3,
+) -> Canvas3D {
+    c.cam.eye = pos
+    c.cam.target = target
+    c
+}
+
+/// Sets the background clear color emitted by `to_svg`.
+pub fn Canvas3D.clear(move c: Canvas3D, color: vein_render.Color) -> Canvas3D {
+    c.bg = color
+    c
+}
+
+/// Draws a wireframe box centered at `pos` with full edge extents `size` in `color`.
+///
+/// Non-positive or non-finite extents are clamped to `0.0` before converting to half-extents.
+pub fn Canvas3D.cube(
+    move c: Canvas3D,
+    pos: vein_math.Vec3,
+    size: vein_math.Vec3,
+    color: vein_render.Color,
+) -> Canvas3D {
+    let hx = canvas3d_nonneg(size.x) * 0.5f32
+    let hy = canvas3d_nonneg(size.y) * 0.5f32
+    let hz = canvas3d_nonneg(size.z) * 0.5f32
+    c.dl.push_box(CANVAS3D_NO_ENTITY, pos.x, pos.y, pos.z, hx, hy, hz, color)
+    c
+}
+
+/// Draws a sphere centered at `pos` with world-space radius `r` in `color`.
+///
+/// Non-positive or non-finite radii are clamped to `0.0`.
+pub fn Canvas3D.sphere(
+    move c: Canvas3D,
+    pos: vein_math.Vec3,
+    r: f32,
+    color: vein_render.Color,
+) -> Canvas3D {
+    let sr = canvas3d_nonneg(r)
+    c.dl.push_sphere(CANVAS3D_NO_ENTITY, pos.x, pos.y, pos.z, sr, color)
+    c
+}
+
+/// Renders all accumulated 3D primitives through `c.cam` onto `c.bg` as an SVG snapshot.
+pub fn Canvas3D.to_svg(c: Canvas3D) -> str {
+    render_svg_3d(c.dl, c.cam, c.bg)
+}
