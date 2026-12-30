@@ -1,0 +1,207 @@
+namespace vein_render3d
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "version string" {
+    assert version() == "1.21.0"
+}
+
+test "camera3d target projects to viewport center" {
+    let eye = vein_math.Vec3.new(0.0f32, 0.0f32, 10.0f32)
+    let target = vein_math.Vec3.new(0.0f32, 0.0f32, 0.0f32)
+    let cam = Camera3D.new(eye, target, 800.0f32, 600.0f32)
+
+    match cam.project_point(target) {
+        .Some(p) => {
+            assert approx_eq(p.0, 400.0f32, 0.001f32)
+            assert approx_eq(p.1, 300.0f32, 0.001f32)
+            assert approx_eq(p.2, 10.0f32, 0.001f32)
+        },
+        .None => {
+            assert false
+        },
+    }
+
+    // World +Y maps up (smaller screen Y), world +X maps right (larger screen X).
+    match cam.project_point(vein_math.Vec3.new(1.0f32, 1.0f32, 0.0f32)) {
+        .Some(p) => {
+            assert p.0 > 400.0f32
+            assert p.1 < 300.0f32
+            assert approx_eq(p.2, 10.0f32, 0.001f32)
+        },
+        .None => {
+            assert false
+        },
+    }
+}
+
+test "camera3d behind near beyond far and degenerate return none" {
+    let eye = vein_math.Vec3.new(0.0f32, 0.0f32, 5.0f32)
+    let target = vein_math.Vec3.new(0.0f32, 0.0f32, 0.0f32)
+    let cam = Camera3D.new(eye, target, 640.0f32, 480.0f32)
+
+    // Behind camera.
+    assert cam.project_point(vein_math.Vec3.new(0.0f32, 0.0f32, 10.0f32)) is .None
+    // In front of eye but closer than near (0.1).
+    assert cam.project_point(vein_math.Vec3.new(0.0f32, 0.0f32, 4.95f32)) is .None
+    // Beyond far (1000.0).
+    assert cam.project_point(vein_math.Vec3.new(0.0f32, 0.0f32, -1000.0f32)) is .None
+
+    // Degenerate: eye == target.
+    let same = Camera3D.new(eye, eye, 640.0f32, 480.0f32)
+    assert same.project_point(target) is .None
+
+    // Degenerate: up parallel to forward.
+    let bad_up = Camera3D {
+        eye: vein_math.Vec3.new(0.0f32, 0.0f32, 5.0f32),
+        target: vein_math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        up: vein_math.Vec3.new(0.0f32, 0.0f32, 1.0f32),
+        fov_y_rad: std.f32.PI / 3.0f32,
+        viewport_w: 640.0f32,
+        viewport_h: 480.0f32,
+        near: 0.1f32,
+        far: 1000.0f32,
+    }
+    assert bad_up.project_point(target) is .None
+
+    // Degenerate: zero viewport dimension.
+    let zero_vp = Camera3D.new(eye, target, 0.0f32, 480.0f32)
+    assert zero_vp.project_point(target) is .None
+}
+
+test "camera3d is_in_frustum checks depth and viewport bounds" {
+    let eye = vein_math.Vec3.new(0.0f32, 0.0f32, 10.0f32)
+    let target = vein_math.Vec3.new(0.0f32, 0.0f32, 0.0f32)
+    let cam = Camera3D.new(eye, target, 800.0f32, 600.0f32)
+
+    assert cam.is_in_frustum(target)
+    assert !cam.is_in_frustum(vein_math.Vec3.new(0.0f32, 0.0f32, 20.0f32))
+    assert !cam.is_in_frustum(vein_math.Vec3.new(0.0f32, 0.0f32, -2000.0f32))
+    // Far off to the side at z=0 is outside 60-degree FOV frustum.
+    assert !cam.is_in_frustum(vein_math.Vec3.new(100.0f32, 0.0f32, 0.0f32))
+}
+
+test "drawlist3d lifecycle and frame_hash determinism" {
+    let dl1 = DrawList3D.new()
+    assert dl1.is_empty()
+    assert dl1.len() == 0u64
+
+    dl1.push_box(1u64, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, vein_render.Color.cyan())
+    dl1.push_sphere(2u64, 2.0f32, 0.0f32, -3.0f32, 0.5f32, vein_render.Color.gold())
+    dl1.push_line(
+        3u64,
+        -1.0f32,
+        0.0f32,
+        0.0f32,
+        1.0f32,
+        1.0f32,
+        -1.0f32,
+        vein_render.Color.crimson(),
+        2.0f32,
+    )
+    assert !dl1.is_empty()
+    assert dl1.len() == 3u64
+
+    let dl2 = DrawList3D.new()
+    dl2.push_box(1u64, -0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, vein_render.Color.cyan())
+    dl2.push_sphere(2u64, 2.0f32, 0.0f32, -3.0f32, 0.5f32, vein_render.Color.gold())
+    dl2.push_line(
+        3u64,
+        -1.0f32,
+        0.0f32,
+        0.0f32,
+        1.0f32,
+        1.0f32,
+        -1.0f32,
+        vein_render.Color.crimson(),
+        2.0f32,
+    )
+    assert dl1.frame_hash() == dl2.frame_hash()
+
+    dl2.push_sphere(4u64, 0.0f32, 1.0f32, 0.0f32, 0.25f32, vein_render.Color.emerald())
+    assert dl1.frame_hash() != dl2.frame_hash()
+
+    dl1.clear()
+    assert dl1.is_empty()
+    assert dl1.len() == 0u64
+}
+
+test "render_svg_3d emits standalone svg with entity markers and depth sorting" {
+    let eye = vein_math.Vec3.new(0.0f32, 0.0f32, 10.0f32)
+    let target = vein_math.Vec3.new(0.0f32, 0.0f32, 0.0f32)
+    let cam = Camera3D.new(eye, target, 400.0f32, 300.0f32)
+
+    let dl = DrawList3D.new()
+    // Push near sphere before far sphere to verify back-to-front painter's sort.
+    dl.push_sphere(10u64, 0.0f32, 0.0f32, 5.0f32, 0.5f32, vein_render.Color.crimson())
+    dl.push_sphere(20u64, 0.0f32, 0.0f32, -5.0f32, 0.5f32, vein_render.Color.cyan())
+    dl.push_box(30u64, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, vein_render.Color.white())
+    dl.push_line(
+        40u64,
+        -2.0f32,
+        0.0f32,
+        0.0f32,
+        2.0f32,
+        0.0f32,
+        0.0f32,
+        vein_render.Color.gold(),
+        2.5f32,
+    )
+
+    let svg = render_svg_3d(dl, cam, vein_render.Color.black())
+    assert std.text.starts_with(
+        svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"300\" viewBox=\"0 0 400 300\">\n",
+    )
+    assert std.text.ends_with(svg, "</svg>\n")
+    assert std.text.contains(svg, "data-entity=\"0\"")
+    assert std.text.contains(svg, "data-entity=\"10\"")
+    assert std.text.contains(svg, "data-entity=\"20\"")
+    assert std.text.contains(svg, "data-entity=\"30\"")
+    assert std.text.contains(svg, "data-entity=\"40\"")
+    assert std.text.contains(svg, "<circle ")
+    assert std.text.contains(svg, "<line ")
+
+    // Far sphere (entity 20, z=-5, depth=15) must appear before near sphere (entity 10, z=5, depth=5).
+    let pos_far = std.text.find(svg, "data-entity=\"20\"")?
+    let pos_near = std.text.find(svg, "data-entity=\"10\"")?
+    assert pos_far < pos_near
+}
+
+test "prop camera3d forward ray points project to viewport center" (seed: u64, mut random: std.Tape) {
+    let vw = random.uint_span(128, 2048).to_f32()
+    let vh = random.uint_span(128, 2048).to_f32()
+    let ex = random.int_span(-100, 100).to_f32() * 0.25f32
+    let ey = random.int_span(-100, 100).to_f32() * 0.25f32
+    let ez = random.int_span(-100, 100).to_f32() * 0.25f32
+    let dx = random.int_span(1, 50).to_f32() * 0.2f32
+    let dy = random.int_span(-20, 20).to_f32() * 0.1f32
+    let dz = random.int_span(-50, 50).to_f32() * 0.2f32
+    let eye = vein_math.Vec3.new(ex, ey, ez)
+    let dir_raw = vein_math.Vec3.new(dx, dy, dz)
+    let dir = vein_math.Vec3.normalize(dir_raw)
+    let target = vein_math.Vec3.add(eye, vein_math.Vec3.mul_scalar(dir, 5.0f32))
+    let cam = Camera3D.new(eye, target, vw, vh)
+
+    let samples = random.uint_span(4, 24)
+    assert samples > 0u64
+    for _ in 0..samples {
+        let dist = random.uint_span(1, 5000).to_f32() * 0.1f32 + cam.near
+        assert dist > cam.near && dist < cam.far
+        let p = vein_math.Vec3.add(eye, vein_math.Vec3.mul_scalar(dir, dist))
+        match cam.project_point(p) {
+            .Some(proj) => {
+                assert approx_eq(proj.0, vw * 0.5f32, 0.05f32)
+                assert approx_eq(proj.1, vh * 0.5f32, 0.05f32)
+                assert proj.2 > 0.0f32
+                assert approx_eq(proj.2, dist, 0.05f32)
+            },
+            .None => {
+                assert false
+            },
+        }
+    }
+    let _ = seed
+}
