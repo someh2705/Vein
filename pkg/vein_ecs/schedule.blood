@@ -1,6 +1,6 @@
 namespace vein_ecs
 
-/// Standard execution stages matching Bevy 0.20's main schedule layout.
+/// Standard execution stages for Vein's main schedule layout.
 @derive(Copy, Eq, Hash, Show)
 pub enum ScheduleLabel {
     Startup,
@@ -107,7 +107,7 @@ priv struct OrderEdge {
     to: u64,
 }
 
-/// Deterministic SplitMix64 state used for Bevy 0.20 schedule randomization.
+/// Deterministic SplitMix64 state used for schedule randomization.
 @derive(Copy)
 priv struct SplitMix64 {
     state: u64,
@@ -122,7 +122,7 @@ priv fn SplitMix64.next(mut rng: SplitMix64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Directed acyclic system scheduler supporting Bevy 0.18–0.20 hard ordering,
+/// Directed acyclic system scheduler supporting hard ordering,
 /// weak conflict-preserving ordering (`chain_weak`), schedule randomization (`shuffle_seed`),
 /// ambiguity detection, and conflict-free parallel wave batching.
 pub struct Schedule {
@@ -200,7 +200,7 @@ pub fn Schedule.chain(mut s: Schedule, ids: [u64]) {
     }
 }
 
-/// Adds a Bevy 0.20 weak ordering edge from `a` to `b`.
+/// Adds a weak ordering edge from `a` to `b`.
 /// Kept only when `a` and `b` conflict (directly or transitively across weak/hard chains).
 pub fn Schedule.before_weak(mut s: Schedule, a: u64, b: u64) {
     if a == b {
@@ -209,12 +209,12 @@ pub fn Schedule.before_weak(mut s: Schedule, a: u64, b: u64) {
     s.weak_edges.push(OrderEdge { from: a, to: b })
 }
 
-/// Adds a Bevy 0.20 weak ordering edge requiring `a` after `b` if they conflict.
+/// Adds a weak ordering edge requiring `a` after `b` if they conflict.
 pub fn Schedule.after_weak(mut s: Schedule, a: u64, b: u64) {
     s.before_weak(b, a)
 }
 
-/// Adds Bevy 0.20 weak ordering edges along `ids`.
+/// Adds weak ordering edges along `ids`.
 ///
 /// Pairs that do NOT conflict remain free to reorder or run in parallel, while pairs
 /// that conflict (directly or transitively through intermediate non-conflicting systems)
@@ -330,13 +330,11 @@ pub fn Schedule.resolved_edge_count(s: Schedule) -> u64 fails { ScheduleError } 
     total
 }
 
-/// Builds a valid topological execution order using Kahn's algorithm.
-///
-/// When `shuffle_seed` is `Some(seed)`, ties among ready systems are broken deterministically
-/// via SplitMix64 to expose hidden ordering assumptions.
-pub fn Schedule.build_order(s: Schedule) -> Vec<u64> fails { ScheduleError } {
+priv fn Schedule.build_order_from(
+    s: Schedule,
+    resolved: Vec<Vec<u64>>,
+) -> Vec<u64> fails { ScheduleError } {
     let n = s.systems.len()
-    let resolved = s.resolve_adjacency()?
     let indegree = Vec.with_capacity<u64>(n)
     for _ in 0..n {
         indegree.push(0u64)
@@ -388,6 +386,15 @@ pub fn Schedule.build_order(s: Schedule) -> Vec<u64> fails { ScheduleError } {
     order
 }
 
+/// Builds a valid topological execution order using Kahn's algorithm.
+///
+/// When `shuffle_seed` is `Some(seed)`, ties among ready systems are broken deterministically
+/// via SplitMix64 to expose hidden ordering assumptions.
+pub fn Schedule.build_order(s: Schedule) -> Vec<u64> fails { ScheduleError } {
+    let resolved = s.resolve_adjacency()?
+    s.build_order_from(resolved)?
+}
+
 /// Detects unordered pairs of systems whose `AccessSet`s conflict (potential ordering bugs).
 pub fn Schedule.find_ambiguities(s: Schedule) -> Vec<(u64, u64)> fails { ScheduleError } {
     let n = s.systems.len()
@@ -412,11 +419,21 @@ pub fn Schedule.find_ambiguities(s: Schedule) -> Vec<(u64, u64)> fails { Schedul
     out
 }
 
-/// Groups systems from `order` into parallel execution waves where no two systems in the
-/// same wave conflict and all resolved predecessors appear in strictly earlier waves.
-pub fn Schedule.parallel_batches(s: Schedule, order: [u64]) -> Vec<Vec<u64>> fails { ScheduleError } {
+priv fn access_union(a: AccessSet, b: AccessSet) -> AccessSet {
+    AccessSet {
+        reads: a.reads | b.reads,
+        writes: a.writes | b.writes,
+        exclusive: a.exclusive || b.exclusive,
+        has_commands: a.has_commands || b.has_commands,
+    }
+}
+
+priv fn Schedule.parallel_batches_from(
+    s: Schedule,
+    order: [u64],
+    resolved: Vec<Vec<u64>>,
+) -> Vec<Vec<u64>> fails { ScheduleError } {
     let n = s.systems.len()
-    let resolved = s.resolve_adjacency()?
     // Build predecessor lists from resolved edges.
     let preds = Vec.with_capacity<Vec<u64>>(n)
     for _ in 0..n {
@@ -435,7 +452,8 @@ pub fn Schedule.parallel_batches(s: Schedule, order: [u64]) -> Vec<Vec<u64>> fai
         assigned.push(false)
     }
     let batches = Vec.new<Vec<u64>>()
-    let batch_indices = Vec.new<Vec<u64>>()
+    // OR-aggregated AccessSet per stage enables O(1) conflict checks without inner Vecs.
+    let stage_access = Vec.new<AccessSet>()
     for sys_id in order {
         let .Some(idx_v) = s.id_to_idx.get_view(sys_id) else { fail .UnknownSystem { id: sys_id } }
         let u = idx_v
@@ -452,14 +470,7 @@ pub fn Schedule.parallel_batches(s: Schedule, order: [u64]) -> Vec<Vec<u64>> fai
                 chosen = w
                 break
             }
-            let conflict = for other_idx in batch_indices[w] {
-                if AccessSet.conflicts_with(access_u, s.systems[other_idx].access) {
-                    break true
-                }
-            } else {
-                false
-            }
-            if !conflict {
+            if !AccessSet.conflicts_with(access_u, stage_access[w]) {
                 chosen = w
                 break
             }
@@ -467,16 +478,34 @@ pub fn Schedule.parallel_batches(s: Schedule, order: [u64]) -> Vec<Vec<u64>> fai
         }
         while batches.len() <= chosen {
             batches.push(Vec.new<u64>())
-            batch_indices.push(Vec.new<u64>())
+            stage_access.push(AccessSet.none())
         }
         let b_slice = batches.view_of_mut()
         b_slice[chosen].push(sys_id)
-        let bi_slice = batch_indices.view_of_mut()
-        bi_slice[chosen].push(u)
+        let sa_slice = stage_access.view_of_mut()
+        sa_slice[chosen] = access_union(sa_slice[chosen], access_u)
         let w_slice = wave_of.view_of_mut()
         w_slice[u] = chosen
         let a_slice = assigned.view_of_mut()
         a_slice[u] = true
     }
     batches
+}
+
+/// Groups systems from `order` into parallel execution waves where no two systems in the
+/// same wave conflict and all resolved predecessors appear in strictly earlier waves.
+pub fn Schedule.parallel_batches(s: Schedule, order: [u64]) -> Vec<Vec<u64>> fails { ScheduleError } {
+    let resolved = s.resolve_adjacency()?
+    s.parallel_batches_from(order, resolved)?
+}
+
+/// Builds the topological execution order and partitions systems into conflict-free
+/// parallel execution stages in a single adjacency-resolution pass.
+///
+/// Pure readers (`read-read`) share a stage; `write-read`, `write-write`, exclusive,
+/// and command-emitting systems are separated into distinct sequential stages.
+pub fn Schedule.parallel_stages(s: Schedule) -> Vec<Vec<u64>> fails { ScheduleError } {
+    let resolved = s.resolve_adjacency()?
+    let order = s.build_order_from(resolved)?
+    s.parallel_batches_from(order.view_of(), resolved)?
 }

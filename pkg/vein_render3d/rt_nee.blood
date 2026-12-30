@@ -216,6 +216,25 @@ pub fn power_heuristic(pdf_a: f32, pdf_b: f32) -> f32 {
     rt_clamp01(a2 / denom)
 }
 
+/// Cancellation-free `f64` GGX normal distribution `D(h) = a^2 / (pi * (nh^2 * a^2 + sin^2)^2)`.
+///
+/// Using `f64` and `1e-30` threshold preserves exact glossy lobes all the way down to the
+/// `alpha = 1e-4` delta cutoff (`roughness ~ 0.01`) without `f32` `d_denom` underflow.
+priv fn nee_ggx_d(ndoth: f32, alpha: f32) -> f64 {
+    let a = alpha.to_f64()
+    let a2 = a * a
+    let nh = rt_clamp01(ndoth).to_f64()
+    let nh2 = nh * nh
+    let sin2 = std.f64.max(0.0f64, 1.0f64 - nh2)
+    let denom = nh2 * a2 + sin2
+    let d_denom = std.f64.PI * denom * denom
+    if !std.f64.is_finite(d_denom) || d_denom <= 1.0e-30f64 {
+        0.0f64
+    } else {
+        a2 / d_denom
+    }
+}
+
 /// Evaluates GGX VNDF sampling solid-angle PDF for unit view `v`, light `l`, and normal `n`.
 priv fn nee_ggx_vndf_pdf(
     v: vein_math.Vec3,
@@ -232,16 +251,15 @@ priv fn nee_ggx_vndf_pdf(
     if vein_math.Vec3.length_sq(h) <= NEE_EPS {
         return 0.0f32
     }
-    let ndoth = rt_clamp01(vein_math.Vec3.dot(n, h))
-    let a2 = alpha * alpha
-    let denom_d = ndoth * ndoth * (a2 - 1.0f32) + 1.0f32
-    let d_denom = std.f32.PI * denom_d * denom_d
-    if !std.f32.is_finite(d_denom) || d_denom <= NEE_EPS {
+    let d_ggx = nee_ggx_d(vein_math.Vec3.dot(n, h), alpha)
+    if d_ggx <= 0.0f64 {
         return 0.0f32
     }
-    let d_ggx = a2 / d_denom
-    let sv = std.f32.sqrt(a2 + (1.0f32 - a2) * cos_v * cos_v)
-    let pdf = d_ggx / (2.0f32 * (cos_v + sv))
+    let a = alpha.to_f64()
+    let a2 = a * a
+    let cv = cos_v.to_f64()
+    let sv = std.f64.sqrt(a2 + (1.0f64 - a2) * cv * cv)
+    let pdf = (d_ggx / (2.0f64 * (cv + sv))).to_f32()
     if std.f32.is_finite(pdf) && pdf > 0.0f32 { pdf } else { 0.0f32 }
 }
 
@@ -276,25 +294,25 @@ priv fn nee_eval_brdf_and_pdf(
             if vein_math.Vec3.length_sq(h) <= NEE_EPS {
                 return (vein_math.Vec3.zero(), 0.0f32)
             }
-            let ndoth = rt_clamp01(vein_math.Vec3.dot(n, h))
-            let vdoth = rt_clamp01(vein_math.Vec3.dot(v, h))
-            let a2 = alpha * alpha
-            let denom_d = ndoth * ndoth * (a2 - 1.0f32) + 1.0f32
-            let d_denom = std.f32.PI * denom_d * denom_d
-            if !std.f32.is_finite(d_denom) || d_denom <= NEE_EPS {
+            let d_ggx = nee_ggx_d(vein_math.Vec3.dot(n, h), alpha)
+            if d_ggx <= 0.0f64 {
                 return (vein_math.Vec3.zero(), 0.0f32)
             }
-            let d_ggx = a2 / d_denom
-            let sv = std.f32.sqrt(a2 + (1.0f32 - a2) * cos_v * cos_v)
-            let sl = std.f32.sqrt(a2 + (1.0f32 - a2) * cos_l * cos_l)
-            let g_denom = 2.0f32 * (cos_l * sv + cos_v * sl)
-            if !std.f32.is_finite(g_denom) || g_denom <= NEE_EPS {
+            let vdoth = rt_clamp01(vein_math.Vec3.dot(v, h))
+            let a = alpha.to_f64()
+            let a2 = a * a
+            let cv = cos_v.to_f64()
+            let cl = cos_l.to_f64()
+            let sv = std.f64.sqrt(a2 + (1.0f64 - a2) * cv * cv)
+            let sl = std.f64.sqrt(a2 + (1.0f64 - a2) * cl * cl)
+            let g_denom = 2.0f64 * (cl * sv + cv * sl)
+            if !std.f64.is_finite(g_denom) || g_denom <= 1.0e-30f64 {
                 return (vein_math.Vec3.zero(), 0.0f32)
             }
             let f = fresnel_schlick_conductor(vdoth, albedo)
-            let scale = (d_ggx * cos_l) / g_denom
+            let scale = ((d_ggx * cl) / g_denom).to_f32()
             let f_cos = vein_math.Vec3.mul_scalar(f, scale)
-            let pdf = d_ggx / (2.0f32 * (cos_v + sv))
+            let pdf = (d_ggx / (2.0f64 * (cv + sv))).to_f32()
             if !std.f32.is_finite(scale) || !std.f32.is_finite(pdf) || pdf <= 0.0f32 {
                 (vein_math.Vec3.zero(), 0.0f32)
             } else {

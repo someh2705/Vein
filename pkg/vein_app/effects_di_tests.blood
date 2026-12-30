@@ -184,3 +184,133 @@ test "effects_di GameTime.FromClock anchors live uptime on init reset and advanc
         }
     }
 }
+
+priv fn spawn_and_emit(x: f32, y: f32) -> vein_ecs.Entity needs { AppCtx } {
+    let e = AppCtx.spawn()
+    AppCtx.set_transform(e, vein_math.Transform.from_xyz(x, y, 2.0f32))
+    AppCtx.trigger(.OnReady { entity: e })
+    e
+}
+
+test "effects_di AppCtx.New wraps real App with transforms observers and take_app" {
+    provide { AppCtx.New } {
+        assert AppCtx.entity_count() == 0u64
+        let _ = AppCtx.observe_all(42u32)
+        AppCtx.add_plugin_name("CustomPlugin")
+        assert AppCtx.has_plugin("CustomPlugin")
+        assert !AppCtx.has_plugin("Missing")
+
+        let e = spawn_and_emit(10.0f32, 20.0f32)
+        assert e.is_valid()
+        assert AppCtx.entity_count() == 1u64
+        let _ = AppCtx.step_frame_dt(FIXED_60HZ_DT_NS)
+        assert AppCtx.change_tick() == 2u64
+
+        let .Some(lt) = AppCtx.get_transform(e) else {
+            assert false
+            return
+        }
+        assert lt.translation.x == 10.0f32 && lt.translation.y == 20.0f32 && lt.translation.z == 2.0f32
+
+        let _ = AppCtx.propagate_transforms()
+        let .Some(gt) = AppCtx.get_global_transform(e) else {
+            assert false
+            return
+        }
+        assert gt.translation().x == 10.0f32 && gt.translation().y == 20.0f32
+
+        let ds = AppCtx.drain_dispatches()
+        assert ds.len() == 1u64
+        assert ds[0u64].handler_id == 42u32
+        assert ds[0u64].event == .OnReady { entity: e }
+
+        assert !AppCtx.should_exit()
+        AppCtx.request_exit()
+        assert AppCtx.should_exit()
+
+        // Extract real App cleanly; subsequent calls are safe no-ops returning defaults.
+        let .Some(extracted) = AppCtxCtrl.take_app() else {
+            assert false
+            return
+        }
+        assert extracted.world.entity_count() == 1u64
+        assert extracted.should_exit
+        assert extracted.has_plugin("CustomPlugin")
+        assert AppCtxCtrl.take_app() is .None
+        assert !AppCtx.spawn().is_valid()
+        assert AppCtx.entity_count() == 0u64
+    }
+}
+
+test "effects_di AppCtx.From preserves preconfigured App and plugins" {
+    let initial = App.new().with_fixed_hz(30u32)
+    initial.add_plugin(DefaultPlugins {})
+    let pre = initial.world.spawn()
+
+    provide { AppCtx.From(move initial) } {
+        assert AppCtx.has_plugin("DefaultPlugins")
+        assert AppCtx.entity_count() == 1u64
+        let _ = spawn_and_emit(3.0f32, 4.0f32)
+        assert AppCtx.entity_count() == 2u64
+        let .Some(out) = AppCtxCtrl.take_app() else {
+            assert false
+            return
+        }
+        assert out.world.is_alive(pre)
+        assert out.world.entity_count() == 2u64
+        assert out.has_plugin("DefaultPlugins")
+    }
+}
+
+test "effects_di AppCtx despawn set_parent observe filter and TestSpyRig composition" {
+    provide { AppCtx.New, TestSpyRig } {
+        let _ = AppCtx.observe(.OnReady, 99u32)
+        let parent = AppCtx.spawn()
+        let child = AppCtx.spawn()
+        assert AppCtx.set_parent(child, parent)
+        AppCtx.set_transform(parent, vein_math.Transform.from_xyz(10.0f32, 0.0f32, 0.0f32))
+        AppCtx.set_transform(child, vein_math.Transform.from_xyz(5.0f32, 2.0f32, 0.0f32))
+        let _ = AppCtx.step_frame_dt(FIXED_60HZ_DT_NS)
+        let _ = AppCtx.propagate_transforms()
+        let .Some(cg) = AppCtx.get_global_transform(child) else {
+            assert false
+            return
+        }
+        assert cg.translation().x == 15.0f32 && cg.translation().y == 2.0f32
+
+        // Filtered observer receives OnReady (99) but ignores OnDespawn.
+        AppCtx.trigger(.OnReady { entity: parent })
+        AppCtx.trigger(.OnDespawn { entity: child })
+        let ds = AppCtx.drain_dispatches()
+        assert ds.len() == 1u64
+        assert ds[0u64].handler_id == 99u32
+
+        assert AppCtx.despawn(child)
+        assert AppCtx.entity_count() == 1u64
+
+        // Composes seamlessly with TestSpyRig.
+        run_under_rig("with_appctx")
+        assert RenderSpy.frame_count() == 1u64
+        assert AudioCueCtrl.event_count() == 1u64
+    }
+}
+
+test "effects_di AppCtx is safe across concurrent fork tasks" {
+    provide { std.tasks.Tasks.Deterministic, AppCtx.New } {
+        scope {
+            let t1 = fork {
+                let _ = AppCtx.spawn()
+                let _ = AppCtx.spawn()
+            }
+            let t2 = fork {
+                let _ = AppCtx.spawn()
+                let _ = AppCtx.spawn()
+            }
+            t1.join_ok()
+            t2.join_ok()
+        }
+        assert AppCtx.entity_count() == 4u64
+    }
+}
+
+

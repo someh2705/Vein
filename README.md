@@ -2,17 +2,32 @@
 
 **A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
 
-Vein ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 6 runnable examples targeting **Blood `0.0.28`**.
+Vein `v4.0.0` ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and the flagship **`glass_room`** path-traced PBR example on **Blood `0.0.28`**.
 
-[Guide](docs/AGENDA.md) · [Create a Game](#create-a-game) · [Examples](#examples) · [Building a Game](#building-a-game) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
+![Glass Room rendered by Vein's pure Blood PBR path tracer](site/assets/glass_room_render.png)
 
-## Create a Game
+[Guide](docs/AGENDA.md) · [Run Flagship](#flagship-glass_room) · [Create a Project](#create-a-project) · [Core Code](#core-code) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
 
-Requires [Blood `0.0.28`](https://github.com/anomalyco/blood).
+## Flagship: `glass_room`
 
-### 1. Set up your project
+`examples/glass_room` builds a data-driven 3D room (`GlassRoomSpec`) with 7 spheres, 92 boxes, 115 `RtBvh` nodes, 17 PBR materials (chrome, polished gold, brushed titanium, copper, dielectric glass conservatory panes, crystal lens cube), and 3 area lights. It renders with Next-Event Estimation + Veach power-heuristic MIS (`rt_nee.blood`) across deterministic multi-threaded `fork` strips (`rt_parallel.blood`) to `/tmp/vein_glass_room.ppm` (P6 binary PPM).
 
-Clone Vein next to your game directory, or point `workspace.blood` at the `pkg/` directories you need:
+```sh
+git clone https://github.com/someh2705/Vein.git
+cd Vein
+
+blood run --release glass_room.main
+```
+
+| Resolution | SPP | Max Depth | Primitives / BVH | Workers | Total Rays | Time | Throughput |
+|---|---|---|---|---|---|---|---|
+| `640x360` | `32` | `12` | `99` / `115` (`3` area lights) | `4` (auto, zero-merge `par_for_chunks_mut`) | `48,178,297` (`7,372,800` primary + `40,805,497` bounce/shadow) | `6,499.75 ms` | **`7.41 Mrays/sec`** |
+
+_Measured on `blood 0.0.28` with `std.tasks.PoolTasks` (4 OS threads, `worker_count: 0u32` auto-detect). Pre-`v4.0.0` single-threaded baseline (`v3.26.0`, no NEE): `480x270 @ 16 SPP`, `max_depth 12`, `10,797,294` rays in `5,085.34 ms` (`2.12 Mrays/sec`) — **`3.50x` speedup**._
+
+## Create a Project
+
+Requires [Blood `0.0.28`](https://github.com/anomalyco/blood). Add Vein's `pkg/` directories you need to your `workspace.blood` and depend on them from `package.blood`:
 
 ```blood
 // workspace.blood
@@ -21,10 +36,9 @@ Workspace {
         "my_game",
         "Vein/pkg/vein_math",
         "Vein/pkg/vein_ecs",
-        "Vein/pkg/vein_scene",
         "Vein/pkg/vein_app",
-        "Vein/pkg/vein_physics",
         "Vein/pkg/vein_render",
+        "Vein/pkg/vein_render3d",
     ]
     toolchain: "0.0.28"
 }
@@ -41,231 +55,83 @@ Package {
     deps: [
         Dep { name: "vein_math" }
         Dep { name: "vein_ecs" }
-        Dep { name: "vein_scene" }
         Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "vein_physics" }
         Dep { name: "vein_render" }
+        Dep { name: "vein_render3d" }
     ]
 }
 ```
 
-### 2. Write `my_game/main.blood`
+## Core Code
+
+### 1. Effect-Driven Dependency Injection (`vein_app/effects_di.blood`)
+
+Declare what a gameplay step needs via Blood algebraic effect rows instead of threading mutable subsystem parameters or global singletons. Swap real clock/audio/rendering for deterministic headless rigs with one `provide` block:
 
 ```blood
-namespace my_game
+fn run_gameplay_step(tag: str) needs { vein_app.GameTime, vein_app.AudioCue, vein_app.Renderer } {
+    let snap = vein_app.GameTime.snapshot()
+    vein_app.AudioCue.play_sfx(tag, 0.75f32)
+    vein_app.Renderer.submit_frame(snap.frame_count, "${tag}:${snap.delta_secs}")
+}
 
-pub fn main() needs { std.sys.Stdio } {
-    let app = vein_app.App.new().with_fixed_hz(60u32)
-    app.add_plugin(vein_app.DefaultPlugins {})
+// Deterministic 60 Hz headless run — no window, clock, or audio device:
+provide { vein_app.HeadlessRig, vein_app.CountRenderer } {
+    vein_app.GameTimeCtrl.tick()
+    run_gameplay_step("jump")
+    assert vein_app.FrameMetrics.submitted() == 1u64
+}
 
-    let player = vein_app.spawn_at(mut app, vein_math.vec2(0.0f32, 0.0f32))
-    let world = vein_physics.Physics2D.new()
-    let body = world.add(
-        vein_physics.Body2D.dynamic_at(vein_math.vec2(0.0f32, 0.0f32))
-            .velocity(vein_math.vec2(48.0f32, 0.0f32))
-            .mass(1.0f32)
-            .bounce(0.8f32),
-    )
-
-    for _ in 0..60u64 {
-        world.step(1.0f32 / 60.0f32)
-    }
-    vein_app.step_ticks(mut app, 60u64)
-    vein_app.set_position(mut app, player, world.pos(body))
-
-    let svg = vein_render.Canvas2D.new(1280.0f32, 720.0f32)
-        .clear(vein_render.Color.rgb(18u8, 22u8, 30u8))
-        .circle(world.pos(body), 12.0f32, vein_render.Color.cyan())
-        .to_svg()
-
-    provide { vein_app.StdioRenderer } {
-        vein_app.Renderer.submit_frame(60u64, svg)
-    }
+// Custom fixed timestep or spy rig for assertions:
+provide { vein_app.TestSpyRig } {
+    vein_app.GameTimeCtrl.tick()
+    run_gameplay_step("land")
+    assert vein_app.RenderSpy.frame_count() == 1u64
 }
 ```
 
-In loops, chain `Canvas2D` via `canvas = (move canvas).circle(...)`. For one-shot sound effects, build a `Sound` preset and pass it to `vein_audio.play_sound(mut mixer, vein_audio.Sound.tone(440.0f32, 0.15f32).wave(.Square).volume(0.6f32))` (or `play_sound_at` with world/listener positions).
+### 2. Portable ECS, Observers & Parallel Stages (`vein_ecs`)
 
-### 3. Run it
-
-```sh
-blood run my_game.main
-```
-
-## Examples
-
-| Example | Command | What it builds |
-|---|---|---|
-| `vein_arena` | `blood run vein_arena.main` | 120-tick 2D arena: scene graph, SoA rigid bodies, broadphase + impulse solver, raycast line-of-sight, spatial audio, HUD layout audit, SVG frame output, playtest check |
-| `dungeon_crawler` | `blood run dungeon_crawler.main` | Seeded procedural dungeon: room generation, tile connectivity, A* pathfinding, eased hero movement, particle burst, coin SFX, HUD progress bars and hotbar |
-| `voxel_scout` | `blood run voxel_scout.main` | 3D scene: falling crate and scout sphere with ground bounce, 3D spatial hash, target raycast, perspective SVG projection, network delta sync and interest culling |
-| `quest_world` | `blood run quest_world.main` | Village courier: courtyard tilemap, A* detour, behavior tree and utility AI, `v1 -> v2` save migration with FNV-1a checksum |
-| `orbit_sim` | `blood run orbit_sim.main` | Solar system: parent-child orbital transforms (Sun -> Earth -> Moon, Mars), 96 SoA asteroids, app phase cleanup, checkpoint rollback, ASCII frame output |
-| `glass_room` | `blood run --release glass_room.main` | Path-traced PBR scene: 99 primitives (7 spheres, 92 boxes), 115 BVH nodes, 17 materials (chrome, gold, titanium, dielectric glass panes, crystal cube), P6 PPM output (`480x270 @ 16 SPP`, `10,797,294` rays in `5,085.34 ms`, `2.12 Mrays/sec`) |
-
-## Building a Game
-
-All snippets below use the real APIs from `examples/` and `pkg/`.
-
-### 1. Spawn a scene hierarchy
-
-Define nodes, local positions, tags, and component markers, then spawn them into `app.world` (`examples/vein_arena/main.blood`):
+`ObserverRegistry` stores portable `handler_id: u32` entries (zero function pointers), keeping `World` and `App` cleanly `std.Portable`. `Schedule.parallel_stages()` groups conflict-free systems into concurrent batches over read/write access masks:
 
 ```blood
-let player = vein_scene.SceneNode.new("Player")
-    .with_xyz(-90.0f32, 0.0f32, 0.0f32)
-    .with_tag(1u32)
-    .with_component(vein_app.COMPONENT_TRANSFORM)
-    .with_component(vein_app.COMPONENT_GLOBAL_TRANSFORM)
+let world = vein_ecs.World.new()
+let e = world.spawn()
+let _ = world.observers.observe_ready(101u32)
 
-let beacon = vein_scene.SceneNode.new("Beacon")
-    .with_xyz(0.0f32, -72.0f32, 0.0f32)
-    .with_tag(6u32)
-    .with_component(vein_app.COMPONENT_TRANSFORM)
+let sched = vein_ecs.Schedule.for_label(.Update)
+let s_a = sched.add_system("read_physics_a", vein_ecs.AccessSet.read(1u64))
+let s_b = sched.add_system("read_physics_b", vein_ecs.AccessSet.read(1u64))
+let s_c = sched.add_system("write_physics", vein_ecs.AccessSet.write(1u64))
 
-let root = vein_scene.SceneNode.new("ArenaRoot")
-    .with_xyz(0.0f32, 0.0f32, 0.0f32)
-    .with_component(vein_app.COMPONENT_TRANSFORM)
-    .with_component(vein_app.COMPONENT_GLOBAL_TRANSFORM)
-    .with_child(move player)
-    .with_child(move beacon)
-
-let spawned = vein_scene.spawn_scene(mut app.world, vein_scene.Scene.new("VeinArena", move root))
+// read_physics_a and read_physics_b share stage 0; write_physics runs in stage 1
+let stages = sched.parallel_stages()?
 ```
 
-Child transforms follow their parent automatically after `app.propagate_transforms()`. In `orbit_sim`, rotating `Earth` orbits its child `Moon` with no extra math.
+### 3. Next-Event Estimation + MIS Path Tracing (`vein_render3d/rt_nee.blood`)
 
-### 2. Step 2D physics and cast a line-of-sight ray
-
-Store moving bodies in a `RigidBody2D.SoA` bank, run broadphase queries with `SpatialHash2D`, resolve contacts, and check line-of-sight (`examples/vein_arena/main.blood`):
+Direct area-light sampling with scale-normalized Veach power-heuristic MIS eliminates double-counting and handles extreme PDF magnitudes without overflow:
 
 ```blood
-let rigid = vein_physics.RigidBody2D.SoA.with_capacity(6u64)
-rigid.push(vein_physics.RigidBody2D.dynamic(-90.0f32, 0.0f32, 32.0f32, 6.0f32, 2.0f32, 0.85f32))
-rigid.push(vein_physics.RigidBody2D.static_body(0.0f32, -140.0f32, 0.90f32))
-
-// Inside your fixed-timestep loop:
-vein_physics.step_physics_soa(mut rigid, 1.0f32 / 60.0f32, 0.0f32, 0.01f32)
-let contacts = vein_physics.detect_contacts_sorted(bodies.view_of())
-for c in contacts.view_of() {
-    let _ = vein_physics.resolve_impulse_soa(mut rigid, ia, ib, c)
-}
-
-// Line-of-sight raycast:
-let los_hit = try {
-    vein_physics.raycast_2d(bodies.view_of(), ox, oy, dir.x, dir.y, 500.0f32, LAYER_SOLID)?
-} catch {
-    vein_physics.PhysicsError.ZeroDirectionRay => .None,
-    vein_physics.PhysicsError.InvalidCellSize => .None,
-    vein_physics.PhysicsError.NegativeMaxDist => .None,
-}
-```
-
-### 3. Generate a dungeon, pathfind, and add effects
-
-Create a connected map, verify every room is reachable, compute an A* path, tween movement along waypoints, and emit particles (`examples/dungeon_crawler/main.blood`):
-
-```blood
-let (grid, rooms) = vein_procgen.generate_dungeon(2026u64, 32u32, 18u32, 8u32)
-let (sx, sy) = rooms[0u64].center()
-let (tx, ty) = rooms[rooms.len() - 1u64].center()
-let start = vein_nav.GridPos.new(sx, sy)
-let goal = vein_nav.GridPos.new(tx, ty)
-
-let reachability = vein_nav.audit_reachability(grid, start, targets.view_of())
-let path = vein_nav.find_path_grid(grid, start, goal, false)
-
-let bank = vein_anim.TweenTrack.SoA.new()
-bank.push(vein_anim.TweenTrack.new(cur_x, next_x, 0.25f32, .EaseInOutCubic, false))
-let _ = vein_anim.step_tweens_soa(mut bank, 0.05f32)
-
-let particles = vein_particles.ParticleBank.new()
-particles.emit_burst(px, py, 24u32, 90.0f32, 0.8f32, 4.0f32, 255u8, 215u8, 64u8, 255u8)
-let _ = particles.step_soa(0.05f32, 45.0f32)
-```
-
-### 4. Wire NPC AI and saves
-
-Drive NPC choices with a flat behavior tree and migrate old save slots (`examples/quest_world/main.blood`):
-
-```blood
-let bt = vein_ai.BehaviorTree.new()
-let has_quest = bt.add_node("has_quest", .Condition { key: COND_HAS_QUEST })
-let deliver = bt.add_node("deliver_relic", .Action { id: ACT_DELIVER_RELIC })
-let seq = bt.add_node("deliver_seq", .Sequence { children: seq_children })
-bt.set_root(seq)
-
-let migrated = try { vein_save.migrate_to_latest(mut legacy_slot)? } catch {
-    vein_save.SaveError.ChecksumMismatch => vein_save.SaveSlot.new(0u32),
-    vein_save.SaveError.UnsupportedVersion => vein_save.SaveSlot.new(0u32),
-    vein_save.SaveError.CorruptJson => vein_save.SaveSlot.new(0u32),
-}
-let json = vein_save.encode_save_json(migrated)
-```
-
-### 5. Mix spatial audio and lay out a HUD
-
-Trigger procedural SFX with stereo panning and inspect the mixed PCM buffer, then build a flex HUD and catch overlaps or clipped boxes (`examples/dungeon_crawler/main.blood`):
-
-```blood
-let mixer = vein_audio.AudioMixer.new()
-mixer.set_bus_volume(.Master, 0.7f32)?
-mixer.set_bus_volume(.Sfx, 0.8f32)?
-mixer.play_spatial(vein_audio.sfx_coin(), .Sfx, listener_x, listener_y, tx, ty, 24.0f32, 44100u32)?
-let probe = vein_audio.render_samples(mut mixer, 44100u32, 2048u32)?
-
-let tree = vein_ui.UiTree.new()
-let root = tree.add_root(1u64, "HUD", .Row, 1280.0f32, 72.0f32, 12.0f32, 16.0f32, 0.0f32)
-let _ = vein_ui.add_progress_bar(mut tree, status_panel, 11u64, 12u64, "HP", 240.0f32, 24.0f32, 0.85f32)
-let layout = vein_ui.compute_layout(tree, root, 1280.0f32, 720.0f32)
-let audit = vein_ui.audit_layout(layout)
-```
-
-### 6. Test 3D scenes, voxels, and network deltas
-
-Step 3D rigid bodies, project a perspective SVG frame, and encode entity state deltas (`examples/voxel_scout/main.blood`, `pkg/vein_voxel/voxel.blood`):
-
-```blood
-vein_physics3d.step_physics3d_soa(mut bodies, 1.0f32 / 60.0f32, -9.81f32, 0.15f32)
-let cam = vein_render3d.Camera3D.new(
-    vein_math.Vec3.new(6.5f32, 5.0f32, 9.0f32),
-    vein_math.Vec3.new(0.0f32, 2.0f32, -2.5f32),
-    1280.0f32,
-    720.0f32,
+let ceil_light = vein_render3d.RtAreaLight.new(
+    vein_math.Vec3.new(-2.0f32, 4.0f32, -1.0f32),
+    vein_math.Vec3.new(2.0f32, 4.2f32, 1.0f32),
+    vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+    vein_math.Vec3.splat(10.0f32),
+    light_prim_id,
 )
-let svg = vein_render3d.render_svg_3d(dl, cam, vein_render.Color.rgb(16u8, 22u8, 36u8))
 
-let delta = vein_net.encode_delta(snap_before, snap_after)
-let reconstructed = vein_net.apply_delta(snap_before, delta)
-
-let chunk = vein_voxel.VoxelChunk.new()
-let _ = chunk.fill_box(0, 0, 0, 15, 2, 15, 1u16)
-let faces = chunk.count_exposed_faces()
+let w_nee = vein_render3d.power_heuristic(pdf_light, pdf_bsdf)
+let w_bsdf = vein_render3d.power_heuristic(pdf_bsdf, pdf_light)
+// w_nee + w_bsdf == 1.0
 ```
 
-### 7. Run automated playtests without a window
+See `examples/glass_room/main.blood` for `GlassRoomSpec`, `compile_glass_room_scene`, `render_glass_room`, and P6 PPM output.
 
-Assert bounds, UI cleanliness, raycast hits, and frame progress after stepping the simulation (`examples/vein_arena/main.blood`):
+### 4. Physics & Rendering Core (`vein_physics`, `vein_render`)
 
-```blood
-let scenario = vein_playtest.PlaytestScenario.new("arena_autonomous_smoke", 1001u64)
-    .with_action(.WaitTicks(120u32))
-    .with_action(.MoveInput { dx: 1.0f32, dy: 0.0f32 })
-    .with_expect(.EntityCountAtLeast(6u64))
-    .with_expect(.NoHierarchyCycles)
-    .with_expect(.UiAuditClean)
-    .with_expect(.BodyInsideBounds {
-        index: IDX_PLAYER,
-        min_x: -260.0f32,
-        max_x: 260.0f32,
-        min_y: -160.0f32,
-        max_y: 160.0f32,
-    })
-    .with_expect(.FrameHashChanged)
-
-let report = vein_playtest.evaluate_scenario(scenario, snap)
-let json = vein_playtest.to_json(report)
-```
+- **`vein_physics`**: `Bvh2D` dynamic AABB tree with fat margins, `IslandTracker` union-find sleeping islands, `SiSolver2D` warm-started sequential impulses with Coulomb friction, `XpbdSolver2D` sub-stepped distance constraints, and `move_and_slide_2d`.
+- **`vein_render`**: `RenderGraph` with dead-pass culling, flat CSR edges, and transient resource aliasing; `TiledLightGrid2D` CSR tile culling; 64-bit `batch_sort` draw keys; `Canvas2D` and SVG snapshots.
 
 ## Packages
 
@@ -273,20 +139,20 @@ let json = vein_playtest.to_json(report)
 
 ### Core & App (5)
 
-| Package | Path | Caps | Game-dev use |
+| Package | Path | Caps | Purpose |
 |---|---|---|---|
-| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `lerpf`/`clampf`/`move_towards`, `Spring1D`/`Spring2D`, `hash2d`/`value_noise2d`/`worley2d`, `Quat`, `Mat4`, `Fixed32`/`FixedVec2`, curves |
-| `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `ArchetypeStore`, `ScratchArena`/`BitSet`, `BlueprintRegistry`, `QueryFilter`, `Timer`/`TimerBank`, `ChildOf`, `forbid_pair`, schedules, checkpoints |
+| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `Spring1D`/`Spring2D`, `hash2d`/`value_noise2d`/`worley2d`, `Quat`, `Mat4`, `Fixed32`/`FixedVec2`, curves |
+| `vein_ecs` | `pkg/vein_ecs` | `[]` | `World`, `ArchetypeStore`, `ScratchArena`/`BitSet`, `BlueprintRegistry`, `QueryFilter`, `Timer`/`TimerBank`, `ObserverRegistry`, `Schedule.parallel_stages`, checkpoints |
 | `vein_scene` | `pkg/vein_scene` | `[]` | `SceneBuilder`, `SceneNode` trees, bottom-up `OnReady`, JSON serialization, `PrefabCatalog` templates |
 | `vein_inspect` | `pkg/vein_inspect` | `[]` | JSON-RPC 2.0 queries for world counts, entities, schedules, invariants, and batch calls |
-| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `effects_di` (auto-DI), `spawn_at`/`position_of`/`set_position`/`step_ticks`, `FixedTime`, `AppState<S>`, `InputState`, `ActionMap`, `Clock.Test` / `MemFs` |
+| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | `App`, `effects_di` (`AppCtx`, `AppCtxCtrl`, `GameTime`, `AudioCue`, `Renderer`, `HeadlessRig`, `TestSpyRig`), `FixedTime`, `AppState<S>`, `InputState`, `ActionMap` |
 
 ### 2D (9)
 
-| Package | Path | Caps | Game-dev use |
+| Package | Path | Caps | Purpose |
 |---|---|---|---|
-| `vein_physics` | `pkg/vein_physics` | `[]` | `Body2D`/`Physics2D`, `Bvh2D`, `IslandTracker`, `XpbdSolver2D`, `SiSolver2D`, `move_and_slide_2d`, `RigidBody2D.SoA`, `SpatialHash2D`, `raycast_2d`, `TriggerTracker2D`, CCD |
-| `vein_render` | `pkg/vein_render` | `[]` | `Canvas2D`, `RenderGraph`, `TiledLightGrid2D`, `batch_sort`, `Camera2D`, `CameraRig2D`, `TileColorPalette`, `DrawList`, `SpriteAtlas`, SVG snapshots |
+| `vein_physics` | `pkg/vein_physics` | `[]` | `Bvh2D`, `IslandTracker`, `SiSolver2D`, `XpbdSolver2D`, `Body2D`/`Physics2D`, `move_and_slide_2d`, `RigidBody2D.SoA`, `SpatialHash2D`, `raycast_2d`, `TriggerTracker2D`, CCD |
+| `vein_render` | `pkg/vein_render` | `[]` | `RenderGraph`, `TiledLightGrid2D`, `batch_sort`, `Canvas2D`, `Camera2D`, `CameraRig2D`, `TileColorPalette`, `DrawList`, `SpriteAtlas`, SVG snapshots |
 | `vein_ui` | `pkg/vein_ui` | `[]` | `UiBuilder`, `GridLayout`, flex layout (`UiTree`), hit-testing, widgets, layout overlap audit, WCAG contrast check |
 | `vein_audio` | `pkg/vein_audio` | `[]` | `Sound`/`play_sound`/`play_sound_at`, `BusController`, `AudioMixer`, spatial pan, `PcmProbe`, ADSR/DSP, `StepSequencer`/`midi_to_hz` |
 | `vein_anim` | `pkg/vein_anim` | `[]` | `Tween`/`Animator`, `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
@@ -297,15 +163,15 @@ let json = vein_playtest.to_json(report)
 
 ### 3D (3)
 
-| Package | Path | Caps | Game-dev use |
+| Package | Path | Caps | Purpose |
 |---|---|---|---|
-| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Physics3D`/`Body3D`, `Bvh3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
-| `vein_render3d` | `pkg/vein_render3d` | `[]` | `Canvas3D`, `Camera3D`, `Frustum3D` (6-plane cull), `RtBvh`, PBR `raytracer`, depth-sorted `DrawList3D`, 3D SVG snapshots |
+| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Bvh3D`, `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
+| `vein_render3d` | `pkg/vein_render3d` | `[]` | `RtBvh`, PBR `raytracer`, `rt_nee` (NEE + Veach MIS), `rt_parallel` (`fork` strips), `Frustum3D`, `Canvas3D`, `Camera3D`, `DrawList3D`, 3D SVG |
 | `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling, `greedy_mesh_chunk`/`MergedQuad`, 3D air connectivity |
 
 ### AI, Networking & Tools (7)
 
-| Package | Path | Caps | Game-dev use |
+| Package | Path | Caps | Purpose |
 |---|---|---|---|
 | `vein_ai` | `pkg/vein_ai` | `[]` | `BtBuilder`, `BehaviorTree`, utility scoring, `plan_goap`/`GoapAction`, JSON traces, 2D steering/boids |
 | `vein_save` | `pkg/vein_save` | `[]` | Versioned `SaveSlot`, `AutoSaveRing`, FNV-1a checksums, JSON encode/decode, `v1 -> v2` migrations |
@@ -317,7 +183,7 @@ let json = vein_playtest.to_json(report)
 
 ## Build Speed
 
-Measured on the prior 32-member workspace with `./scripts/bench_incremental.sh`:
+Measured on the workspace with `./scripts/bench_incremental.sh` (prior 32-member baseline):
 
 | Scenario | Command | Time | Result |
 |---|---|---|---|
@@ -328,17 +194,7 @@ Measured on the prior 32-member workspace with `./scripts/bench_incremental.sh`:
 
 _Measured on `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`, Intel Xeon Platinum 8581C @ 2.10 GHz (`x86_64`)._
 
-### Ray-Tracing Benchmark (`glass_room`)
-
-`blood run --release glass_room.main` renders a path-traced PBR scene (`99` primitives, `115` BVH nodes, `17` materials) to `/tmp/vein_glass_room.ppm` (`388,815` B, P6) on a single thread in pure Blood:
-
-| Resolution | SPP | Max Depth | Total Rays | Primary | Bounce | Time | Throughput |
-|---|---|---|---|---|---|---|---|
-| `480x270` | `16` | `12` | `10,797,294` | `2,073,600` | `8,723,694` | `5,085.34 ms` | **`2.12 Mrays/sec`** |
-
 ## Contributing & Engine Tests
-
-To run the bundled examples or contribute to Vein itself:
 
 ```sh
 git clone https://github.com/someh2705/Vein.git
@@ -347,7 +203,7 @@ cd Vein
 blood check
 blood lint
 blood test             # pass --seed 42 to vary std.Tape property tests
-blood run vein_arena.main
+blood run --release glass_room.main
 ```
 
 ## Compatibility & License

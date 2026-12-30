@@ -332,3 +332,321 @@ pub layer HeadlessRig = { GameTime.Fixed60, HeadlessRenderer, AudioCue.Silent }
 /// To drive time from a scripted clock instead, provide `std.sys.Clock.Test` and
 /// `GameTime.FromClock` alongside `RecordRenderer` and `AudioCue.Record`.
 pub layer TestSpyRig = { GameTime.Fixed60, RecordRenderer, AudioCue.Record }
+
+/// Scoped Auto-DI service wrapping the real `vein_app.App` inside `std.sync.Mutex`.
+///
+/// Zero mirror structs: exposes coarse subsystem-boundary operations backed directly
+/// by `vein_app.App` and `vein_ecs.World` (both `std.Portable` via `handler_id`
+/// observers). Avoid calling `AppCtx` per-entity inside tight simulation loops;
+/// use `take_app()` or SoA `view_of_mut()` slices for hot inner loops.
+/// After `AppCtxCtrl.take_app()` consumes the `App`, ops safely return defaults.
+pub shareable service AppCtx {
+    fn spawn() -> vein_ecs.Entity;
+    fn despawn(entity: vein_ecs.Entity) -> bool;
+    fn set_parent(child: vein_ecs.Entity, parent: vein_ecs.Entity) -> bool;
+    fn entity_count() -> u64;
+    fn change_tick() -> u64;
+    fn step_frame_dt(dt_ns: u64) -> u32;
+    fn set_transform(entity: vein_ecs.Entity, t: vein_math.Transform);
+    fn get_transform(entity: vein_ecs.Entity) -> Option<vein_math.Transform>;
+    fn get_global_transform(entity: vein_ecs.Entity) -> Option<vein_math.GlobalTransform>;
+    fn propagate_transforms() -> u64;
+    fn add_plugin_name(name: str);
+    fn has_plugin(name: str) -> bool;
+    fn request_exit();
+    fn should_exit() -> bool;
+    fn trigger(ev: vein_ecs.LifecycleEvent);
+    fn observe(filter: vein_ecs.EventFilter, handler_id: u32) -> u64;
+    fn observe_all(handler_id: u32) -> u64;
+    fn drain_dispatches() -> Vec<vein_ecs.ObserverDispatch>;
+}
+
+/// Control service paired with `AppCtx.New` / `AppCtx.From` to extract the owned
+/// `vein_app.App` from the `provide` scope without cloning or mirror structs.
+pub shareable service AppCtxCtrl {
+    fn take_app() -> Option<App>;
+}
+
+priv fn new_app_mutex() -> std.sync.Mutex<Option<App>> {
+    std.sync.Mutex.new(.Some(App.new()))
+}
+
+priv fn wrap_app_mutex(move initial: App) -> std.sync.Mutex<Option<App>> {
+    std.sync.Mutex.new(.Some(move initial))
+}
+
+priv fn app_spawn(slot: view std.sync.Mutex<Option<App>>) -> vein_ecs.Entity {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let e = app.world.spawn()
+                opt = .Some(move app)
+                e
+            },
+            .None => vein_ecs.Entity.invalid(),
+        }
+    }
+}
+
+priv fn app_despawn(slot: view std.sync.Mutex<Option<App>>, entity: vein_ecs.Entity) -> bool {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let ok = app.world.despawn(entity)
+                opt = .Some(move app)
+                ok
+            },
+            .None => false,
+        }
+    }
+}
+
+priv fn app_set_parent(
+    slot: view std.sync.Mutex<Option<App>>,
+    child: vein_ecs.Entity,
+    parent: vein_ecs.Entity,
+) -> bool {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let ok = app.world.set_parent(child, parent)
+                opt = .Some(move app)
+                ok
+            },
+            .None => false,
+        }
+    }
+}
+
+priv fn app_entity_count(slot: view std.sync.Mutex<Option<App>>) -> u64 {
+    slot.with { opt =>
+        match opt {
+            .Some(app) => app.world.entity_count(),
+            .None => 0u64,
+        }
+    }
+}
+
+priv fn app_change_tick(slot: view std.sync.Mutex<Option<App>>) -> u64 {
+    slot.with { opt =>
+        match opt {
+            .Some(app) => app.world.change_tick(),
+            .None => 0u64,
+        }
+    }
+}
+
+priv fn app_step_frame_dt(slot: view std.sync.Mutex<Option<App>>, dt_ns: u64) -> u32 {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let steps = app.update_with_delta_ns(dt_ns)
+                opt = .Some(move app)
+                steps
+            },
+            .None => 0u32,
+        }
+    }
+}
+
+priv fn app_set_transform(
+    slot: view std.sync.Mutex<Option<App>>,
+    entity: vein_ecs.Entity,
+    t: vein_math.Transform,
+) {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                app.set_transform(entity, t)
+                opt = .Some(move app)
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn app_get_transform(
+    slot: view std.sync.Mutex<Option<App>>,
+    entity: vein_ecs.Entity,
+) -> Option<vein_math.Transform> {
+    slot.with { opt =>
+        match opt {
+            .Some(app) => match app.get_transform(entity) {
+                .Some(t) => .Some(t.to_owned()),
+                .None => .None,
+            },
+            .None => .None,
+        }
+    }
+}
+
+priv fn app_get_global_transform(
+    slot: view std.sync.Mutex<Option<App>>,
+    entity: vein_ecs.Entity,
+) -> Option<vein_math.GlobalTransform> {
+    slot.with { opt =>
+        match opt {
+            .Some(app) => match app.get_global_transform(entity) {
+                .Some(gt) => .Some(gt.to_owned()),
+                .None => .None,
+            },
+            .None => .None,
+        }
+    }
+}
+
+priv fn app_propagate_transforms(slot: view std.sync.Mutex<Option<App>>) -> u64 {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let updated = app.propagate_transforms()
+                opt = .Some(move app)
+                updated
+            },
+            .None => 0u64,
+        }
+    }
+}
+
+priv fn app_add_plugin_name(slot: view std.sync.Mutex<Option<App>>, name: str) {
+    let owned_name = name.clone()
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                if !app.has_plugin(owned_name) {
+                    app.plugins_loaded.push(move owned_name)
+                }
+                opt = .Some(move app)
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn app_has_plugin(slot: view std.sync.Mutex<Option<App>>, name: str) -> bool {
+    slot.with { opt =>
+        match opt {
+            .Some(app) => app.has_plugin(name),
+            .None => false,
+        }
+    }
+}
+
+priv fn app_request_exit(slot: view std.sync.Mutex<Option<App>>) {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                app.request_exit()
+                opt = .Some(move app)
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn app_should_exit(slot: view std.sync.Mutex<Option<App>>) -> bool {
+    slot.with { opt =>
+        match opt {
+            .Some(app) => app.should_exit,
+            .None => false,
+        }
+    }
+}
+
+priv fn app_trigger(slot: view std.sync.Mutex<Option<App>>, ev: vein_ecs.LifecycleEvent) {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                app.world.trigger(ev)
+                opt = .Some(move app)
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn app_observe(
+    slot: view std.sync.Mutex<Option<App>>,
+    filter: vein_ecs.EventFilter,
+    handler_id: u32,
+) -> u64 {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let idx = app.world.observers.observe(filter, handler_id)
+                opt = .Some(move app)
+                idx
+            },
+            .None => 0u64,
+        }
+    }
+}
+
+priv fn app_drain_dispatches(slot: view std.sync.Mutex<Option<App>>) -> Vec<vein_ecs.ObserverDispatch> {
+    slot.with { mut opt =>
+        match std.mem.take(mut opt) {
+            .Some(app) => {
+                let ds = app.world.observers.drain_dispatches()
+                opt = .Some(move app)
+                ds
+            },
+            .None => Vec.new<vein_ecs.ObserverDispatch>(),
+        }
+    }
+}
+
+priv fn app_take(slot: view std.sync.Mutex<Option<App>>) -> Option<App> {
+    slot.with { mut opt => std.mem.take(mut opt) }
+}
+
+/// Provides a fresh `App.new()` inside `std.sync.Mutex<Option<App>>` with zero mirror struct.
+pub layer AppCtx.New(): AppCtx, AppCtxCtrl {
+    let slot: std.sync.Mutex<Option<App>> = new_app_mutex()
+
+    fn spawn() -> vein_ecs.Entity { app_spawn(slot) }
+    fn despawn(entity: vein_ecs.Entity) -> bool { app_despawn(slot, entity) }
+    fn set_parent(child: vein_ecs.Entity, parent: vein_ecs.Entity) -> bool { app_set_parent(slot, child, parent) }
+    fn entity_count() -> u64 { app_entity_count(slot) }
+    fn change_tick() -> u64 { app_change_tick(slot) }
+    fn step_frame_dt(dt_ns: u64) -> u32 { app_step_frame_dt(slot, dt_ns) }
+    fn set_transform(entity: vein_ecs.Entity, t: vein_math.Transform) { app_set_transform(slot, entity, t) }
+    fn get_transform(entity: vein_ecs.Entity) -> Option<vein_math.Transform> { app_get_transform(slot, entity) }
+    fn get_global_transform(entity: vein_ecs.Entity) -> Option<vein_math.GlobalTransform> { app_get_global_transform(slot, entity) }
+    fn propagate_transforms() -> u64 { app_propagate_transforms(slot) }
+    fn add_plugin_name(name: str) { app_add_plugin_name(slot, name) }
+    fn has_plugin(name: str) -> bool { app_has_plugin(slot, name) }
+    fn request_exit() { app_request_exit(slot) }
+    fn should_exit() -> bool { app_should_exit(slot) }
+    fn trigger(ev: vein_ecs.LifecycleEvent) { app_trigger(slot, ev) }
+    fn observe(filter: vein_ecs.EventFilter, handler_id: u32) -> u64 { app_observe(slot, filter, handler_id) }
+    fn observe_all(handler_id: u32) -> u64 { app_observe(slot, .All, handler_id) }
+    fn drain_dispatches() -> Vec<vein_ecs.ObserverDispatch> { app_drain_dispatches(slot) }
+    fn take_app() -> Option<App> { app_take(slot) }
+}
+
+/// Wraps an existing caller-configured `App` inside `std.sync.Mutex<Option<App>>`
+/// so plugins/scenes installed beforehand remain intact and extractable via `take_app()`.
+pub layer AppCtx.From(move initial: App): AppCtx, AppCtxCtrl {
+    let slot: std.sync.Mutex<Option<App>> = wrap_app_mutex(move initial)
+
+    fn spawn() -> vein_ecs.Entity { app_spawn(slot) }
+    fn despawn(entity: vein_ecs.Entity) -> bool { app_despawn(slot, entity) }
+    fn set_parent(child: vein_ecs.Entity, parent: vein_ecs.Entity) -> bool { app_set_parent(slot, child, parent) }
+    fn entity_count() -> u64 { app_entity_count(slot) }
+    fn change_tick() -> u64 { app_change_tick(slot) }
+    fn step_frame_dt(dt_ns: u64) -> u32 { app_step_frame_dt(slot, dt_ns) }
+    fn set_transform(entity: vein_ecs.Entity, t: vein_math.Transform) { app_set_transform(slot, entity, t) }
+    fn get_transform(entity: vein_ecs.Entity) -> Option<vein_math.Transform> { app_get_transform(slot, entity) }
+    fn get_global_transform(entity: vein_ecs.Entity) -> Option<vein_math.GlobalTransform> { app_get_global_transform(slot, entity) }
+    fn propagate_transforms() -> u64 { app_propagate_transforms(slot) }
+    fn add_plugin_name(name: str) { app_add_plugin_name(slot, name) }
+    fn has_plugin(name: str) -> bool { app_has_plugin(slot, name) }
+    fn request_exit() { app_request_exit(slot) }
+    fn should_exit() -> bool { app_should_exit(slot) }
+    fn trigger(ev: vein_ecs.LifecycleEvent) { app_trigger(slot, ev) }
+    fn observe(filter: vein_ecs.EventFilter, handler_id: u32) -> u64 { app_observe(slot, filter, handler_id) }
+    fn observe_all(handler_id: u32) -> u64 { app_observe(slot, .All, handler_id) }
+    fn drain_dispatches() -> Vec<vein_ecs.ObserverDispatch> { app_drain_dispatches(slot) }
+    fn take_app() -> Option<App> { app_take(slot) }
+}
+

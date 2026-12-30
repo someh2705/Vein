@@ -15,12 +15,8 @@ priv fn pos_of(order: [u64], id: u64) -> Option<u64> {
     .None
 }
 
-priv fn noop_observer(ev: LifecycleEvent) {
-    let _ = ev.kind_tag()
-}
-
 test "version string" {
-    assert version() == "1.0.0"
+    assert version() == "4.0.0"
 }
 
 test "entity invalid and raw roundtrip" {
@@ -369,12 +365,12 @@ test "observers event sink filters and exact trigger order" {
     let e1 = alloc.spawn()
     let e2 = alloc.spawn()
     let reg = ObserverRegistry.new()
-    let _ = reg.observe_all(noop_observer)
-    let _ = reg.observe_ready(noop_observer)
-    let _ = reg.observe_add(3, noop_observer)
-    let _ = reg.observe_remove(3, noop_observer)
-    let _ = reg.observe_despawn(noop_observer)
-    let _ = reg.observe_custom(42, noop_observer)
+    let _ = reg.observe_all(1u32)
+    let _ = reg.observe_ready(2u32)
+    let _ = reg.observe_add(3, 3u32)
+    let _ = reg.observe_remove(3, 4u32)
+    let _ = reg.observe_despawn(5u32)
+    let _ = reg.observe_custom(42, 6u32)
     assert reg.observer_count() == 6
 
     let f_add = EventFilter.OnAddComponent(3)
@@ -397,6 +393,16 @@ test "observers event sink filters and exact trigger order" {
     assert reg.log_view()[1] == .OnReady { entity: e1 }
     assert reg.log_view()[2] == .OnDespawn { entity: e2 }
     assert reg.log_view()[0].entity() == e1
+
+    // Matched dispatches: OnAdd->(1,3), OnReady->(1,2), OnDespawn->(1,5).
+    assert reg.dispatches_view().len() == 6
+    let ds = reg.drain_dispatches()
+    assert ds.len() == 6
+    assert ds[0].handler_id == 1u32 && ds[1].handler_id == 3u32
+    assert ds[2].handler_id == 1u32 && ds[3].handler_id == 2u32
+    assert ds[4].handler_id == 1u32 && ds[5].handler_id == 5u32
+    assert reg.dispatches_view().is_empty()
+
     reg.clear_log()
     assert reg.log_view().len() == 0
 }
@@ -831,7 +837,7 @@ test "world checkpoint rollback restores entities hierarchy preserves monotonic 
     }
     assert w.set_parent(child_b, child_a)
     let _ = w.increment_tick()
-    let _ = w.observers.observe_despawn(noop_observer)
+    let _ = w.observers.observe_despawn(5u32)
 
     let cp = w.checkpoint()
     assert cp.change_tick == 2
@@ -1021,4 +1027,135 @@ test "prop world checkpoint rollback roundtrip invariant" (seed: u64, mut random
     assert w.state_hash() == cp.state_hash
     let _ = seed
 }
+
+test "schedule parallel_stages batches readers and separates writers" {
+    let s = Schedule.for_label(.Update)
+    let pos = AccessSet.bit(0u32)
+    let vel = AccessSet.bit(1u32)
+
+    let r1 = s.add_system("read_pos_a", AccessSet.read(pos))
+    let r2 = s.add_system("read_pos_b", AccessSet.read(pos))
+    let w_pos = s.add_system("write_pos", AccessSet.read_write(vel, pos))
+    let w_pos2 = s.add_system("write_pos_again", AccessSet.write(pos))
+    s.before(r1, w_pos)
+    s.before(r2, w_pos)
+    s.before(w_pos, w_pos2)
+
+    let stages = try { s.parallel_stages()? } catch {
+        ScheduleError.CycleDetected { .. } => {
+            assert false
+            return
+        },
+        ScheduleError.UnknownSystem { .. } => {
+            assert false
+            return
+        },
+    }
+    // Stage 0: [r1, r2] share stage (read-read); Stage 1: [w_pos]; Stage 2: [w_pos2].
+    assert stages.len() == 3u64
+    assert stages[0u64].len() == 2u64
+    assert stages[1u64].len() == 1u64 && stages[1u64][0u64] == w_pos
+    assert stages[2u64].len() == 1u64 && stages[2u64][0u64] == w_pos2
+
+    // Unordered write-write also splits into distinct stages.
+    let s2 = Schedule.for_label(.FixedUpdate)
+    let a = s2.add_system("wa", AccessSet.write(pos))
+    let b = s2.add_system("wb", AccessSet.write(pos))
+    let st2 = try { s2.parallel_stages()? } catch {
+        ScheduleError.CycleDetected { .. } => {
+            assert false
+            return
+        },
+        ScheduleError.UnknownSystem { .. } => {
+            assert false
+            return
+        },
+    }
+    assert st2.len() == 2u64
+    assert st2[0u64][0u64] == a && st2[1u64][0u64] == b
+
+    // Empty schedule yields 0 stages.
+    let empty = Schedule.for_label(.Startup)
+    let st_empty = try { empty.parallel_stages()? } catch {
+        ScheduleError.CycleDetected { .. } => {
+            assert false
+            return
+        },
+        ScheduleError.UnknownSystem { .. } => {
+            assert false
+            return
+        },
+    }
+    assert st_empty.is_empty()
+
+    // Unordered read-write, exclusive, and with_commands all separate into distinct stages.
+    let s3 = Schedule.for_label(.PostUpdate)
+    let ur = s3.add_system("ur", AccessSet.read(pos))
+    let uw = s3.add_system("uw", AccessSet.write(pos))
+    let ux = s3.add_system("ux", AccessSet.exclusive())
+    let uc = s3.add_system("uc", AccessSet.none().with_commands())
+    let st3 = try { s3.parallel_stages()? } catch {
+        ScheduleError.CycleDetected { .. } => {
+            assert false
+            return
+        },
+        ScheduleError.UnknownSystem { .. } => {
+            assert false
+            return
+        },
+    }
+    assert st3.len() == 4u64
+    assert st3[0u64][0u64] == ur && st3[1u64][0u64] == uw && st3[2u64][0u64] == ux && st3[3u64][0u64] == uc
+
+    // chain_weak lets non-conflicting systems share stage 0 while ordering conflicting ones.
+    let s4 = Schedule.for_label(.PreUpdate)
+    let cw_a = s4.add_system("cw_a", AccessSet.read(pos))
+    let cw_b = s4.add_system("cw_b", AccessSet.read(vel))
+    let cw_c = s4.add_system("cw_c", AccessSet.write(pos))
+    s4.chain_weak([cw_a, cw_b, cw_c])
+    let st4 = try { s4.parallel_stages()? } catch {
+        ScheduleError.CycleDetected { .. } => {
+            assert false
+            return
+        },
+        ScheduleError.UnknownSystem { .. } => {
+            assert false
+            return
+        },
+    }
+    assert st4.len() == 2u64
+    assert st4[0u64].len() == 2u64
+    assert st4[1u64].len() == 1u64 && st4[1u64][0u64] == cw_c
+
+    // Cycle returns CycleDetected.
+    let sc = Schedule.for_label(.Last)
+    let c0 = sc.add_system("c0", AccessSet.none())
+    let c1 = sc.add_system("c1", AccessSet.none())
+    sc.before(c0, c1)
+    sc.before(c1, c0)
+    let saw_cycle = try {
+        let _ = sc.parallel_stages()?
+        false
+    } catch {
+        ScheduleError.CycleDetected { .. } => true,
+        ScheduleError.UnknownSystem { .. } => false,
+    }
+    assert saw_cycle
+}
+
+test "world is std.Portable inside std.sync.Mutex" {
+    let w = World.new()
+    let _ = w.observers.observe_all(7u32)
+    let m: std.sync.Mutex<World> = std.sync.Mutex.new(w)
+    m.with { mut world =>
+        let e = world.spawn()
+        world.trigger(.OnReady { entity: e })
+        assert world.entity_count() == 1u64
+        assert world.observers.dispatches_view().len() == 1u64
+        assert world.observers.dispatches_view()[0u64].handler_id == 7u32
+    }
+    let final_w = (move m).into_inner()
+    assert final_w.entity_count() == 1u64
+}
+
 

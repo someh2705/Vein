@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein — Build 2D and 3D games in Blood</title>
-  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) and 6 runnable 2D/3D examples." />
+  <title>Vein v4.0.0 — Core Game Engine for Blood</title>
+  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) and the flagship glass_room PBR path tracer." />
   <meta name="theme-color" content="#0c0d10" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0d10'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -21,7 +21,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#examples">Examples</a>
+        <a href="#flagship">Glass Room</a>
         <a href="#code">Code</a>
         <a href="#packages">Packages</a>
         <a href="#quickstart">Quickstart</a>
@@ -31,16 +31,16 @@
   </header>
 
   <main>
-    <section class="hero" aria-labelledby="hero-title">
+    <section class="hero" id="flagship" aria-labelledby="hero-title">
       <div class="container hero-grid">
         <div class="hero-copy">
           <h1 id="hero-title">Build 2D and 3D games in Blood.</h1>
           <p class="hero-sub">
-            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) and 6 runnable examples. Fast incremental checks, deterministic tests, no window required to verify gameplay.
+            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) with effect-driven DI, a <code>Portable</code> ECS with parallel stages, BVH/SI/XPBD physics, and a PBR path tracer.
           </p>
           <div class="hero-ctas">
-            <a href="#quickstart" class="btn btn-primary">Quickstart</a>
-            <a href="#code" class="btn btn-secondary">Read Game Code</a>
+            <a href="#quickstart" class="btn btn-primary">Create a Project</a>
+            <a href="#code" class="btn btn-secondary">Read Core Code</a>
           </div>
           <dl class="hero-facts">
             <div>
@@ -48,12 +48,12 @@
               <dd>192 ms</dd>
             </div>
             <div>
-              <dt>Ray tracer</dt>
-              <dd>2.12 Mrays/s</dd>
+              <dt>Glass Room</dt>
+              <dd id="heroRayStat">7.41 Mrays/s</dd>
             </div>
             <div>
-              <dt>Examples</dt>
-              <dd>6 runnable</dd>
+              <dt>Packages</dt>
+              <dd>24 core</dd>
             </div>
             <div>
               <dt>Blood</dt>
@@ -62,40 +62,55 @@
           </dl>
         </div>
 
-        <div class="sim-panel">
-          <div class="sim-head">
-            <span class="sim-title">orbit_sim preview (Earth/Moon hierarchy, 96 SoA asteroids, raycast LOS)</span>
-            <span class="sim-stats" id="simStats">tick 0</span>
+        <figure class="render-panel">
+          <div class="render-head">
+            <span class="render-title">examples/glass_room · pure Blood PBR path tracer</span>
+            <span class="render-meta">99 prims · 115 BVH nodes</span>
           </div>
-          <canvas id="orbitCanvas" aria-label="Interactive preview of orbit_sim showing parent-child orbits, 96 asteroids, and raycast line of sight"></canvas>
-          <div class="sim-controls">
-            <button type="button" class="ctrl-btn active" id="btnPlayPause">Pause</button>
-            <button type="button" class="ctrl-btn" id="btnToggleGrid" aria-pressed="false">Spatial grid</button>
-            <button type="button" class="ctrl-btn" id="btnReset">Reset</button>
-          </div>
-        </div>
+          <img src="assets/glass_room_render.png" alt="Glass Room rendered by Vein's pure Blood PBR path tracer with chrome, gold, titanium spheres, crystal lens cube, and dielectric glass conservatory panes" class="render-img" />
+          <figcaption class="render-foot">
+            <code>blood run --release glass_room.main</code> · 640x360 @ 32 SPP · NEE + MIS · 4 OS threads · <strong>7.41 Mrays/sec</strong> (3.50x)
+          </figcaption>
+        </figure>
       </div>
     </section>
 
-    <section class="section" id="examples" aria-labelledby="examples-title">
+    <section class="section" id="highlights" aria-labelledby="highlights-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="examples-title">Six runnable examples</h2>
-          <p>Start from the closest working example and run it directly with <code>blood run</code>.</p>
+          <h2 id="highlights-title">Core architecture</h2>
+          <p>Focused strictly on reusable simulation, physics, and rendering building blocks.</p>
         </div>
-        <div class="examples-grid" id="examplesGrid"></div>
+        <div class="highlights-grid">
+          <article class="highlight-card">
+            <h3>Effect-Driven DI</h3>
+            <p>Declare <code>needs { GameTime, AudioCue, Renderer }</code> and swap real I/O for <code>HeadlessRig</code> or <code>TestSpyRig</code> with one <code>provide</code> block.</p>
+          </article>
+          <article class="highlight-card">
+            <h3>Portable ECS &amp; Parallel Stages</h3>
+            <p><code>ArchetypeStore</code>, zero-alloc <code>ScratchArena</code>/<code>BitSet</code>, portable <code>handler_id</code> observers, and conflict-free <code>Schedule.parallel_stages()</code>.</p>
+          </article>
+          <article class="highlight-card">
+            <h3>Physics &amp; BVH</h3>
+            <p><code>Bvh2D</code>/<code>Bvh3D</code> dynamic trees, <code>IslandTracker</code> sleeping islands, warm-started <code>SiSolver2D</code>, and sub-stepped <code>XpbdSolver2D</code>.</p>
+          </article>
+          <article class="highlight-card">
+            <h3>Rendering &amp; Path Tracing</h3>
+            <p><code>RenderGraph</code> with dead-pass culling and CSR edges, <code>TiledLightGrid2D</code>, 64-bit <code>batch_sort</code>, <code>Frustum3D</code>, <code>RtBvh</code>, NEE + MIS, and <code>fork</code> strips.</p>
+          </article>
+        </div>
       </div>
     </section>
 
     <section class="section" id="code" aria-labelledby="code-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="code-title">What game code looks like</h2>
-          <p>Real Blood snippets from <code>examples/</code> and <code>pkg/</code>.</p>
+          <h2 id="code-title">What Vein code looks like</h2>
+          <p>Real Blood snippets from <code>pkg/</code>.</p>
         </div>
 
         <div class="code-viewer">
-          <div class="code-tabs" role="tablist" aria-label="Game code examples" id="codeTabs"></div>
+          <div class="code-tabs" role="tablist" aria-label="Core code examples" id="codeTabs"></div>
           <div class="code-panel" role="tabpanel">
             <div class="code-meta">
               <p id="codeDesc"></p>
@@ -112,7 +127,7 @@
       <div class="container">
         <div class="section-head">
           <h2 id="packages-title">Packages</h2>
-          <p>23 of 24 core library packages declare <code>caps: []</code> so gameplay logic runs directly inside <code>blood test</code>. Only <code>vein_app</code> touches clock, files, or stdio.</p>
+          <p>23 of 24 core library packages declare <code>caps: []</code> so simulation logic runs directly inside <code>blood test</code>. Only <code>vein_app</code> touches clock, files, or stdio.</p>
         </div>
 
         <div class="filter-bar" role="group" aria-label="Filter packages">
@@ -129,7 +144,7 @@
               <tr>
                 <th>Package</th>
                 <th>Caps</th>
-                <th>Game-dev use</th>
+                <th>Purpose</th>
               </tr>
             </thead>
             <tbody id="packagesBody"></tbody>
@@ -142,8 +157,8 @@
       <div class="container split-grid">
         <div>
           <div class="section-head compact">
-            <h2 id="quickstart-title">Create a game</h2>
-            <p>Requires Blood <code>0.0.28</code>. Add Vein's packages to <code>workspace.blood</code> and run your game entry point.</p>
+            <h2 id="quickstart-title">Create a project</h2>
+            <p>Requires Blood <code>0.0.28</code>. Add Vein's <code>pkg/</code> paths to <code>workspace.blood</code>.</p>
           </div>
           <div class="code-panel">
             <div class="code-meta">
@@ -156,10 +171,9 @@ Workspace {
         "my_game",
         "Vein/pkg/vein_math",
         "Vein/pkg/vein_ecs",
-        "Vein/pkg/vein_scene",
         "Vein/pkg/vein_app",
-        "Vein/pkg/vein_physics",
         "Vein/pkg/vein_render",
+        "Vein/pkg/vein_render3d",
     ]
     toolchain: "0.0.28"
 }
@@ -174,18 +188,14 @@ Package {
     deps: [
         Dep { name: "vein_math" }
         Dep { name: "vein_ecs" }
-        Dep { name: "vein_scene" }
         Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "vein_physics" }
         Dep { name: "vein_render" }
+        Dep { name: "vein_render3d" }
     ]
-}
-
-// Run from your workspace root:
-// blood run my_game.main</code></pre>
+}</code></pre>
           </div>
           <p class="bench-note">
-            Want to run the bundled examples or engine tests? Clone <code>https://github.com/someh2705/Vein.git</code> and run <code>blood check &amp;&amp; blood test</code>.
+            Run the flagship path tracer: <code>git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein &amp;&amp; blood run --release glass_room.main</code>.
           </p>
         </div>
 
@@ -200,7 +210,7 @@ Package {
              data-tests-executed="40">
           <div class="section-head compact">
             <h2>Build speed</h2>
-            <p>Measured on the prior 32-member workspace with <code>./scripts/bench_incremental.sh</code>.</p>
+            <p>Measured with <code>./scripts/bench_incremental.sh</code> (prior 32-member baseline).</p>
           </div>
           <div class="bench-box">
             <div class="bench-row">
@@ -232,7 +242,7 @@ Package {
         </div>
         <!-- BENCH_DATA_END -->
         <p class="bench-note">
-          Native ray tracer (<code>blood run --release glass_room.main</code>): 480x270 @ 16 SPP, max depth 12, 99 primitives / 115 BVH nodes, 10,797,294 rays in 5,085.34 ms (<strong>2.12 Mrays/sec</strong>, single-threaded pure Blood).
+          <code>glass_room</code> NEE+MIS multi-threaded (<code>std.tasks.PoolTasks</code>, 4 OS threads, zero-merge <code>par_for_chunks_mut</code>): 640x360 @ 32 SPP, max depth 12, 99 prims / 115 BVH nodes / 3 area lights, 48,178,297 rays (7,372,800 primary + 40,805,497 bounce/shadow) in 6,499.75 ms (<strong>7.41 Mrays/sec</strong>, <strong>3.50x</strong> vs pre-<code>v4.0.0</code> 2.12 Mrays/sec single-threaded baseline).
         </p>
       </div>
     </section>
@@ -240,9 +250,9 @@ Package {
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Vein · MIT License · Blood 0.0.28 (pre-alpha)</span>
+      <span>Vein v4.0.0 · MIT License · Blood 0.0.28 (pre-alpha)</span>
       <div class="footer-links">
-        <a href="#examples">Examples</a>
+        <a href="#flagship">Glass Room</a>
         <a href="#code">Code</a>
         <a href="#packages">Packages</a>
         <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>

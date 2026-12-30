@@ -88,20 +88,8 @@ jobs:
       - name: Run test suite
         run: blood test
 
-      - name: Run orbit_sim showcase
-        run: blood run orbit_sim.main
-
-      - name: Run vein_arena showcase
-        run: blood run vein_arena.main
-
-      - name: Run dungeon_crawler showcase
-        run: blood run dungeon_crawler.main
-
-      - name: Run voxel_scout showcase
-        run: blood run voxel_scout.main
-
-      - name: Run quest_world showcase
-        run: blood run quest_world.main
+      - name: Run glass_room raytracer showcase
+        run: blood run --release glass_room.main
 
       - name: Check site JavaScript syntax
         run: node --check site/app.js

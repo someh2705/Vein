@@ -1,6 +1,6 @@
 namespace vein_ecs
 
-/// Double-buffered frame message queue (Bevy 0.17–0.20 buffered messages).
+/// Double-buffered frame message queue for deferred event delivery.
 ///
 /// Calling `swap_buffers()` once per frame keeps every sent message visible for
 /// two full frames regardless of system execution order.
@@ -107,7 +107,7 @@ pub fn MessageQueue.clear<T>(mut q: MessageQueue<T>) {
     q.b.clear()
 }
 
-/// Immediate ECS lifecycle event dispatched to observers (Bevy 0.17–0.20).
+/// Immediate ECS lifecycle event dispatched to portable observers.
 ///
 /// `OnReady` fires bottom-up (children before parent) via `World.mark_ready_subtree`.
 @derive(Copy, Eq, Show)
@@ -169,17 +169,29 @@ pub fn EventFilter.matches(f: EventFilter, ev: LifecycleEvent) -> bool {
     }
 }
 
-/// Registered stateless observer entry (Blood stored `fn` pointers cannot capture).
-@derive(Copy)
+/// Registered portable observer entry identifying its external handler by `handler_id`.
+///
+/// Using a `u32` handle instead of a stateless `fn` pointer keeps `ObserverRegistry`,
+/// `World`, and `App` strictly `std.Portable` for multi-threaded `fork` and `Mutex<App>`.
+@derive(Copy, Eq, Show)
 pub struct ObserverEntry {
     pub filter: EventFilter,
-    pub callback: fn(LifecycleEvent) -> (),
+    pub handler_id: u32,
 }
 
-/// Registry of lifecycle observers paired with an ordered log of all triggered events.
+/// Matched observer dispatch produced by `ObserverRegistry.trigger`.
+@derive(Copy, Eq, Show)
+pub struct ObserverDispatch {
+    pub handler_id: u32,
+    pub event: LifecycleEvent,
+}
+
+/// Portable registry of lifecycle observers paired with an ordered event log
+/// and matched `ObserverDispatch` queue.
 pub struct ObserverRegistry {
     priv observers: Vec<ObserverEntry>,
     priv fired_log: Vec<LifecycleEvent>,
+    priv dispatches: Vec<ObserverDispatch>,
 }
 
 /// Creates an empty observer registry.
@@ -187,54 +199,61 @@ pub fn ObserverRegistry.new() -> ObserverRegistry {
     ObserverRegistry {
         observers: Vec.new<ObserverEntry>(),
         fired_log: Vec.new<LifecycleEvent>(),
+        dispatches: Vec.new<ObserverDispatch>(),
     }
 }
 
-/// Registers an observer with a custom `EventFilter`. Returns its registration index.
-pub fn ObserverRegistry.observe(mut reg: ObserverRegistry, filter: EventFilter, callback: fn(LifecycleEvent) -> ()) -> u64 {
+/// Registers an observer with a custom `EventFilter` and caller-assigned `handler_id`.
+/// Returns its registration index.
+pub fn ObserverRegistry.observe(mut reg: ObserverRegistry, filter: EventFilter, handler_id: u32) -> u64 {
     let idx = reg.observers.len()
-    reg.observers.push(ObserverEntry { filter, callback })
+    reg.observers.push(ObserverEntry { filter, handler_id })
     idx
 }
 
 /// Registers an observer receiving every lifecycle event.
-pub fn ObserverRegistry.observe_all(mut reg: ObserverRegistry, callback: fn(LifecycleEvent) -> ()) -> u64 {
-    reg.observe(.All, callback)
+pub fn ObserverRegistry.observe_all(mut reg: ObserverRegistry, handler_id: u32) -> u64 {
+    reg.observe(.All, handler_id)
 }
 
 /// Registers an observer for `OnReady` events.
-pub fn ObserverRegistry.observe_ready(mut reg: ObserverRegistry, callback: fn(LifecycleEvent) -> ()) -> u64 {
-    reg.observe(.OnReady, callback)
+pub fn ObserverRegistry.observe_ready(mut reg: ObserverRegistry, handler_id: u32) -> u64 {
+    reg.observe(.OnReady, handler_id)
 }
 
 /// Registers an observer for `OnAdd` events on a specific component ID.
-pub fn ObserverRegistry.observe_add(mut reg: ObserverRegistry, component: u32, callback: fn(LifecycleEvent) -> ()) -> u64 {
-    reg.observe(.OnAddComponent(component), callback)
+pub fn ObserverRegistry.observe_add(mut reg: ObserverRegistry, component: u32, handler_id: u32) -> u64 {
+    reg.observe(.OnAddComponent(component), handler_id)
 }
 
 /// Registers an observer for `OnRemove` events on a specific component ID.
-pub fn ObserverRegistry.observe_remove(mut reg: ObserverRegistry, component: u32, callback: fn(LifecycleEvent) -> ()) -> u64 {
-    reg.observe(.OnRemoveComponent(component), callback)
+pub fn ObserverRegistry.observe_remove(mut reg: ObserverRegistry, component: u32, handler_id: u32) -> u64 {
+    reg.observe(.OnRemoveComponent(component), handler_id)
 }
 
 /// Registers an observer for `OnDespawn` events.
-pub fn ObserverRegistry.observe_despawn(mut reg: ObserverRegistry, callback: fn(LifecycleEvent) -> ()) -> u64 {
-    reg.observe(.OnDespawn, callback)
+pub fn ObserverRegistry.observe_despawn(mut reg: ObserverRegistry, handler_id: u32) -> u64 {
+    reg.observe(.OnDespawn, handler_id)
 }
 
 /// Registers an observer for `Custom` events with a specific `event_id`.
-pub fn ObserverRegistry.observe_custom(mut reg: ObserverRegistry, event_id: u32, callback: fn(LifecycleEvent) -> ()) -> u64 {
-    reg.observe(.Custom(event_id), callback)
+pub fn ObserverRegistry.observe_custom(mut reg: ObserverRegistry, event_id: u32, handler_id: u32) -> u64 {
+    reg.observe(.Custom(event_id), handler_id)
 }
 
-/// Records `ev` in the trigger log and invokes every matching observer in registration order.
+/// Records `ev` in the trigger log and appends an `ObserverDispatch` for every
+/// matching observer in registration order.
 pub fn ObserverRegistry.trigger(mut reg: ObserverRegistry, ev: LifecycleEvent) {
     reg.fired_log.push(ev)
-    for i in 0..reg.observers.len() {
-        let entry = reg.observers[i]
+    let obs = reg.observers.view_of()
+    let count = obs.len()
+    for i in 0u64..count {
+        let entry = obs[i]
         if entry.filter.matches(ev) {
-            let cb = entry.callback
-            cb(ev)
+            reg.dispatches.push(ObserverDispatch {
+                handler_id: entry.handler_id,
+                event: ev,
+            })
         }
     }
 }
@@ -249,9 +268,20 @@ pub fn ObserverRegistry.log_view(reg: ObserverRegistry) -> [LifecycleEvent] {
     reg.fired_log.view_of()
 }
 
-/// Clears the recorded trigger log without removing observers.
+/// Returns a read-only view of pending matched `(handler_id, event)` dispatches.
+pub fn ObserverRegistry.dispatches_view(reg: ObserverRegistry) -> [ObserverDispatch] {
+    reg.dispatches.view_of()
+}
+
+/// Drains and returns all matched observer dispatches in exact trigger order (O(1)).
+pub fn ObserverRegistry.drain_dispatches(mut reg: ObserverRegistry) -> Vec<ObserverDispatch> {
+    std.mem.take(mut reg.dispatches)
+}
+
+/// Clears the recorded trigger log and pending dispatch queue without removing observers.
 pub fn ObserverRegistry.clear_log(mut reg: ObserverRegistry) {
     reg.fired_log.clear()
+    reg.dispatches.clear()
 }
 
 /// Stateful event queue recording lifecycle events in exact trigger order.

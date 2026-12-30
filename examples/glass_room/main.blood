@@ -1,18 +1,9 @@
 namespace glass_room
 
-/// Output path for the rendered Glass Room binary P6 PPM framebuffer.
+/// Default output path for the rendered Glass Room binary P6 PPM framebuffer.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_glass_room.ppm"
 
-/// Default showcase render resolution, sampling, and bounce budget.
-pub const DEMO_WIDTH: u32 = 480u32
-pub const DEMO_HEIGHT: u32 = 270u32
-pub const DEMO_SPP: u32 = 16u32
-pub const DEMO_MAX_DEPTH: u32 = 12u32
-pub const DEMO_RR_START: u32 = 6u32
-pub const DEMO_SEED: u64 = 2026_0326u64
-pub const DEMO_EXPOSURE: f32 = 0.88f32
-
-/// Material table indices.
+/// Material palette indices for the flagship Glass Room preset.
 pub const MAT_FLOOR_DARK: u32 = 0u32
 pub const MAT_FLOOR_LIGHT: u32 = 1u32
 pub const MAT_WALL_MULLION: u32 = 2u32
@@ -31,10 +22,77 @@ pub const MAT_GLASS_CRYSTAL: u32 = 14u32
 pub const MAT_ANCHOR_MATTE: u32 = 15u32
 pub const MAT_ANCHOR_CORAL: u32 = 16u32
 
-/// Assembled Glass Room BVH, material palette, and camera.
+/// Parametric architectural dimensions for a Glass Room chamber (`36 B`, `Copy`).
+@derive(Copy, Show)
+pub struct RoomDimensionsSpec {
+    pub half_width: f32,
+    pub height: f32,
+    pub back_z: f32,
+    pub front_z: f32,
+    pub wall_thickness: f32,
+    pub floor_thickness: f32,
+    pub glass_thickness: f32,
+    pub floor_tiles_x: u32,
+    pub floor_tiles_z: u32,
+}
+
+/// Declarative area-light specification (`52 B`, `Copy`).
+///
+/// Compiled simultaneously into an emissive `RtBox` in the BVH and a matching
+/// `RtAreaLight` with its exact auto-computed `prim_id` so NEE and BSDF MIS stay in lockstep.
+@derive(Copy, Show)
+pub struct AreaLightSpec {
+    pub min: vein_math.Vec3,
+    pub max: vein_math.Vec3,
+    pub normal: vein_math.Vec3,
+    pub radiance: vein_math.Vec3,
+    pub mat_id: u32,
+}
+
+/// Declarative perspective camera specification (`48 B`, `Copy`).
+@derive(Copy, Show)
+pub struct CameraSpec {
+    pub eye: vein_math.Vec3,
+    pub target: vein_math.Vec3,
+    pub up: vein_math.Vec3,
+    pub fov_y_rad: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+/// Declarative path-tracer rendering configuration (`64 B`, `Copy`).
+@derive(Copy, Show)
+pub struct RenderSpec {
+    pub seed: u64,
+    pub width: u32,
+    pub height: u32,
+    pub spp: u32,
+    pub max_depth: u32,
+    pub rr_start_depth: u32,
+    pub worker_count: u32,
+    pub exposure: f32,
+    pub firefly_clamp: f32,
+    pub sky_horizon: vein_math.Vec3,
+    pub sky_zenith: vein_math.Vec3,
+}
+
+/// Complete data-driven preset for a ray-traced Glass Room scene and render pass.
+pub struct GlassRoomSpec {
+    pub dims: RoomDimensionsSpec,
+    pub materials: Vec<vein_render3d.RtMaterial>,
+    pub spheres: Vec<vein_render3d.RtSphere>,
+    pub cubes: Vec<vein_render3d.RtBox>,
+    pub area_lights: Vec<AreaLightSpec>,
+    pub camera: CameraSpec,
+    pub render: RenderSpec,
+    pub output_ppm_path: str,
+}
+
+/// Compiled BVH, material table, NEE area-light table, and `Camera3D` ready for rendering.
 pub struct GlassRoomScene {
     pub bvh: vein_render3d.RtBvh,
     pub materials: Vec<vein_render3d.RtMaterial>,
+    pub lights: Vec<vein_render3d.RtAreaLight>,
     pub camera: vein_render3d.Camera3D,
     pub sphere_count: u64,
     pub box_count: u64,
@@ -47,8 +105,10 @@ pub struct GlassRoomMetrics {
     pub height: u32,
     pub spp: u32,
     pub max_depth: u32,
+    pub worker_count: u32,
     pub prim_count: u64,
     pub node_count: u64,
+    pub light_count: u64,
     pub primary_rays: u64,
     pub bounce_rays: u64,
     pub total_rays: u64,
@@ -56,8 +116,18 @@ pub struct GlassRoomMetrics {
     pub ppm_bytes: u64,
 }
 
-/// Builds the PBR material palette for the Glass Room showcase.
-pub fn build_materials() -> Vec<vein_render3d.RtMaterial> {
+/// Returns the shared studio area-light radiances so materials and `AreaLightSpec` stay identical.
+priv fn flagship_light_radiances() -> (vein_math.Vec3, vein_math.Vec3, vein_math.Vec3) {
+    (
+        vein_math.Vec3.new(3.4f32, 3.25f32, 3.05f32),
+        vein_math.Vec3.new(4.6f32, 2.0f32, 0.72f32),
+        vein_math.Vec3.new(0.72f32, 2.3f32, 5.2f32),
+    )
+}
+
+/// Builds the PBR material palette for the flagship Glass Room preset.
+pub fn build_flagship_materials() -> Vec<vein_render3d.RtMaterial> {
+    let rads = flagship_light_radiances()
     let mats = Vec.with_capacity<vein_render3d.RtMaterial>(17u64)
     // 0: Glossy dark obsidian-slate floor tile
     mats.push(vein_render3d.RtMaterial.metal(
@@ -85,18 +155,12 @@ pub fn build_materials() -> Vec<vein_render3d.RtMaterial> {
     mats.push(vein_render3d.RtMaterial.diffuse(
         vein_math.Vec3.new(0.56f32, 0.58f32, 0.62f32),
     ))
-    // 6: Broad overhead studio softbox skylight (wide solid angle for low-variance GI)
-    mats.push(vein_render3d.RtMaterial.emissive(
-        vein_math.Vec3.new(3.2f32, 3.05f32, 2.85f32),
-    ))
+    // 6: Broad overhead studio softbox skylight
+    mats.push(vein_render3d.RtMaterial.emissive(rads.0))
     // 7: Recessed warm amber floor cove light (left)
-    mats.push(vein_render3d.RtMaterial.emissive(
-        vein_math.Vec3.new(4.2f32, 1.9f32, 0.70f32),
-    ))
+    mats.push(vein_render3d.RtMaterial.emissive(rads.1))
     // 8: Recessed cool cyan-blue floor cove light (right)
-    mats.push(vein_render3d.RtMaterial.emissive(
-        vein_math.Vec3.new(0.70f32, 2.2f32, 4.8f32),
-    ))
+    mats.push(vein_render3d.RtMaterial.emissive(rads.2))
     // 9: Mirror-polished chrome/steel
     mats.push(vein_render3d.RtMaterial.metal(
         vein_math.Vec3.new(0.96f32, 0.97f32, 0.99f32),
@@ -140,200 +204,9 @@ pub fn build_materials() -> Vec<vein_render3d.RtMaterial> {
     mats
 }
 
-/// Builds the complete Glass Room BVH scene: checkered semi-reflective floor, architectural
-/// accent walls with inset glass wall linings, a 3-bay glass conservatory rear window with dark
-/// steel mullions, broad studio softbox + dual rim coves, hero metallic spheres (chrome,
-/// titanium, gold), and hero crystal-glass/copper/matte cubes.
-pub fn build_glass_room_scene(width: u32, height: u32) -> GlassRoomScene {
-    let materials = build_materials()
-    let spheres = Vec.with_capacity<vein_render3d.RtSphere>(8u64)
-    let boxes = Vec.with_capacity<vein_render3d.RtBox>(96u64)
-
-    // 1. Checkered floor: 8x8 grid of 1.25 x 1.25 slabs spanning x in [-5, 5], z in [-6, 4].
-    let tile_size = 1.25f32
-    for gz in 0..8u32 {
-        for gx in 0..8u32 {
-            let x0 = -5.0f32 + gx.to_f32() * tile_size
-            let z0 = -6.0f32 + gz.to_f32() * tile_size
-            let mat_id = if ((gx + gz) % 2u32) == 0u32 {
-                MAT_FLOOR_DARK
-            } else {
-                MAT_FLOOR_LIGHT
-            }
-            boxes.push(vein_render3d.RtBox.new(
-                vein_math.Vec3.new(x0, -0.20f32, z0),
-                vein_math.Vec3.new(x0 + tile_size, 0.0f32, z0 + tile_size),
-                mat_id,
-            ))
-        }
-    }
-
-    // 2. Architectural walls, ceiling, and studio lights.
-    // Left warm terracotta outer wall.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-5.25f32, 0.0f32, -6.0f32),
-        vein_math.Vec3.new(-5.0f32, 5.2f32, 4.0f32),
-        MAT_WALL_LEFT,
-    ))
-    // Right cool cobalt outer wall.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(5.0f32, 0.0f32, -6.0f32),
-        vein_math.Vec3.new(5.25f32, 5.2f32, 4.0f32),
-        MAT_WALL_RIGHT,
-    ))
-    // Ceiling slab.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-5.25f32, 5.2f32, -6.25f32),
-        vein_math.Vec3.new(5.25f32, 5.45f32, 4.25f32),
-        MAT_CEILING,
-    ))
-    // Broad overhead studio softbox skylight panel.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-3.8f32, 5.06f32, -4.8f32),
-        vein_math.Vec3.new(3.8f32, 5.19f32, 1.8f32),
-        MAT_LIGHT_MAIN,
-    ))
-    // Recessed warm left & cool right architectural cove accent lights along the baseboards.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-4.98f32, 0.08f32, -4.5f32),
-        vein_math.Vec3.new(-4.84f32, 0.50f32, 1.5f32),
-        MAT_LIGHT_COVE_L,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(4.84f32, 0.08f32, -4.5f32),
-        vein_math.Vec3.new(4.98f32, 0.50f32, 1.5f32),
-        MAT_LIGHT_COVE_R,
-    ))
-
-    // 3. Back 3-bay architectural Glass Conservatory wall with anodized steel mullions.
-    // Lower sill & upper header beam.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-5.0f32, 0.0f32, -6.16f32),
-        vein_math.Vec3.new(5.0f32, 0.36f32, -5.80f32),
-        MAT_WALL_MULLION,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-5.0f32, 4.75f32, -6.16f32),
-        vein_math.Vec3.new(5.0f32, 5.20f32, -5.80f32),
-        MAT_WALL_MULLION,
-    ))
-    // Horizontal mid-transom bar.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-5.0f32, 3.28f32, -6.10f32),
-        vein_math.Vec3.new(5.0f32, 3.44f32, -5.82f32),
-        MAT_WALL_MULLION,
-    ))
-    // Four vertical steel mullions dividing the rear glass wall into 3 grand bays.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-5.0f32, 0.36f32, -6.10f32),
-        vein_math.Vec3.new(-4.78f32, 4.75f32, -5.82f32),
-        MAT_WALL_MULLION,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-1.74f32, 0.36f32, -6.10f32),
-        vein_math.Vec3.new(-1.56f32, 4.75f32, -5.82f32),
-        MAT_WALL_MULLION,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(1.56f32, 0.36f32, -6.10f32),
-        vein_math.Vec3.new(1.74f32, 4.75f32, -5.82f32),
-        MAT_WALL_MULLION,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(4.78f32, 0.36f32, -6.10f32),
-        vein_math.Vec3.new(5.0f32, 4.75f32, -5.82f32),
-        MAT_WALL_MULLION,
-    ))
-
-    // 4. Solid dielectric glass enclosure panes (thickness 0.16 >= 0.12).
-    // Three rear conservatory glass panes (lower + upper tiers separated by mullions).
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-4.76f32, 0.38f32, -6.04f32),
-        vein_math.Vec3.new(-1.76f32, 3.26f32, -5.88f32),
-        MAT_GLASS_WALL,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-1.54f32, 0.38f32, -6.04f32),
-        vein_math.Vec3.new(1.54f32, 3.26f32, -5.88f32),
-        MAT_GLASS_WALL,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(1.76f32, 0.38f32, -6.04f32),
-        vein_math.Vec3.new(4.76f32, 3.26f32, -5.88f32),
-        MAT_GLASS_WALL,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-4.76f32, 3.46f32, -6.04f32),
-        vein_math.Vec3.new(-1.76f32, 4.73f32, -5.88f32),
-        MAT_GLASS_WALL,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-1.54f32, 3.46f32, -6.04f32),
-        vein_math.Vec3.new(1.54f32, 4.73f32, -5.88f32),
-        MAT_GLASS_WALL,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(1.76f32, 3.46f32, -6.04f32),
-        vein_math.Vec3.new(4.76f32, 4.73f32, -5.88f32),
-        MAT_GLASS_WALL,
-    ))
-    // Left & right architectural glass wall linings inset in front of the colored accent walls.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-4.72f32, 0.58f32, -5.72f32),
-        vein_math.Vec3.new(-4.56f32, 4.75f32, 2.60f32),
-        MAT_GLASS_WALL,
-    ))
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(4.56f32, 0.58f32, -5.72f32),
-        vein_math.Vec3.new(4.72f32, 4.75f32, 2.60f32),
-        MAT_GLASS_WALL,
-    ))
-
-    // 5. Hero Cubes: crystal glass cube, brushed copper cube, emerald glass cube, matte & chrome anchors.
-    // Foreground center optical crystal glass cube refracting spheres & floor behind it.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-0.52f32, 0.01f32, 0.18f32),
-        vein_math.Vec3.new(0.52f32, 1.05f32, 1.22f32),
-        MAT_GLASS_CRYSTAL,
-    ))
-    // Left brushed copper/bronze cube.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-2.85f32, 0.01f32, -0.65f32),
-        vein_math.Vec3.new(-1.95f32, 0.91f32, 0.25f32),
-        MAT_COPPER,
-    ))
-    // Center matte slate pedestal supporting the elevated brushed titanium sphere.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-0.72f32, 0.01f32, -3.85f32),
-        vein_math.Vec3.new(0.72f32, 0.74f32, -2.45f32),
-        MAT_ANCHOR_MATTE,
-    ))
-    // Right warm coral matte anchor cube.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(1.92f32, 0.01f32, -0.55f32),
-        vein_math.Vec3.new(2.78f32, 0.87f32, 0.31f32),
-        MAT_ANCHOR_CORAL,
-    ))
-    // Small mirror chrome cube resting atop the coral anchor cube.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(2.14f32, 0.88f32, -0.33f32),
-        vein_math.Vec3.new(2.56f32, 1.30f32, 0.09f32),
-        MAT_CHROME,
-    ))
-    // Back-left thick emerald glass sculpture cube catching sky refraction.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(-2.85f32, 0.01f32, -3.65f32),
-        vein_math.Vec3.new(-1.95f32, 0.91f32, -2.75f32),
-        MAT_GLASS_WALL,
-    ))
-    // Back-right brushed gold accent cube.
-    boxes.push(vein_render3d.RtBox.new(
-        vein_math.Vec3.new(1.95f32, 0.01f32, -3.55f32),
-        vein_math.Vec3.new(2.75f32, 0.81f32, -2.75f32),
-        MAT_GOLD,
-    ))
-
-    // 6. Hero Metallic & Crystal Spheres.
+/// Builds the hero metallic and optical crystal spheres for the flagship preset.
+priv fn build_flagship_spheres() -> Vec<vein_render3d.RtSphere> {
+    let spheres = Vec.with_capacity<vein_render3d.RtSphere>(7u64)
     // Large mirror-polished chrome/steel sphere (left hero).
     spheres.push(vein_render3d.RtSphere.new(
         vein_math.Vec3.new(-1.46f32, 1.05f32, -1.65f32),
@@ -373,64 +246,390 @@ pub fn build_glass_room_scene(width: u32, height: u32) -> GlassRoomScene {
         0.36f32,
         MAT_GLASS_CRYSTAL,
     ))
+    spheres
+}
 
+/// Builds the hero cubes (crystal glass, brushed copper, emerald glass, matte & chrome anchors).
+priv fn build_flagship_cubes() -> Vec<vein_render3d.RtBox> {
+    let cubes = Vec.with_capacity<vein_render3d.RtBox>(7u64)
+    // Foreground center optical crystal glass cube refracting spheres & floor behind it.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-0.52f32, 0.01f32, 0.18f32),
+        vein_math.Vec3.new(0.52f32, 1.05f32, 1.22f32),
+        MAT_GLASS_CRYSTAL,
+    ))
+    // Left brushed copper/bronze cube.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-2.85f32, 0.01f32, -0.65f32),
+        vein_math.Vec3.new(-1.95f32, 0.91f32, 0.25f32),
+        MAT_COPPER,
+    ))
+    // Center matte slate pedestal supporting the elevated brushed titanium sphere.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-0.72f32, 0.01f32, -3.85f32),
+        vein_math.Vec3.new(0.72f32, 0.74f32, -2.45f32),
+        MAT_ANCHOR_MATTE,
+    ))
+    // Right warm coral matte anchor cube.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(1.92f32, 0.01f32, -0.55f32),
+        vein_math.Vec3.new(2.78f32, 0.87f32, 0.31f32),
+        MAT_ANCHOR_CORAL,
+    ))
+    // Small mirror chrome cube resting atop the coral anchor cube.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(2.14f32, 0.88f32, -0.33f32),
+        vein_math.Vec3.new(2.56f32, 1.30f32, 0.09f32),
+        MAT_CHROME,
+    ))
+    // Back-left thick emerald glass sculpture cube catching sky refraction.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-2.85f32, 0.01f32, -3.65f32),
+        vein_math.Vec3.new(-1.95f32, 0.91f32, -2.75f32),
+        MAT_GLASS_WALL,
+    ))
+    // Back-right brushed gold accent cube.
+    cubes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(1.95f32, 0.01f32, -3.55f32),
+        vein_math.Vec3.new(2.75f32, 0.81f32, -2.75f32),
+        MAT_GOLD,
+    ))
+    cubes
+}
+
+/// Builds the 3 NEE area lights (overhead softbox skylight + left/right architectural coves).
+priv fn build_flagship_lights(dims: RoomDimensionsSpec) -> Vec<AreaLightSpec> {
+    let rads = flagship_light_radiances()
+    let lights = Vec.with_capacity<AreaLightSpec>(3u64)
+    // Broad overhead studio softbox skylight panel facing downward (-Y).
+    lights.push(AreaLightSpec {
+        min: vein_math.Vec3.new(-3.8f32, dims.height - 0.14f32, -4.8f32),
+        max: vein_math.Vec3.new(3.8f32, dims.height - 0.01f32, 1.8f32),
+        normal: vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        radiance: rads.0,
+        mat_id: MAT_LIGHT_MAIN,
+    })
+    // Left warm amber baseboard cove facing inward (+X).
+    lights.push(AreaLightSpec {
+        min: vein_math.Vec3.new(-dims.half_width + 0.02f32, 0.08f32, -4.5f32),
+        max: vein_math.Vec3.new(-dims.half_width + 0.16f32, 0.50f32, 1.5f32),
+        normal: vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32),
+        radiance: rads.1,
+        mat_id: MAT_LIGHT_COVE_L,
+    })
+    // Right cool cyan-blue baseboard cove facing inward (-X).
+    lights.push(AreaLightSpec {
+        min: vein_math.Vec3.new(dims.half_width - 0.16f32, 0.08f32, -4.5f32),
+        max: vein_math.Vec3.new(dims.half_width - 0.02f32, 0.50f32, 1.5f32),
+        normal: vein_math.Vec3.new(-1.0f32, 0.0f32, 0.0f32),
+        radiance: rads.2,
+        mat_id: MAT_LIGHT_COVE_R,
+    })
+    lights
+}
+
+/// Builds the flagship `v4.0.0` Glass Room preset with custom `render` settings.
+pub fn GlassRoomSpec.flagship_with_render(render: RenderSpec) -> GlassRoomSpec {
+    let dims = RoomDimensionsSpec {
+        half_width: 5.0f32,
+        height: 5.2f32,
+        back_z: -6.0f32,
+        front_z: 4.0f32,
+        wall_thickness: 0.25f32,
+        floor_thickness: 0.20f32,
+        glass_thickness: 0.16f32,
+        floor_tiles_x: 8u32,
+        floor_tiles_z: 8u32,
+    }
+    GlassRoomSpec {
+        dims,
+        materials: build_flagship_materials(),
+        spheres: build_flagship_spheres(),
+        cubes: build_flagship_cubes(),
+        area_lights: build_flagship_lights(dims),
+        camera: CameraSpec {
+            eye: vein_math.Vec3.new(0.0f32, 2.20f32, 5.75f32),
+            target: vein_math.Vec3.new(0.0f32, 1.15f32, -1.65f32),
+            up: vein_math.Vec3.unit_y(),
+            fov_y_rad: 0.837758f32,
+            near: 0.1f32,
+            far: 1000.0f32,
+        },
+        render,
+        output_ppm_path: OUTPUT_PPM_PATH,
+    }
+}
+
+/// Builds the default flagship `v4.0.0` Glass Room preset (`640x360 @ 32 SPP`, NEE+MIS).
+pub fn GlassRoomSpec.flagship() -> GlassRoomSpec {
+    GlassRoomSpec.flagship_with_render(RenderSpec {
+        seed: 2026_0400u64,
+        width: 640u32,
+        height: 360u32,
+        spp: 32u32,
+        max_depth: 12u32,
+        rr_start_depth: 6u32,
+        worker_count: 0u32,
+        exposure: 0.88f32,
+        firefly_clamp: 12.0f32,
+        sky_horizon: vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
+        sky_zenith: vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
+    })
+}
+
+/// Compiles a data-driven `GlassRoomSpec` into a BVH, material palette, aligned NEE
+/// `RtAreaLight` table (with exact BVH `prim_id`s), and perspective `Camera3D`.
+pub fn compile_glass_room_scene(spec: GlassRoomSpec) -> GlassRoomScene {
+    let d = spec.dims
+    let spheres_in = spec.spheres.view_of()
+    let cubes_in = spec.cubes.view_of()
+    let lights_in = spec.area_lights.view_of()
+    let mats_in = spec.materials.view_of()
+
+    let materials = Vec.with_capacity<vein_render3d.RtMaterial>(mats_in.len())
+    for i in 0..mats_in.len() {
+        materials.push(mats_in[i])
+    }
+
+    let spheres = Vec.with_capacity<vein_render3d.RtSphere>(spheres_in.len())
+    for i in 0..spheres_in.len() {
+        spheres.push(spheres_in[i])
+    }
+
+    let floor_count = d.floor_tiles_x.to_u64() * d.floor_tiles_z.to_u64()
+    let boxes = Vec.with_capacity<vein_render3d.RtBox>(
+        floor_count + 24u64 + cubes_in.len() + lights_in.len(),
+    )
+
+    // 1. Parametric checkered floor slabs.
+    let tiles_x = if d.floor_tiles_x > 0u32 { d.floor_tiles_x } else { 1u32 }
+    let tiles_z = if d.floor_tiles_z > 0u32 { d.floor_tiles_z } else { 1u32 }
+    let tile_w = (d.half_width * 2.0f32) / tiles_x.to_f32()
+    let tile_d = (d.front_z - d.back_z) / tiles_z.to_f32()
+    for gz in 0..tiles_z {
+        for gx in 0..tiles_x {
+            let x0 = -d.half_width + gx.to_f32() * tile_w
+            let z0 = d.back_z + gz.to_f32() * tile_d
+            let mat_id = if ((gx + gz) % 2u32) == 0u32 {
+                MAT_FLOOR_DARK
+            } else {
+                MAT_FLOOR_LIGHT
+            }
+            boxes.push(vein_render3d.RtBox.new(
+                vein_math.Vec3.new(x0, -d.floor_thickness, z0),
+                vein_math.Vec3.new(x0 + tile_w, 0.0f32, z0 + tile_d),
+                mat_id,
+            ))
+        }
+    }
+
+    // 2. Parametric architectural side walls and ceiling.
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-d.half_width - d.wall_thickness, 0.0f32, d.back_z),
+        vein_math.Vec3.new(-d.half_width, d.height, d.front_z),
+        MAT_WALL_LEFT,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(d.half_width, 0.0f32, d.back_z),
+        vein_math.Vec3.new(d.half_width + d.wall_thickness, d.height, d.front_z),
+        MAT_WALL_RIGHT,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(
+            -d.half_width - d.wall_thickness,
+            d.height,
+            d.back_z - d.wall_thickness,
+        ),
+        vein_math.Vec3.new(
+            d.half_width + d.wall_thickness,
+            d.height + d.wall_thickness,
+            d.front_z + d.wall_thickness,
+        ),
+        MAT_CEILING,
+    ))
+
+    // 3. Back 3-bay architectural Glass Conservatory mullions & non-intersecting glass panes.
+    let sill_h = 0.36f32
+    let transom_y0 = 3.28f32
+    let transom_y1 = 3.44f32
+    let header_y0 = d.height - 0.45f32
+    let mullion_edge = 0.22f32
+    let bay_split = 1.65f32
+    let bay_half_mullion = 0.09f32
+    let frame_z0 = d.back_z - 0.10f32
+    let frame_z1 = d.back_z + 0.18f32
+    let pane_z0 = d.back_z - 0.04f32
+    let pane_z1 = pane_z0 + d.glass_thickness
+
+    // Sill, header, and horizontal transom.
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-d.half_width, 0.0f32, d.back_z - 0.16f32),
+        vein_math.Vec3.new(d.half_width, sill_h, d.back_z + 0.20f32),
+        MAT_WALL_MULLION,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-d.half_width, header_y0, d.back_z - 0.16f32),
+        vein_math.Vec3.new(d.half_width, d.height, d.back_z + 0.20f32),
+        MAT_WALL_MULLION,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-d.half_width, transom_y0, frame_z0),
+        vein_math.Vec3.new(d.half_width, transom_y1, frame_z1),
+        MAT_WALL_MULLION,
+    ))
+    // Four vertical mullions.
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-d.half_width, sill_h, frame_z0),
+        vein_math.Vec3.new(-d.half_width + mullion_edge, header_y0, frame_z1),
+        MAT_WALL_MULLION,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-bay_split - bay_half_mullion, sill_h, frame_z0),
+        vein_math.Vec3.new(-bay_split + bay_half_mullion, header_y0, frame_z1),
+        MAT_WALL_MULLION,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(bay_split - bay_half_mullion, sill_h, frame_z0),
+        vein_math.Vec3.new(bay_split + bay_half_mullion, header_y0, frame_z1),
+        MAT_WALL_MULLION,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(d.half_width - mullion_edge, sill_h, frame_z0),
+        vein_math.Vec3.new(d.half_width, header_y0, frame_z1),
+        MAT_WALL_MULLION,
+    ))
+
+    // Six non-intersecting solid dielectric conservatory glass panes (3 lower + 3 upper bays).
+    let gx_left_0 = -d.half_width + mullion_edge + 0.02f32
+    let gx_left_1 = -bay_split - bay_half_mullion - 0.02f32
+    let gx_mid_0 = -bay_split + bay_half_mullion + 0.02f32
+    let gx_mid_1 = bay_split - bay_half_mullion - 0.02f32
+    let gx_right_0 = bay_split + bay_half_mullion + 0.02f32
+    let gx_right_1 = d.half_width - mullion_edge - 0.02f32
+    let lo_y0 = sill_h + 0.02f32
+    let lo_y1 = transom_y0 - 0.02f32
+    let hi_y0 = transom_y1 + 0.02f32
+    let hi_y1 = header_y0 - 0.02f32
+
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(gx_left_0, lo_y0, pane_z0),
+        vein_math.Vec3.new(gx_left_1, lo_y1, pane_z1),
+        MAT_GLASS_WALL,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(gx_mid_0, lo_y0, pane_z0),
+        vein_math.Vec3.new(gx_mid_1, lo_y1, pane_z1),
+        MAT_GLASS_WALL,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(gx_right_0, lo_y0, pane_z0),
+        vein_math.Vec3.new(gx_right_1, lo_y1, pane_z1),
+        MAT_GLASS_WALL,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(gx_left_0, hi_y0, pane_z0),
+        vein_math.Vec3.new(gx_left_1, hi_y1, pane_z1),
+        MAT_GLASS_WALL,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(gx_mid_0, hi_y0, pane_z0),
+        vein_math.Vec3.new(gx_mid_1, hi_y1, pane_z1),
+        MAT_GLASS_WALL,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(gx_right_0, hi_y0, pane_z0),
+        vein_math.Vec3.new(gx_right_1, hi_y1, pane_z1),
+        MAT_GLASS_WALL,
+    ))
+
+    // Inset left & right solid glass wall linings in front of the warm/cool accent walls.
+    let side_inset = 0.28f32
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(-d.half_width + side_inset, 0.58f32, d.back_z + 0.28f32),
+        vein_math.Vec3.new(
+            -d.half_width + side_inset + d.glass_thickness,
+            header_y0,
+            d.front_z - 1.40f32,
+        ),
+        MAT_GLASS_WALL,
+    ))
+    boxes.push(vein_render3d.RtBox.new(
+        vein_math.Vec3.new(
+            d.half_width - side_inset - d.glass_thickness,
+            0.58f32,
+            d.back_z + 0.28f32,
+        ),
+        vein_math.Vec3.new(d.half_width - side_inset, header_y0, d.front_z - 1.40f32),
+        MAT_GLASS_WALL,
+    ))
+
+    // 4. Hero cubes from spec.
+    for i in 0..cubes_in.len() {
+        boxes.push(cubes_in[i])
+    }
+
+    // 5. Area lights: append each emitter RtBox AND matching RtAreaLight with exact BVH prim_id.
+    let lights = Vec.with_capacity<vein_render3d.RtAreaLight>(lights_in.len())
     let sphere_count = spheres.len()
+    for i in 0..lights_in.len() {
+        let ls = lights_in[i]
+        let prim_id = (sphere_count + boxes.len()).to_u32()
+        boxes.push(vein_render3d.RtBox.new(ls.min, ls.max, ls.mat_id))
+        lights.push(vein_render3d.RtAreaLight.new(
+            ls.min,
+            ls.max,
+            ls.normal,
+            ls.radiance,
+            prim_id,
+        ))
+    }
+
     let box_count = boxes.len()
     let bvh = vein_render3d.RtBvh.build(spheres.view_of(), boxes.view_of())
 
-    let base_cam = vein_render3d.Camera3D.new(
-        vein_math.Vec3.new(0.0f32, 2.20f32, 5.75f32),
-        vein_math.Vec3.new(0.0f32, 1.15f32, -1.65f32),
-        width.to_f32(),
-        height.to_f32(),
-    )
     let camera = vein_render3d.Camera3D {
-        eye: base_cam.eye,
-        target: base_cam.target,
-        up: base_cam.up,
-        fov_y_rad: 0.837758f32,
-        viewport_w: base_cam.viewport_w,
-        viewport_h: base_cam.viewport_h,
-        near: base_cam.near,
-        far: base_cam.far,
+        eye: spec.camera.eye,
+        target: spec.camera.target,
+        up: spec.camera.up,
+        fov_y_rad: spec.camera.fov_y_rad,
+        viewport_w: spec.render.width.to_f32(),
+        viewport_h: spec.render.height.to_f32(),
+        near: spec.camera.near,
+        far: spec.camera.far,
     }
 
     GlassRoomScene {
         bvh,
         materials,
+        lights,
         camera,
         sphere_count,
         box_count,
     }
 }
 
-/// Builds the default `RtConfig` for a given resolution, SPP, max depth, and seed.
-pub fn build_render_config(
-    width: u32,
-    height: u32,
-    spp: u32,
-    max_depth: u32,
-    seed: u64,
-) -> vein_render3d.RtConfig {
-    vein_render3d.RtConfig.new(width, height, spp, max_depth, seed)
-        .with_rr_start(DEMO_RR_START)
-        .with_exposure(DEMO_EXPOSURE)
-        .with_sky(
-            vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
-            vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
-        )
+/// Builds a `vein_render3d.RtConfig` from `r: RenderSpec`.
+pub fn render_spec_to_rt_config(r: RenderSpec) -> vein_render3d.RtConfig {
+    vein_render3d.RtConfig.new(r.width, r.height, r.spp, r.max_depth, r.seed)
+        .with_rr_start(r.rr_start_depth)
+        .with_exposure(r.exposure)
+        .with_sky(r.sky_horizon, r.sky_zenith)
 }
 
-/// Renders `scene` with `cfg` using the pure path tracer without host I/O.
+/// Renders `scene` using multi-threaded NEE + Veach power-heuristic MIS + firefly clamp.
 pub fn render_glass_room(
     scene: GlassRoomScene,
-    cfg: vein_render3d.RtConfig,
-) -> vein_render3d.RtImage {
-    vein_render3d.render_path_traced(
+    render: RenderSpec,
+) -> vein_render3d.RtImage needs { std.tasks.Tasks } {
+    let cfg = render_spec_to_rt_config(render)
+    vein_render3d.render_path_traced_nee_parallel(
         scene.bvh,
         scene.materials.view_of(),
+        scene.lights.view_of(),
         scene.camera,
         cfg,
+        render.firefly_clamp,
+        render.worker_count,
     )
 }
 
@@ -476,7 +675,7 @@ pub fn format_benchmark_report(m: GlassRoomMetrics, ppm_path: str) -> str {
         0.0f64
     }
     let out = std.bytes.Bytes.with_capacity(512u64)
-    out.push_str("=== Vein v3.26.0 Glass Room PBR Path Tracer ===\n")
+    out.push_str("=== Vein v4.0.0 Glass Room PBR Path Tracer (NEE + Veach MIS) ===\n")
     out.push_str("Resolution: ")
     push_u64_dec(mut out, m.width.to_u64())
     out.push_str("x")
@@ -485,17 +684,21 @@ pub fn format_benchmark_report(m: GlassRoomMetrics, ppm_path: str) -> str {
     push_u64_dec(mut out, m.spp.to_u64())
     out.push_str(" | Max Depth: ")
     push_u64_dec(mut out, m.max_depth.to_u64())
+    out.push_str(" | Workers: ")
+    push_u64_dec(mut out, m.worker_count.to_u64())
     out.push_str("\nScene BVH: ")
     push_u64_dec(mut out, m.prim_count)
     out.push_str(" prims | ")
     push_u64_dec(mut out, m.node_count)
-    out.push_str(" BVH nodes\nRays: ")
+    out.push_str(" BVH nodes | ")
+    push_u64_dec(mut out, m.light_count)
+    out.push_str(" NEE area lights\nRays: ")
     push_u64_dec(mut out, m.total_rays)
     out.push_str(" total (")
     push_u64_dec(mut out, m.primary_rays)
     out.push_str(" primary + ")
     push_u64_dec(mut out, m.bounce_rays)
-    out.push_str(" bounce)\nTiming: ")
+    out.push_str(" bounce/shadow)\nTiming: ")
     push_f64_2dp(mut out, elapsed_ms)
     out.push_str(" ms | Throughput: ")
     push_f64_2dp(mut out, mrays_per_sec)
@@ -507,53 +710,59 @@ pub fn format_benchmark_report(m: GlassRoomMetrics, ppm_path: str) -> str {
     out.into_str_lossy()
 }
 
-/// Entry point: builds the Glass Room BVH, renders and benchmarks the path tracer, writes
-/// `/tmp/vein_glass_room.ppm`, and prints throughput metrics to stdout.
+/// Entry point: compiles the flagship `GlassRoomSpec`, runs the multi-threaded `fork` NEE+MIS
+/// path tracer over `std.tasks.PoolTasks`, writes `/tmp/vein_glass_room.ppm`, and prints
+/// throughput metrics to stdout.
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let scene = build_glass_room_scene(DEMO_WIDTH, DEMO_HEIGHT)
-    let cfg = build_render_config(DEMO_WIDTH, DEMO_HEIGHT, DEMO_SPP, DEMO_MAX_DEPTH, DEMO_SEED)
+    provide { std.tasks.PoolTasks } {
+        let spec = GlassRoomSpec.flagship()
+        let scene = compile_glass_room_scene(spec)
+        let eff_workers = vein_render3d.rt_effective_workers(spec.render.worker_count)
 
-    let t0 = std.sys.Clock.now()
-    let img = render_glass_room(scene, cfg)
-    let t1 = std.sys.Clock.now()
-    let elapsed_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
+        let t0 = std.sys.Clock.now()
+        let img = render_glass_room(scene, spec.render)
+        let t1 = std.sys.Clock.now()
+        let elapsed_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
 
-    let ppm_bytes = vein_render3d.encode_ppm_p6_bytes(
-        img.width,
-        img.height,
-        img.rgb.view_of(),
-    )
-    let write_ok = try {
-        std.sys.Fs.write_atomic(OUTPUT_PPM_PATH, ppm_bytes.view_of())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
+        let ppm_bytes = vein_render3d.encode_ppm_p6_bytes(
+            img.width,
+            img.height,
+            img.rgb.view_of(),
+        )
+        let write_ok = try {
+            std.sys.Fs.write_atomic(spec.output_ppm_path, ppm_bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
 
-    let metrics = GlassRoomMetrics {
-        width: img.width,
-        height: img.height,
-        spp: img.stats.spp,
-        max_depth: cfg.max_depth,
-        prim_count: scene.bvh.prim_count(),
-        node_count: scene.bvh.node_count(),
-        primary_rays: img.stats.primary_rays,
-        bounce_rays: img.stats.bounce_rays,
-        total_rays: img.stats.total_rays,
-        elapsed_ns,
-        ppm_bytes: ppm_bytes.len(),
-    }
+        let metrics = GlassRoomMetrics {
+            width: img.width,
+            height: img.height,
+            spp: img.stats.spp,
+            max_depth: spec.render.max_depth,
+            worker_count: eff_workers,
+            prim_count: scene.bvh.prim_count(),
+            node_count: scene.bvh.node_count(),
+            light_count: scene.lights.len(),
+            primary_rays: img.stats.primary_rays,
+            bounce_rays: img.stats.bounce_rays,
+            total_rays: img.stats.total_rays,
+            elapsed_ns,
+            ppm_bytes: ppm_bytes.len(),
+        }
 
-    let report = format_benchmark_report(metrics, OUTPUT_PPM_PATH)
-    let out = std.bytes.Bytes.with_capacity(report.len() + 64u64)
-    out.push_str(report)
-    if !write_ok {
-        out.push_str("WARNING: failed to write PPM output file\n")
-    }
-    let _ = try {
-        std.sys.Stdio.write_out(out.view_of())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
+        let report = format_benchmark_report(metrics, spec.output_ppm_path)
+        let out = std.bytes.Bytes.with_capacity(report.len() + 64u64)
+        out.push_str(report)
+        if !write_ok {
+            out.push_str("WARNING: failed to write PPM output file\n")
+        }
+        let _ = try {
+            std.sys.Stdio.write_out(out.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
     }
 }

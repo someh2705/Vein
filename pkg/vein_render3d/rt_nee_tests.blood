@@ -211,6 +211,21 @@ test "NEE + MIS has zero double-counting and matches brute-force path tracer ene
     assert mean_m_nee > 0.5f32
     let rel_m_err = std.f32.abs(mean_m_nee - mean_m_brute) / mean_m_brute
     assert rel_m_err < 0.20f32
+
+    // 3. Glossy chrome (roughness = 0.015, alpha = 2.25e-4) and gold (roughness = 0.05)
+    // must reflect the overhead light brightly without GGX d_denom underflow dropping MIS weight.
+    let mats_chrome = Vec.with_capacity<RtMaterial>(2u64)
+    mats_chrome.push(RtMaterial.metal(vein_math.Vec3.splat(0.96f32), 0.015f32))
+    mats_chrome.push(RtMaterial.emissive(vein_math.Vec3.splat(6.0f32)))
+
+    let sum_chrome_nee = 0.0f32
+    for s in 0..32u32 {
+        let rc = RtRng.from_pixel(4501u64, 0u32, 0u32, s)
+        sum_chrome_nee = sum_chrome_nee + trace_path_sample_nee(bvh, mats_chrome.view_of(), lights.view_of(), ray, cfg, 0.0f32, mut rc).0.x
+    }
+    let mean_chrome_nee = sum_chrome_nee / 32.0f32
+    // Normal-incidence chrome (F0 = 0.96) looking straight up into radiance 6.0 must reflect ~5.76!
+    assert mean_chrome_nee > 5.0f32 && mean_chrome_nee < 6.2f32
 }
 
 test "multi-light NEE parity, diagonal normal snapping, side-face MIS, and symmetric firefly clamp" {

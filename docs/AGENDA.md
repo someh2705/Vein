@@ -1,192 +1,91 @@
-# Building Games with Vein
+# Building with Vein `v4.0.0`
 
-Practical guide to structuring, writing, and testing games with Vein on **Blood `0.0.28`**.
+Practical guide to structuring, simulating, rendering, and testing projects with Vein on **Blood `0.0.28`**.
 
-See also: [README](../README.md) · [Examples](../examples/) · [Packages](../pkg/) · [Website](../site/index.html)
+See also: [README](../README.md) · [`examples/glass_room`](../examples/glass_room/) · [`pkg/`](../pkg/) · [Website](https://someh2705.github.io/Vein/)
 
-## 1. Pick the Closest Starting Example
+## 1. Separate Simulation (`caps: []`) from Host Effects
 
-Run any example from the repository root with `blood run <name>.main`:
-
-| Genre / mechanic | Start from | Packages used |
-|---|---|---|
-| Top-down 2D arena / arcade | `examples/vein_arena` | `vein_app`, `vein_scene`, `vein_ecs`, `vein_physics`, `vein_audio`, `vein_ui`, `vein_render`, `vein_playtest`, `vein_inspect` |
-| Roguelike / dungeon crawler | `examples/dungeon_crawler` | `vein_procgen`, `vein_tilemap`, `vein_nav`, `vein_anim`, `vein_particles`, `vein_audio`, `vein_ui`, `vein_render`, `vein_playtest` |
-| 3D physics / voxel / synced state | `examples/voxel_scout` | `vein_physics3d`, `vein_render3d`, `vein_net`, `vein_ecs`, `vein_inspect` |
-| RPG / NPC AI / saves | `examples/quest_world` | `vein_tilemap`, `vein_nav`, `vein_ai`, `vein_save`, `vein_ecs`, `vein_inspect` |
-| Physics toy / hierarchical orbits | `examples/orbit_sim` | `vein_app`, `vein_scene`, `vein_ecs`, `vein_math` |
-
-## 2. Separate Game Rules from Platform Effects
-
-Keep gameplay code in a pure package (`caps: []` in `package.blood`). Only your executable entry point should declare clock, filesystem, or stdio capabilities via `vein_app`.
+Keep simulation, physics, rendering, and AI packages pure (`caps: []` in `package.blood`). Only your executable entry point declares `[.Clock, .Fs, .Stdio]` and provides concrete handlers.
 
 ```text
 my_game/
-  package.blood       # caps: [.Clock, .Fs, .Stdio], depends on vein_app + pure game packages
-  main.blood          # runs the fixed-timestep loop and handles I/O
-  game_tests.blood    # runs headless scenarios with blood test
+  package.blood       # caps: [.Clock, .Fs, .Stdio], depends on vein_app + pure vein_* packages
+  main.blood          # binds real clock / filesystem / stdio handlers with provide { ... }
+  game_tests.blood    # runs headless tests under HeadlessRig / TestSpyRig
 ```
 
-Pure simulation packages run identically inside `blood test`, CLI scripts, and future native or web backends without opening a window.
+## 2. Effect-Driven Dependency Injection (`vein_app/effects_di.blood`)
 
-## 3. Core Game-Dev Recipes
-
-### Map keyboard and mouse input to actions
-
-Bind physical keys to logical action IDs with `vein_app.ActionMap` (`pkg/vein_app/input_map.blood`):
+Declare subsystem dependencies via Blood `needs { ... }` effect rows instead of passing mutable handles through every call or using global state:
 
 ```blood
-const ACT_LEFT: u32 = 1u32
-const ACT_RIGHT: u32 = 2u32
-const ACT_JUMP: u32 = 3u32
+fn tick_step(tag: str) needs { vein_app.GameTime, vein_app.AudioCue, vein_app.Renderer } {
+    let snap = vein_app.GameTime.snapshot()
+    vein_app.AudioCue.play_sfx(tag, 0.75f32)
+    vein_app.Renderer.submit_frame(snap.frame_count, "${tag}:${snap.delta_secs}")
+}
 
-let bindings = vein_app.ActionMap.new()
-bindings.bind(ACT_LEFT, .Key(65u32))   // A
-bindings.bind(ACT_RIGHT, .Key(68u32))  // D
-bindings.bind(ACT_JUMP, .Key(32u32))   // Space
-
-let move_x = bindings.axis_1d(input, ACT_LEFT, ACT_RIGHT)
-let jump_pressed = bindings.is_pressed(input, ACT_JUMP)
-```
-
-### Run a fixed-timestep loop
-
-Accumulate frame nanoseconds in `vein_app.FixedTime` so physics and movement behave identically regardless of frame rate (`examples/orbit_sim/main.blood`):
-
-```blood
-let app = vein_app.App.new().with_fixed_hz(60u32)
-let dt = app.fixed_time.fixed_delta_secs
-let fixed_due = app.update_with_delta_ns(16_666_667u64)
-for _ in 0..fixed_due {
-    app.world.increment_tick()
-    step_gameplay(mut state, dt)
+provide { vein_app.HeadlessRig, vein_app.CountRenderer } {
+    vein_app.GameTimeCtrl.tick()
+    tick_step("step")
+    assert vein_app.FrameMetrics.submitted() == 1u64
 }
 ```
 
-### Move groups of entities with SoA columns
+Use `vein_app.TestSpyRig` in tests to assert submitted frames and emitted audio cues without opening a window or touching disk.
 
-Define structs with `@derive(Copy, std.SoA)` (or use `BodyState2D.SoA`, `RigidBody2D.SoA`, `RigidBody3D.SoA`, `TweenTrack.SoA`) to update positions and velocities in flat column loops (`examples/orbit_sim/main.blood`):
+## 3. Portable ECS, Observers & Parallel Stages (`vein_ecs`)
 
-```blood
-vein_math.step_bodies_soa(mut belt, dt)
+Vein's ECS modules have distinct responsibilities:
 
-let cols = belt.view_of_mut()
-for i in 0..cols.x.len() {
-    let x = cols.x[i]
-    let y = cols.y[i]
-    // update each body in place
-}
-```
-
-### Manage game phases and clean up entities
-
-Track states such as `Intro`, `Running`, and `Done` with `AppState<S>` and register temporary entities with `DespawnOnExit<S>` (`examples/orbit_sim/main.blood`):
+- `entity.blood` / `column.blood`: generational handles and component storage.
+- `archetype.blood`: dense `ArchetypeStore` tables.
+- `frame_arena.blood`: zero-allocation `ScratchArena<T>` and word-skipping `BitSet`.
+- `query.blood` / `query_builder.blood`: `EntityFilter` and `QueryFilter`.
+- `events.blood`: portable `ObserverRegistry` using `handler_id: u32` (no function pointers).
+- `schedule.blood`: DAG scheduler with `Schedule.parallel_stages()` for conflict-free concurrent batches.
+- `snapshot.blood`: `WorldCheckpoint` and `World.rollback_to`.
+- `timers.blood`: `Timer`, `Stopwatch`, and `TimerBank`.
 
 ```blood
-let phase = vein_app.AppState.new<SimPhase>(.Intro)
-let cleanup = vein_app.DespawnOnExit.new<SimPhase>()
-cleanup.register(.Intro, banner_entity)
-
-phase.set_next(.Running)
-match phase.apply_transition() {
-    .Some((prev, _)) => {
-        let doomed = cleanup.drain_for_state(prev)
-        let _ = app.world.despawn_batch(doomed.view_of())
-    },
-    .None => {},
-}
+let sched = vein_ecs.Schedule.for_label(.Update)
+let s_a = sched.add_system("read_a", vein_ecs.AccessSet.read(1u64))
+let s_b = sched.add_system("read_b", vein_ecs.AccessSet.read(1u64))
+let s_c = sched.add_system("write_c", vein_ecs.AccessSet.write(1u64))
+let stages = sched.parallel_stages()?
+// read_a and read_b share stage 0; write_c runs in stage 1
 ```
 
-### Guard against invalid entity combinations
+## 4. Data-Driven 3D Path Tracing (`examples/glass_room`)
 
-Declare mutually exclusive components with `forbid_pair` before adding entities (`examples/vein_arena/main.blood`):
-
-```blood
-let reg = vein_ecs.ComponentRegistry.new()
-let _ = reg.register_with_id(20u32, "StaticBody")
-let _ = reg.register_with_id(21u32, "DynamicBody")
-reg.forbid_pair(20u32, 21u32)
-```
-
-### Undo speculative moves with checkpoints
-
-Snapshot world state before risky mutations or simulation branches and restore it cleanly (`examples/orbit_sim/main.blood`):
-
-```blood
-let cp = world.checkpoint()
-let _ = world.spawn_child(sun)
-world.commands.spawn()
-let ok = world.rollback_to(cp)
-```
-
-### Check level reachability automatically
-
-Catch broken maps in tests instead of discovering them while playing (`examples/dungeon_crawler/main.blood`):
-
-```blood
-let (grid, rooms) = vein_procgen.generate_dungeon(2026u64, 32u32, 18u32, 8u32)
-assert grid.is_fully_connected()
-
-let report = vein_nav.audit_reachability(grid, start_pos, targets.view_of())
-assert report.all_reachable
-```
-
-### Verify audio output and HUD layout in tests
-
-Check that sound effects render without clipping or silence, and that HUD elements stay inside the viewport without overlapping (`examples/vein_arena/main.blood`):
-
-```blood
-let probe = vein_audio.render_samples(mut mixer, 44100u32, 2048u32)?
-assert !probe.silent
-assert probe.clipped_count == 0u32
-
-let layout = vein_ui.compute_layout(tree, bar, 1280.0f32, 720.0f32)
-let audit = vein_ui.audit_layout(layout)
-assert audit.is_clean()
-```
-
-### Render visual frame snapshots to SVG
-
-Export 2D or 3D draw lists to SVG markup tagged with `data-entity` so you can open frames in a browser or diff them in tests (`examples/vein_arena/main.blood`, `examples/voxel_scout/main.blood`):
-
-```blood
-let svg_2d = vein_render.render_svg(draw_list, cam_2d)
-let svg_3d = vein_render3d.render_svg_3d(draw_list_3d, cam_3d, bg_color)
-```
-
-### Script automated playtests
-
-Combine `vein_playtest.PlaytestScenario` with `PlaytestSnapshot` to verify movement bounds, raycasts, UI layout, and frame changes inside `blood test`:
-
-```blood
-let scenario = vein_playtest.PlaytestScenario.new("smoke", 1001u64)
-    .with_action(.WaitTicks(120u32))
-    .with_expect(.EntityCountAtLeast(6u64))
-    .with_expect(.NoHierarchyCycles)
-    .with_expect(.UiAuditClean)
-    .with_expect(.FrameHashChanged)
-
-let report = vein_playtest.evaluate_scenario(scenario, snap)
-assert report.passed
-```
-
-## 4. Day-to-Day CLI Workflow
+Describe geometry, materials, camera, area lights, and render settings in a spec struct (`GlassRoomSpec`), compile it into an `RtBvh`, and trace with Next-Event Estimation + Veach power-heuristic MIS (`vein_render3d/rt_nee.blood`):
 
 ```sh
-blood check                # fast incremental type-check (~192 ms after a 1-line edit)
-blood lint                 # verify workspace lint rules
-blood test                 # run unit + std.Tape property tests (unchanged tests cached)
-blood test --seed 42       # explore different random inputs in property tests
-blood run vein_arena.main  # run a single example
+blood run --release glass_room.main
 ```
 
-For runtime inspection, pass JSON-RPC 2.0 requests to `vein_inspect.dispatch_json` (for example `vein/world_summary`, `vein/list_entities`, `vein/inspect_schedule`, `vein/validate_invariants`, or `tools/list`).
+Outputs `/tmp/vein_glass_room.ppm` (P6 binary PPM). See `pkg/vein_render3d/rt_nee.blood` for `RtAreaLight`, `power_heuristic`, `eval_direct_lighting`, and `render_path_traced_nee`, and `pkg/vein_render3d/rt_parallel.blood` for deterministic multi-threaded `fork` strip rendering.
 
-## 5. Current Scope and Next Additions
+## 5. Physics & 2D Rendering Core
 
-The current release covers 24 core packages: pure `caps: []` simulation, 2D, 3D, AI, save, net-delta, UI, audio-mixing, and playtest packages plus `vein_app`. Planned outer-edge adapters kept outside `caps: []`:
+- **2D Physics (`vein_physics`)**: `Bvh2D` dynamic AABB tree, `IslandTracker` union-find sleeping islands, `SiSolver2D` sequential impulse solver, `XpbdSolver2D` sub-stepped distance constraints, `move_and_slide_2d`, `TriggerTracker2D`.
+- **3D Physics (`vein_physics3d`)**: `Bvh3D`, `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `raycast_3d`.
+- **2D Rendering (`vein_render`)**: `RenderGraph` (dead-pass culling, CSR edges, transient aliasing), `TiledLightGrid2D`, 64-bit `batch_sort`, `Canvas2D`, `SpriteAtlas`, SVG snapshots.
+- **3D Culling & Voxels**: `Frustum3D` (6-plane cull) in `vein_render3d`, `VoxelChunk` and `greedy_mesh_chunk` in `vein_voxel`.
 
-- Native GPU rendering and window/input host adapters feeding `DrawList`, `DrawList3D`, and `InputState`.
-- OS audio output driver consuming `vein_audio`'s `AudioMixer` buffers.
-- WebAssembly browser build targets for sharing playable builds via a URL.
-- File-watch hot reload into `AssetEntityRegistry`.
+## 6. CLI Workflow
+
+```sh
+blood check                          # fast incremental type-check (~192 ms after 1-line edit)
+blood lint                           # workspace lint rules
+blood test                           # unit + std.Tape property tests
+blood test --seed 42                 # alternate randomized property-test inputs
+blood run --release glass_room.main  # run flagship PBR path tracer
+```
+
+## 7. Next Planned Milestone
+
+- Native GPU rendering, window/input, and OS audio adapters kept strictly outside `caps: []`.
+- Multi-material wave/buoyancy simulation (`ocean_balls`) over `SoA` + `fork` parallel `Bvh3D`.
+- WebAssembly browser build target.

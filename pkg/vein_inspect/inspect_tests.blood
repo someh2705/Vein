@@ -1,9 +1,5 @@
 namespace vein_inspect
 
-priv fn noop_observer(ev: vein_ecs.LifecycleEvent) {
-    let _ = ev.kind_tag()
-}
-
 priv fn cursor_bytes(s: str) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str(s)
@@ -163,7 +159,7 @@ test "world_summary on empty and populated world" {
     let _ = world.increment_tick()
     let root = world.spawn()
     let _ = world.spawn_child(root)
-    let _ = world.observers.observe_all(noop_observer)
+    let _ = world.observers.observe_all(1u32)
     world.commands.spawn()
     world.trigger(.OnReady { entity: root })
 

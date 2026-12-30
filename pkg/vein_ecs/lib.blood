@@ -1,4 +1,22 @@
 namespace vein_ecs
 
+// Module responsibilities in `vein_ecs` (all auto-loaded into `namespace vein_ecs`):
+// - `entity.blood`        : generational `Entity` handles and O(1) `EntityAllocator`
+// - `column.blood`        : sparse `ComponentColumn<T>` with summary-tick change detection
+// - `archetype.blood`     : single-indexed dense `ArchetypeStore` + `MoveReceipt`/`RemoveReceipt`
+// - `pool.blood`          : generic `SparseSet<T>` and fixed-capacity `RingBuffer<T>`
+// - `query.blood`         : 64-bit `ComponentMask`, `EntityFilter`, sorted `EntitySet`, `ChangeWindow`
+// - `query_builder.blood` : fluent `Copy` `QueryFilter` builder over mask + change tick
+// - `frame_arena.blood`   : zero-alloc `ScratchArena<T>` and arbitrary-width word-skipping `BitSet`
+// - `relations.blood`     : `Hierarchy` parent/child relationship tracking and preorder walks
+// - `requirements.blood`  : `ComponentRegistry` required components and mutual exclusions
+// - `blueprint.blood`     : named `Blueprint` archetype registry and batch spawning
+// - `timers.blood`        : `Timer`, `Stopwatch`, and `TimerBank`
+// - `events.blood`        : `MessageQueue<T>`, `EventSink`, and `Portable` `handler_id` `ObserverRegistry`
+// - `commands.blood`      : deferred structural `CommandBuffer`
+// - `schedule.blood`      : DAG `Schedule` with `chain_weak`, `build_order`, and `parallel_stages`
+// - `snapshot.blood`      : deterministic structural `World` checkpoint and rollback
+// - `world.blood`         : `Portable` `World` coordinating entities, hierarchy, events, and commands
+
 /// Version string for vein_ecs.
-pub fn version() -> str { "1.0.0" }
+pub fn version() -> str { "4.0.0" }
