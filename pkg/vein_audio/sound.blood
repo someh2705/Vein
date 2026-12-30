@@ -1,0 +1,167 @@
+namespace vein_audio
+
+priv const SOUND_DEFAULT_SAMPLE_RATE: u32 = 44100u32
+priv const SOUND_CLIP_ID_BASE: u32 = 3000u32
+priv const SOUND_MAX_DURATION_MS: u32 = 600_000u32
+
+/// Default maximum audible distance used by `play_sound_at`.
+pub const DEFAULT_SOUND_MAX_DIST: f32 = 100.0f32
+
+/// Fluent value description of a synthesizable sound effect.
+///
+/// `Copy` so presets can be constructed once and replayed across many calls without moving.
+@derive(Copy, Show)
+pub struct Sound {
+    pub freq_hz: f32,
+    pub duration_s: f32,
+    pub waveform: Waveform,
+    pub gain: f32,
+    pub is_looping: bool,
+}
+
+priv fn sound_sanitize_non_neg(x: f32) -> f32 {
+    if !std.f32.is_finite(x) || x < 0.0f32 {
+        0.0f32
+    } else {
+        x
+    }
+}
+
+priv fn sound_duration_ms(secs: f32) -> u32 {
+    if !std.f32.is_finite(secs) || secs <= 0.0f32 {
+        return 0u32
+    }
+    let raw = secs * 1000.0f32
+    if !std.f32.is_finite(raw) || raw >= SOUND_MAX_DURATION_MS.to_f32() {
+        SOUND_MAX_DURATION_MS
+    } else if raw < 1.0f32 {
+        1u32
+    } else {
+        std.f32.round(raw).to_u32()
+    }
+}
+
+priv fn sound_to_clip(sound: Sound) -> SoundClip {
+    SoundClip {
+        id: SOUND_CLIP_ID_BASE,
+        freq_hz: sound_sanitize_non_neg(sound.freq_hz),
+        duration_ms: sound_duration_ms(sound.duration_s),
+        waveform: sound.waveform,
+    }
+}
+
+/// Starts a new sine-wave `Sound` builder at `hz` for `secs` seconds with volume `1.0`.
+///
+/// Non-positive or non-finite `hz` and `secs` are sanitized to `0.0`.
+pub fn Sound.tone(hz: f32, secs: f32) -> Sound {
+    Sound {
+        freq_hz: sound_sanitize_non_neg(hz),
+        duration_s: sound_sanitize_non_neg(secs),
+        waveform: .Sine,
+        gain: 1.0f32,
+        is_looping: false,
+    }
+}
+
+/// Returns a copy of `sound` using oscillator shape `wf`.
+pub fn Sound.wave(sound: Sound, wf: Waveform) -> Sound {
+    Sound {
+        freq_hz: sound.freq_hz,
+        duration_s: sound.duration_s,
+        waveform: wf,
+        gain: sound.gain,
+        is_looping: sound.is_looping,
+    }
+}
+
+/// Returns a copy of `sound` with linear volume set to `v`.
+///
+/// Negative or non-finite values are clamped to `0.0`.
+pub fn Sound.volume(sound: Sound, v: f32) -> Sound {
+    Sound {
+        freq_hz: sound.freq_hz,
+        duration_s: sound.duration_s,
+        waveform: sound.waveform,
+        gain: sound_sanitize_non_neg(v),
+        is_looping: sound.is_looping,
+    }
+}
+
+/// Records the looping preference on `sound`.
+///
+/// Note: `Voice` playback in `audio.blood` is currently one-shot and does not loop natively;
+/// `play_sound` and `play_sound_at` play a single pass of `duration_s` and preserve this flag
+/// for future looping voice support rather than faking a loop.
+pub fn Sound.looping(sound: Sound, enabled: bool) -> Sound {
+    Sound {
+        freq_hz: sound.freq_hz,
+        duration_s: sound.duration_s,
+        waveform: sound.waveform,
+        gain: sound.gain,
+        is_looping: enabled,
+    }
+}
+
+priv fn enqueue_sound_clip(
+    mut mixer: AudioMixer,
+    clip: SoundClip,
+    gain_l: f32,
+    gain_r: f32,
+) -> bool {
+    mixer.play_clip(clip, .Sfx, gain_l, gain_r, SOUND_DEFAULT_SAMPLE_RATE) catch {
+        AudioError.InvalidSampleRate => {
+            return false
+        }
+        AudioError.NegativeVolume => {
+            return false
+        }
+    }
+    true
+}
+
+/// Plays `sound` centered on `mixer`'s `Sfx` bus at `44100 Hz`.
+///
+/// Sounds with zero volume or zero duration are ignored without spawning a voice.
+/// One-shot playback applies even when `sound.is_looping` is `true` (see `Sound.looping`).
+pub fn play_sound(mut mixer: AudioMixer, sound: Sound) {
+    let gain = sound_sanitize_non_neg(sound.gain)
+    let clip = sound_to_clip(sound)
+    if gain <= 0.0f32 || clip.duration_ms == 0u32 {
+        return
+    }
+    let _ = enqueue_sound_clip(mut mixer, clip, gain, gain)
+}
+
+/// Plays `sound` on `mixer`'s `Sfx` bus at `44100 Hz`, attenuated and panned from `listener`
+/// toward `pos` using `DEFAULT_SOUND_MAX_DIST`.
+///
+/// Sounds with zero effective gain or zero duration are ignored without spawning a voice.
+/// One-shot playback applies even when `sound.is_looping` is `true` (see `Sound.looping`).
+pub fn play_sound_at(
+    mut mixer: AudioMixer,
+    sound: Sound,
+    pos: vein_math.Vec2,
+    listener: vein_math.Vec2,
+) {
+    let base_gain = sound_sanitize_non_neg(sound.gain)
+    let clip = sound_to_clip(sound)
+    if base_gain <= 0.0f32 || clip.duration_ms == 0u32 {
+        return
+    }
+    let (pan_l, pan_r) = compute_spatial_gain(
+        listener.x,
+        listener.y,
+        pos.x,
+        pos.y,
+        DEFAULT_SOUND_MAX_DIST,
+    )
+    let gain_l = base_gain * pan_l
+    let gain_r = base_gain * pan_r
+    if !std.f32.is_finite(gain_l) || !std.f32.is_finite(gain_r) {
+        return
+    }
+    if gain_l <= 0.0f32 && gain_r <= 0.0f32 {
+        return
+    }
+    let _ = enqueue_sound_clip(mut mixer, clip, gain_l, gain_r)
+}

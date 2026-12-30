@@ -1,0 +1,110 @@
+namespace vein_audio
+
+priv fn snd_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "Sound builder defaults, chaining, reuse, and sanitization" {
+    let base = Sound.tone(440.0f32, 0.25f32)
+    assert snd_approx_f32(base.freq_hz, 440.0f32, 1.0e-6f32)
+    assert snd_approx_f32(base.duration_s, 0.25f32, 1.0e-6f32)
+    assert base.waveform == .Sine
+    assert snd_approx_f32(base.gain, 1.0f32, 1.0e-6f32)
+    assert !base.is_looping
+
+    // Chaining preserves Copy semantics so base remains unchanged.
+    let preset = base.wave(.Square).volume(0.6f32).looping(true)
+    assert preset.waveform == .Square
+    assert snd_approx_f32(preset.gain, 0.6f32, 1.0e-6f32)
+    assert preset.is_looping
+    assert base.waveform == .Sine
+    assert !base.is_looping
+
+    // Invalid inputs sanitize to 0.0.
+    let bad = Sound.tone(-100.0f32, std.f32.NAN).volume(std.f32.INFINITY)
+    assert bad.freq_hz == 0.0f32
+    assert bad.duration_s == 0.0f32
+    assert bad.gain == 0.0f32
+}
+
+test "play_sound spawns non-silent voice and ignores zero volume or duration" {
+    let mixer = AudioMixer.new()
+    play_sound(mut mixer, Sound.tone(440.0f32, 0.0f32))
+    play_sound(mut mixer, Sound.tone(440.0f32, 0.1f32).volume(0.0f32))
+    assert mixer.active_voice_count() == 0u64
+
+    let beep = Sound.tone(520.0f32, 0.1f32).wave(.Square).volume(0.5f32)
+    play_sound(mut mixer, beep)
+    play_sound(mut mixer, beep)
+    assert mixer.active_voice_count() == 2u64
+
+    let probe = render_samples(mut mixer, 44100u32, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !probe.silent
+    assert snd_approx_f32(probe.peak_amplitude, 1.0f32, 1.0e-5f32)
+}
+
+test "play_sound_at pans toward right ear and skips out-of-range sources" {
+    let mixer = AudioMixer.new()
+    let listener = vein_math.Vec2.new(0.0f32, 0.0f32)
+    let far = vein_math.Vec2.new(DEFAULT_SOUND_MAX_DIST + 10.0f32, 0.0f32)
+    let ping = Sound.tone(440.0f32, 0.1f32).wave(.Square).volume(0.8f32)
+
+    play_sound_at(mut mixer, ping, far, listener)
+    assert mixer.active_voice_count() == 0u64
+
+    let right = vein_math.Vec2.new(DEFAULT_SOUND_MAX_DIST * 0.5f32, 0.0f32)
+    play_sound_at(mut mixer, ping, right, listener)
+    assert mixer.active_voice_count() == 1u64
+
+    let probe = render_samples(mut mixer, 44100u32, 16u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !probe.silent
+    let l_mag = std.f32.abs(probe.samples_interleaved[0])
+    let r_mag = std.f32.abs(probe.samples_interleaved[1])
+    assert r_mag > l_mag
+    assert snd_approx_f32(l_mag, 0.2f32, 1.0e-5f32)
+    assert snd_approx_f32(r_mag, 0.4f32, 1.0e-5f32)
+}
+
+test "prop play_sound_at never fails and respects pan direction" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let dx = random.int_span(-150, 150).to_f32()
+    let dy = random.int_span(-150, 150).to_f32()
+    let vol = random.uint_span(1, 10).to_f32() * 0.1f32
+    let sound = Sound.tone(440.0f32, 0.05f32).wave(.Square).volume(vol)
+    let mixer = AudioMixer.new()
+    play_sound_at(
+        mut mixer,
+        sound,
+        vein_math.Vec2.new(dx, dy),
+        vein_math.Vec2.new(0.0f32, 0.0f32),
+    )
+    let probe = render_samples(mut mixer, 44100u32, 8u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert std.f32.is_finite(probe.peak_amplitude)
+    assert std.f32.is_finite(probe.rms)
+    if mixer.active_voice_count() > 0u64 {
+        let l_mag = std.f32.abs(probe.samples_interleaved[0])
+        let r_mag = std.f32.abs(probe.samples_interleaved[1])
+        if dx > 0.0f32 {
+            assert r_mag >= l_mag
+        } else if dx < 0.0f32 {
+            assert l_mag >= r_mag
+        }
+    }
+}
