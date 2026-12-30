@@ -1,0 +1,116 @@
+namespace vein_nav
+
+priv fn pt_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "patrol Once walks route carries leftover distance and finishes" {
+    let route = PatrolRoute.new(.Once)
+    route.add_point(vein_math.vec2(0.0f32, 0.0f32))
+    route.add_point(vein_math.vec2(3.0f32, 0.0f32))
+    route.add_point(vein_math.vec2(3.0f32, 4.0f32))
+    assert pt_approx(route.total_length(), 7.0f32, 1.0e-5f32)
+
+    let agent = PatrolAgent.at_start()
+    // Move 5 units along L-shape: 3 east + 2 north -> (3, 2).
+    let p1 = agent.step(route, 5.0f32, 1.0f32)
+    assert pt_approx(p1.x, 3.0f32, 1.0e-5f32)
+    assert pt_approx(p1.y, 2.0f32, 1.0e-5f32)
+    assert agent.current_index() == 1u64
+    assert !agent.is_finished()
+
+    // Remaining 2 units finish at (3, 4); extra distance stops cleanly.
+    let p2 = agent.step(route, 10.0f32, 1.0f32)
+    assert pt_approx(p2.x, 3.0f32, 1.0e-5f32)
+    assert pt_approx(p2.y, 4.0f32, 1.0e-5f32)
+    assert agent.current_index() == 2u64
+    assert agent.is_finished()
+}
+
+test "patrol Loop closes perimeter and wraps cleanly" {
+    let route = PatrolRoute.new(.Loop)
+    route.add_point(vein_math.vec2(0.0f32, 0.0f32))
+    route.add_point(vein_math.vec2(4.0f32, 0.0f32))
+    route.add_point(vein_math.vec2(4.0f32, 4.0f32))
+    route.add_point(vein_math.vec2(0.0f32, 4.0f32))
+    assert pt_approx(route.total_length(), 16.0f32, 1.0e-5f32)
+
+    let agent = PatrolAgent.at_start()
+    // 17 units = full lap (16) + 1 unit along first edge -> (1, 0).
+    let p = agent.step(route, 17.0f32, 1.0f32)
+    assert pt_approx(p.x, 1.0f32, 1.0e-4f32)
+    assert pt_approx(p.y, 0.0f32, 1.0e-4f32)
+    assert agent.current_index() == 0u64
+    assert !agent.is_finished()
+}
+
+test "patrol PingPong reverses at ends and handles degenerate routes" {
+    let route = PatrolRoute.new(.PingPong)
+    route.add_point(vein_math.vec2(0.0f32, 0.0f32))
+    route.add_point(vein_math.vec2(5.0f32, 0.0f32))
+    assert pt_approx(route.total_length(), 5.0f32, 1.0e-5f32)
+
+    let agent = PatrolAgent.at_start()
+    // Move 7 units: 5 to end + 2 back -> (3, 0).
+    let p1 = agent.step(route, 7.0f32, 1.0f32)
+    assert pt_approx(p1.x, 3.0f32, 1.0e-4f32)
+    assert pt_approx(p1.y, 0.0f32, 1.0e-4f32)
+    assert !agent.is_finished()
+
+    // Move 5 more units: 3 back to 0 + 2 forward -> (2, 0).
+    let p2 = agent.step(route, 5.0f32, 1.0f32)
+    assert pt_approx(p2.x, 2.0f32, 1.0e-4f32)
+    assert pt_approx(p2.y, 0.0f32, 1.0e-4f32)
+
+    // Empty and single-point routes finish immediately without error.
+    let empty = PatrolRoute.new(.Loop)
+    let a_empty = PatrolAgent.at_start()
+    let pe = a_empty.step(empty, 5.0f32, 1.0f32)
+    assert pt_approx(pe.x, 0.0f32, 0.0f32) && pt_approx(pe.y, 0.0f32, 0.0f32)
+    assert a_empty.is_finished()
+
+    let single = PatrolRoute.new(.Once)
+    single.add_point(vein_math.vec2(2.0f32, 3.0f32))
+    let a_single = PatrolAgent.at_start()
+    let ps = a_single.step(single, 5.0f32, 1.0f32)
+    assert pt_approx(ps.x, 2.0f32, 0.0f32) && pt_approx(ps.y, 3.0f32, 0.0f32)
+    assert a_single.is_finished()
+}
+
+test "prop patrol positions stay finite and within waypoint bounding box" (seed: u64, mut random: std.Tape) {
+    let mode_roll = random.uint_span(0, 2)
+    let mode = if mode_roll == 0u64 {
+        PatrolMode.Once
+    } else if mode_roll == 1u64 {
+        PatrolMode.Loop
+    } else {
+        PatrolMode.PingPong
+    }
+    let route = PatrolRoute.new(mode)
+    let count = random.uint_span(2, 6)
+    let min_x = 1.0e9f32
+    let max_x = -1.0e9f32
+    let min_y = 1.0e9f32
+    let max_y = -1.0e9f32
+    for _ in 0..count {
+        let px = random.int_span(-40, 40).to_f32() * 0.5f32
+        let py = random.int_span(-40, 40).to_f32() * 0.5f32
+        if px < min_x { min_x = px }
+        if px > max_x { max_x = px }
+        if py < min_y { min_y = py }
+        if py > max_y { max_y = py }
+        route.add_point(vein_math.vec2(px, py))
+    }
+
+    let agent = PatrolAgent.at_start()
+    let speed = random.uint_span(1, 20).to_f32() * 0.5f32
+    let dt = random.uint_span(1, 10).to_f32() * 0.05f32
+    let eps = 1.0e-3f32
+    for _ in 0..8u64 {
+        let p = agent.step(route, speed, dt)
+        assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y)
+        assert agent.current_index() < count
+        assert p.x >= min_x - eps && p.x <= max_x + eps
+        assert p.y >= min_y - eps && p.y <= max_y + eps
+    }
+}
