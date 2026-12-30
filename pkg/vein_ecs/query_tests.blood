@@ -1,0 +1,308 @@
+namespace vein_ecs
+
+priv fn assert_strictly_sorted(s: EntitySet) {
+    let xs = s.raws_view()
+    if xs.len() < 2 {
+        return
+    }
+    for i in 1..xs.len() {
+        assert xs[i - 1] < xs[i]
+    }
+}
+
+priv fn assert_sets_equal(a: EntitySet, b: EntitySet) {
+    let av = a.raws_view()
+    let bv = b.raws_view()
+    assert av.len() == bv.len()
+    for i in 0..av.len() {
+        assert av[i] == bv[i]
+    }
+}
+
+test "component mask bit operations and bounds" {
+    let e = ComponentMask.empty()
+    assert e.bits == 0u64
+    assert e.count_ones() == 0u32
+    assert !e.has_id(0u32)
+    assert !e.has_id(63u32)
+    assert !e.has_id(64u32)
+
+    // Out-of-bounds IDs (>= 64) are safely ignored.
+    assert ComponentMask.from_id(64u32) == e
+    assert ComponentMask.from_id(1000u32) == e
+    assert e.with_id(64u32) == e
+    assert e.with_id(999u32) == e
+
+    let m0 = ComponentMask.from_id(0u32)
+    let m63 = ComponentMask.from_id(63u32)
+    assert m0.bits == 1u64
+    assert m63.bits == (1u64 << 63)
+    assert m0.has_id(0u32)
+    assert !m0.has_id(1u32)
+    assert m63.has_id(63u32)
+    assert !m63.has_id(64u32)
+
+    let m = m0.with_id(3u32).with_id(7u32).with_id(63u32)
+    assert m.count_ones() == 4u32
+    assert m.has_id(0u32)
+    assert m.has_id(3u32)
+    assert m.has_id(7u32)
+    assert m.has_id(63u32)
+    assert !m.has_id(4u32)
+
+    // Clearing an out-of-bounds or unset bit leaves mask unchanged.
+    assert m.without_id(64u32) == m
+    assert m.without_id(2u32) == m
+    let m2 = m.without_id(3u32)
+    assert !m2.has_id(3u32)
+    assert m2.count_ones() == 3u32
+    assert m.contains_all(m2)
+    assert !m2.contains_all(m)
+
+    let other = ComponentMask.from_id(7u32).with_id(12u32)
+    assert m.intersects(other)
+    assert !m0.intersects(other)
+    assert ComponentMask.intersect_mask(m, other) == ComponentMask.from_id(7u32)
+    assert ComponentMask.union_mask(m, other).count_ones() == 5u32
+    assert m.contains_all(ComponentMask.empty())
+}
+
+test "entity filter required and excluded matching" {
+    let pos = ComponentMask.from_id(0u32)
+    let vel = ComponentMask.from_id(1u32)
+    let dead = ComponentMask.from_id(2u32)
+    let tag = ComponentMask.from_id(3u32)
+
+    let any_f = EntityFilter.any()
+    assert any_f.matches(ComponentMask.empty())
+    assert any_f.matches(pos.union_mask(dead))
+
+    let req_pv = EntityFilter.with_all(pos.union_mask(vel))
+    assert !req_pv.matches(pos)
+    assert !req_pv.matches(vel)
+    assert req_pv.matches(pos.union_mask(vel))
+    assert req_pv.matches(pos.union_mask(vel).union_mask(dead))
+
+    let alive_movers = EntityFilter.with_without(pos.union_mask(vel), dead)
+    assert alive_movers.matches(pos.union_mask(vel))
+    assert alive_movers.matches(pos.union_mask(vel).union_mask(tag))
+    assert !alive_movers.matches(pos.union_mask(vel).union_mask(dead))
+    assert !alive_movers.matches(pos)
+
+    // Overlapping required and excluded matches nothing.
+    let impossible = EntityFilter.with_without(pos, pos)
+    assert !impossible.matches(ComponentMask.empty())
+    assert !impossible.matches(pos)
+    assert !impossible.matches(pos.union_mask(vel))
+}
+
+test "entity set dedup sorting binary search and mutations" {
+    let s = EntitySet.new()
+    assert s.is_empty()
+    assert s.len() == 0
+    assert !s.contains(0u64)
+    assert !s.remove(42u64)
+
+    assert s.insert(30u64)
+    assert s.insert(10u64)
+    assert s.insert(20u64)
+    assert !s.insert(20u64)
+    assert s.insert(5u64)
+    assert s.insert(40u64)
+    assert s.len() == 5
+    assert !s.is_empty()
+    assert_strictly_sorted(s)
+
+    assert s.contains(5u64)
+    assert s.contains(10u64)
+    assert s.contains(20u64)
+    assert s.contains(30u64)
+    assert s.contains(40u64)
+    assert !s.contains(0u64)
+    assert !s.contains(15u64)
+    assert !s.contains(50u64)
+
+    // Remove head, middle, tail, and missing.
+    assert !s.remove(15u64)
+    assert s.remove(20u64)
+    assert !s.remove(20u64)
+    assert s.remove(5u64)
+    assert s.remove(40u64)
+    assert s.len() == 2
+    assert s.raws_view()[0] == 10u64
+    assert s.raws_view()[1] == 30u64
+    assert_strictly_sorted(s)
+
+    // Build from unsorted raw IDs with duplicates.
+    let raw_in = Vec.new<u64>()
+    raw_in.push(9u64)
+    raw_in.push(3u64)
+    raw_in.push(9u64)
+    raw_in.push(1u64)
+    raw_in.push(3u64)
+    raw_in.push(7u64)
+    let from_r = EntitySet.from_raws(raw_in.view_of())
+    assert from_r.len() == 4
+    assert_strictly_sorted(from_r)
+    assert from_r.raws_view()[0] == 1u64
+    assert from_r.raws_view()[1] == 3u64
+    assert from_r.raws_view()[2] == 7u64
+    assert from_r.raws_view()[3] == 9u64
+
+    // Build from Entity handles including duplicates.
+    let alloc = EntityAllocator.new()
+    let e1 = alloc.spawn()
+    let e2 = alloc.spawn()
+    let e3 = alloc.spawn()
+    let ents = Vec.new<Entity>()
+    ents.push(e3)
+    ents.push(e1)
+    ents.push(e3)
+    ents.push(e2)
+    ents.push(e1)
+    let from_e = EntitySet.from_entities(ents.view_of())
+    assert from_e.len() == 3
+    assert_strictly_sorted(from_e)
+    assert from_e.contains(e1.raw())
+    assert from_e.contains(e2.raw())
+    assert from_e.contains(e3.raw())
+}
+
+test "entity set union intersection and difference" {
+    let a_in = Vec.new<u64>()
+    a_in.push(1u64)
+    a_in.push(3u64)
+    a_in.push(5u64)
+    a_in.push(7u64)
+    let b_in = Vec.new<u64>()
+    b_in.push(3u64)
+    b_in.push(4u64)
+    b_in.push(7u64)
+    b_in.push(9u64)
+    let a = EntitySet.from_raws(a_in.view_of())
+    let b = EntitySet.from_raws(b_in.view_of())
+
+    let u = EntitySet.union(a, b)
+    assert_strictly_sorted(u)
+    assert u.len() == 6
+    let expected_u = Vec.new<u64>()
+    expected_u.push(1u64)
+    expected_u.push(3u64)
+    expected_u.push(4u64)
+    expected_u.push(5u64)
+    expected_u.push(7u64)
+    expected_u.push(9u64)
+    assert_sets_equal(u, EntitySet.from_raws(expected_u.view_of()))
+
+    let inter = EntitySet.intersection(a, b)
+    assert_strictly_sorted(inter)
+    assert inter.len() == 2
+    assert inter.contains(3u64)
+    assert inter.contains(7u64)
+
+    let diff_ab = EntitySet.difference(a, b)
+    assert_strictly_sorted(diff_ab)
+    assert diff_ab.len() == 2
+    assert diff_ab.contains(1u64)
+    assert diff_ab.contains(5u64)
+
+    let diff_ba = EntitySet.difference(b, a)
+    assert_strictly_sorted(diff_ba)
+    assert diff_ba.len() == 2
+    assert diff_ba.contains(4u64)
+    assert diff_ba.contains(9u64)
+
+    let empty = EntitySet.new()
+    assert_sets_equal(EntitySet.union(a, empty), a)
+    assert EntitySet.intersection(a, empty).is_empty()
+    assert_sets_equal(EntitySet.difference(a, empty), a)
+    assert EntitySet.difference(empty, a).is_empty()
+}
+
+test "change window inclusion and monotonic advance" {
+    let w = ChangeWindow.new(0u64, 5u64)
+    assert w.last_run_tick == 0u64
+    assert w.current_tick == 5u64
+    assert !w.includes(0u64)
+    assert w.includes(1u64)
+    assert w.includes(3u64)
+    assert w.includes(5u64)
+    assert !w.includes(6u64)
+
+    w.advance(10u64)
+    assert w.last_run_tick == 5u64
+    assert w.current_tick == 10u64
+    assert !w.includes(5u64)
+    assert w.includes(6u64)
+    assert w.includes(10u64)
+    assert !w.includes(11u64)
+
+    // Advancing to the same tick yields an empty window.
+    w.advance(10u64)
+    assert w.last_run_tick == 10u64
+    assert w.current_tick == 10u64
+    assert !w.includes(10u64)
+    assert !w.includes(11u64)
+
+    // Non-monotonic advance argument clamps current_tick monotonically.
+    w.advance(4u64)
+    assert w.last_run_tick == 10u64
+    assert w.current_tick == 10u64
+    assert !w.includes(4u64)
+    assert !w.includes(10u64)
+
+    // Inverted constructed window includes no ticks.
+    let inv = ChangeWindow.new(8u64, 3u64)
+    assert !inv.includes(0u64)
+    assert !inv.includes(3u64)
+    assert !inv.includes(8u64)
+}
+
+test "prop entity set union intersection commutativity and difference disjointness" (seed: u64, mut random: std.Tape) {
+    let a_raws = Vec.new<u64>()
+    let b_raws = Vec.new<u64>()
+    let a_len = random.uint_span(0, 40)
+    let b_len = random.uint_span(0, 40)
+    for _ in 0..a_len {
+        a_raws.push(random.uint_span(0, 60))
+    }
+    for _ in 0..b_len {
+        b_raws.push(random.uint_span(0, 60))
+    }
+    let a = EntitySet.from_raws(a_raws.view_of())
+    let b = EntitySet.from_raws(b_raws.view_of())
+    assert_strictly_sorted(a)
+    assert_strictly_sorted(b)
+
+    let u_ab = EntitySet.union(a, b)
+    let u_ba = EntitySet.union(b, a)
+    assert_strictly_sorted(u_ab)
+    assert_sets_equal(u_ab, u_ba)
+
+    let i_ab = EntitySet.intersection(a, b)
+    let i_ba = EntitySet.intersection(b, a)
+    assert_strictly_sorted(i_ab)
+    assert_sets_equal(i_ab, i_ba)
+
+    let diff_ab = EntitySet.difference(a, b)
+    assert_strictly_sorted(diff_ab)
+    assert EntitySet.intersection(diff_ab, b).is_empty()
+    for raw in diff_ab.raws_view() {
+        assert a.contains(raw)
+        assert !b.contains(raw)
+    }
+    assert_sets_equal(EntitySet.union(diff_ab, i_ab), a)
+    let _ = seed
+}
+
+test "prop component mask contains_all union" (seed: u64, mut random: std.Tape) {
+    let a = ComponentMask { bits: random.pick_any() }
+    let b = ComponentMask { bits: random.pick_any() }
+    let u = ComponentMask.union_mask(a, b)
+    assert u.contains_all(a)
+    assert u.contains_all(b)
+    assert ComponentMask.union_mask(a, b) == ComponentMask.union_mask(b, a)
+    assert ComponentMask.intersect_mask(a, b) == ComponentMask.intersect_mask(b, a)
+    assert a.contains_all(ComponentMask.intersect_mask(a, b))
+    let _ = seed
+}

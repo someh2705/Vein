@@ -1,0 +1,336 @@
+namespace vein_ecs
+
+/// 64-bit component presence bitmask for fast archetype/entity query filtering.
+///
+/// Component IDs `0..64` map to bits `0..63`. IDs `>= 64` are ignored safely so
+/// callers cannot trigger out-of-range shifts.
+@derive(Copy, Eq, Show)
+pub struct ComponentMask {
+    pub bits: u64,
+}
+
+/// Returns an empty mask with no component bits set.
+pub fn ComponentMask.empty() -> ComponentMask {
+    ComponentMask { bits: 0u64 }
+}
+
+/// Returns a mask containing only `id`, or an empty mask if `id >= 64`.
+pub fn ComponentMask.from_id(id: u32) -> ComponentMask {
+    if id >= 64u32 {
+        return ComponentMask { bits: 0u64 }
+    }
+    ComponentMask { bits: 1u64 << id.to_u64() }
+}
+
+/// Returns a copy of `m` with the bit for `id` set, or `m` unchanged if `id >= 64`.
+pub fn ComponentMask.with_id(m: ComponentMask, id: u32) -> ComponentMask {
+    if id >= 64u32 {
+        return m
+    }
+    ComponentMask { bits: m.bits | (1u64 << id.to_u64()) }
+}
+
+/// Returns a copy of `m` with the bit for `id` cleared, or `m` unchanged if `id >= 64`.
+pub fn ComponentMask.without_id(m: ComponentMask, id: u32) -> ComponentMask {
+    if id >= 64u32 {
+        return m
+    }
+    let bit = 1u64 << id.to_u64()
+    ComponentMask { bits: m.bits & (std.u64.MAX ^ bit) }
+}
+
+/// Returns `true` if `id < 64` and its corresponding bit is set in `m`.
+pub fn ComponentMask.has_id(m: ComponentMask, id: u32) -> bool {
+    if id >= 64u32 {
+        return false
+    }
+    (m.bits & (1u64 << id.to_u64())) != 0u64
+}
+
+/// Returns `true` if every bit set in `required` is also set in `m`.
+pub fn ComponentMask.contains_all(m: ComponentMask, required: ComponentMask) -> bool {
+    (m.bits & required.bits) == required.bits
+}
+
+/// Returns `true` if `m` and `other` share at least one set bit.
+pub fn ComponentMask.intersects(m: ComponentMask, other: ComponentMask) -> bool {
+    (m.bits & other.bits) != 0u64
+}
+
+/// Returns the bitwise union of `m` and `other`.
+pub fn ComponentMask.union_mask(m: ComponentMask, other: ComponentMask) -> ComponentMask {
+    ComponentMask { bits: m.bits | other.bits }
+}
+
+/// Returns the bitwise intersection of `m` and `other`.
+pub fn ComponentMask.intersect_mask(m: ComponentMask, other: ComponentMask) -> ComponentMask {
+    ComponentMask { bits: m.bits & other.bits }
+}
+
+/// Returns the number of component bits set in `m`.
+pub fn ComponentMask.count_ones(m: ComponentMask) -> u32 {
+    std.u64.popcount(m.bits).to_u32()
+}
+
+/// Composable entity query filter requiring all bits in `required` and none in `excluded`.
+@derive(Copy, Eq, Show)
+pub struct EntityFilter {
+    pub required: ComponentMask,
+    pub excluded: ComponentMask,
+}
+
+/// Returns a filter that matches any component mask.
+pub fn EntityFilter.any() -> EntityFilter {
+    EntityFilter {
+        required: ComponentMask.empty(),
+        excluded: ComponentMask.empty(),
+    }
+}
+
+/// Returns a filter requiring all bits in `required` and excluding none.
+pub fn EntityFilter.with_all(required: ComponentMask) -> EntityFilter {
+    EntityFilter {
+        required,
+        excluded: ComponentMask.empty(),
+    }
+}
+
+/// Returns a filter requiring all bits in `required` and excluding all bits in `excluded`.
+pub fn EntityFilter.with_without(required: ComponentMask, excluded: ComponentMask) -> EntityFilter {
+    EntityFilter {
+        required,
+        excluded,
+    }
+}
+
+/// Returns `true` if `mask` contains every required bit and no excluded bits.
+pub fn EntityFilter.matches(f: EntityFilter, mask: ComponentMask) -> bool {
+    mask.contains_all(f.required) && !mask.intersects(f.excluded)
+}
+
+/// Finds the first index `i` in sorted slice `xs` where `xs[i] >= target`, or `xs.len()`.
+priv fn lower_bound_u64(xs: [u64], target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// Sorted, deduplicated set of raw 64-bit entity IDs supporting O(log n) lookup
+/// and O(n + m) set algebra.
+///
+/// Invariant: `raws` is always strictly ascending (`raws[i] < raws[i + 1]`).
+pub struct EntitySet {
+    priv raws: Vec<u64>,
+}
+
+/// Creates an empty entity set.
+pub fn EntitySet.new() -> EntitySet {
+    EntitySet { raws: Vec.new<u64>() }
+}
+
+/// Builds a strictly sorted, deduplicated entity set from a slice of `Entity` handles.
+pub fn EntitySet.from_entities(entities: [Entity]) -> EntitySet {
+    let out = Vec.with_capacity<u64>(entities.len())
+    for e in entities {
+        out.push(e.raw())
+    }
+    out.sort_u64()
+    out.dedup()
+    EntitySet { raws: out }
+}
+
+/// Builds a strictly sorted, deduplicated entity set from a slice of raw 64-bit IDs.
+pub fn EntitySet.from_raws(raws: [u64]) -> EntitySet {
+    let out = Vec.with_capacity<u64>(raws.len())
+    for raw in raws {
+        out.push(raw)
+    }
+    out.sort_u64()
+    out.dedup()
+    EntitySet { raws: out }
+}
+
+/// Inserts `raw` into the set in sorted order. Returns `true` if `raw` was newly inserted.
+pub fn EntitySet.insert(mut s: EntitySet, raw: u64) -> bool {
+    let pos = lower_bound_u64(s.raws.view_of(), raw)
+    let n = s.raws.len()
+    if pos < n && s.raws[pos] == raw {
+        return false
+    }
+    s.raws.push(raw)
+    let data = s.raws.view_of_mut()
+    let i = n
+    while i > pos {
+        data[i] = data[i - 1]
+        i = i - 1
+    }
+    data[pos] = raw
+    true
+}
+
+/// Removes `raw` from the set if present. Returns `true` if an element was removed.
+pub fn EntitySet.remove(mut s: EntitySet, raw: u64) -> bool {
+    let pos = lower_bound_u64(s.raws.view_of(), raw)
+    let n = s.raws.len()
+    if pos >= n || s.raws[pos] != raw {
+        return false
+    }
+    let last = n - 1
+    let data = s.raws.view_of_mut()
+    let i = pos
+    while i < last {
+        data[i] = data[i + 1]
+        i = i + 1
+    }
+    s.raws.truncate(last)
+    true
+}
+
+/// Returns `true` if `raw` is a member of the set (O(log n) binary search).
+pub fn EntitySet.contains(s: EntitySet, raw: u64) -> bool {
+    let xs = s.raws.view_of()
+    let pos = lower_bound_u64(xs, raw)
+    pos < xs.len() && xs[pos] == raw
+}
+
+/// Returns the number of unique entity IDs in the set.
+pub fn EntitySet.len(s: EntitySet) -> u64 {
+    s.raws.len()
+}
+
+/// Returns `true` if the set contains no entity IDs.
+pub fn EntitySet.is_empty(s: EntitySet) -> bool {
+    s.raws.is_empty()
+}
+
+/// Borrows the strictly sorted, deduplicated raw ID slice.
+pub fn EntitySet.raws_view(s: EntitySet) -> [u64] {
+    s.raws.view_of()
+}
+
+/// Returns a new set containing every raw ID present in `a` or `b`.
+pub fn EntitySet.union(a: EntitySet, b: EntitySet) -> EntitySet {
+    let av = a.raws.view_of()
+    let bv = b.raws.view_of()
+    let out = Vec.with_capacity<u64>(av.len() + bv.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < av.len() && j < bv.len() {
+        let x = av[i]
+        let y = bv[j]
+        if x < y {
+            out.push(x)
+            i = i + 1
+        } else if y < x {
+            out.push(y)
+            j = j + 1
+        } else {
+            out.push(x)
+            i = i + 1
+            j = j + 1
+        }
+    }
+    while i < av.len() {
+        out.push(av[i])
+        i = i + 1
+    }
+    while j < bv.len() {
+        out.push(bv[j])
+        j = j + 1
+    }
+    EntitySet { raws: out }
+}
+
+/// Returns a new set containing every raw ID present in both `a` and `b`.
+pub fn EntitySet.intersection(a: EntitySet, b: EntitySet) -> EntitySet {
+    let av = a.raws.view_of()
+    let bv = b.raws.view_of()
+    let cap = if av.len() < bv.len() { av.len() } else { bv.len() }
+    let out = Vec.with_capacity<u64>(cap)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < av.len() && j < bv.len() {
+        let x = av[i]
+        let y = bv[j]
+        if x < y {
+            i = i + 1
+        } else if y < x {
+            j = j + 1
+        } else {
+            out.push(x)
+            i = i + 1
+            j = j + 1
+        }
+    }
+    EntitySet { raws: out }
+}
+
+/// Returns a new set containing every raw ID present in `a` that is absent from `b`.
+pub fn EntitySet.difference(a: EntitySet, b: EntitySet) -> EntitySet {
+    let av = a.raws.view_of()
+    let bv = b.raws.view_of()
+    let out = Vec.with_capacity<u64>(av.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < av.len() && j < bv.len() {
+        let x = av[i]
+        let y = bv[j]
+        if x < y {
+            out.push(x)
+            i = i + 1
+        } else if y < x {
+            j = j + 1
+        } else {
+            i = i + 1
+            j = j + 1
+        }
+    }
+    while i < av.len() {
+        out.push(av[i])
+        i = i + 1
+    }
+    EntitySet { raws: out }
+}
+
+/// Half-open monotonic change-detection window `(last_run_tick, current_tick]`.
+///
+/// Matches the convention used by `ComponentColumn` summary ticks, where a tick is
+/// considered changed iff it is strictly newer than `last_run_tick` and no newer than
+/// `current_tick`.
+@derive(Copy, Eq, Show)
+pub struct ChangeWindow {
+    pub last_run_tick: u64,
+    pub current_tick: u64,
+}
+
+/// Creates a change window spanning `(last_run, current]`.
+pub fn ChangeWindow.new(last_run: u64, current: u64) -> ChangeWindow {
+    ChangeWindow {
+        last_run_tick: last_run,
+        current_tick: current,
+    }
+}
+
+/// Returns `true` if `tick` falls within the half-open window `(last_run_tick, current_tick]`.
+pub fn ChangeWindow.includes(w: ChangeWindow, tick: u64) -> bool {
+    tick > w.last_run_tick && tick <= w.current_tick
+}
+
+/// Advances the window monotonically to start after the previous `current_tick`.
+///
+/// Sets `last_run_tick` to the prior `current_tick`, and raises `current_tick` to
+/// `next_tick` if `next_tick > current_tick` (otherwise leaving an empty window).
+pub fn ChangeWindow.advance(mut w: ChangeWindow, next_tick: u64) {
+    w.last_run_tick = w.current_tick
+    if next_tick > w.current_tick {
+        w.current_tick = next_tick
+    }
+}
