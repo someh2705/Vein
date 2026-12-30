@@ -1,0 +1,179 @@
+namespace vein_render
+
+test "lighting2d unoccluded falloff at center mid edge and beyond radius" {
+    let empty = Vec.new<OccluderSeg2D>()
+    let occs = empty.view_of()
+    let light = PointLight2D {
+        x: 10.0f32,
+        y: -5.0f32,
+        radius: 20.0f32,
+        intensity: 4.0f32,
+        color: Color.gold(),
+    }
+
+    // Center receives full intensity.
+    let at_center = compute_light_intensity(light, 10.0f32, -5.0f32, occs)
+    assert approx_eq(at_center, 4.0f32, 0.0001f32)
+
+    // Midpoint (distance = 0.5 * radius) has quadratic falloff 0.25 * intensity.
+    let at_mid = compute_light_intensity(light, 20.0f32, -5.0f32, occs)
+    assert approx_eq(at_mid, 1.0f32, 0.0001f32)
+
+    // Exact radius boundary and beyond return 0.0.
+    let at_edge = compute_light_intensity(light, 30.0f32, -5.0f32, occs)
+    let beyond = compute_light_intensity(light, 35.0f32, -5.0f32, occs)
+    assert at_edge == 0.0f32
+    assert beyond == 0.0f32
+
+    // Negative or non-positive intensity/radius always yield 0.0.
+    let neg_light = PointLight2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        radius: 10.0f32,
+        intensity: -2.0f32,
+        color: Color.white(),
+    }
+    assert compute_light_intensity(neg_light, 0.0f32, 0.0f32, occs) == 0.0f32
+
+    let zero_radius = PointLight2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        radius: 0.0f32,
+        intensity: 3.0f32,
+        color: Color.white(),
+    }
+    assert compute_light_intensity(zero_radius, 0.0f32, 0.0f32, occs) == 0.0f32
+}
+
+test "lighting2d wall occluder blocks shadow strictly inside segment" {
+    let walls = Vec.new<OccluderSeg2D>()
+    walls.push(OccluderSeg2D {
+        ax: 5.0f32,
+        ay: -4.0f32,
+        bx: 5.0f32,
+        by: 4.0f32,
+    })
+    let occs = walls.view_of()
+    let light = PointLight2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        radius: 20.0f32,
+        intensity: 2.0f32,
+        color: Color.white(),
+    }
+
+    // Point behind wall is occluded and receives zero light.
+    assert is_occluded(0.0f32, 0.0f32, 10.0f32, 0.0f32, occs)
+    assert compute_light_intensity(light, 10.0f32, 0.0f32, occs) == 0.0f32
+
+    // Point in front of wall is lit normally.
+    assert !is_occluded(0.0f32, 0.0f32, 4.0f32, 0.0f32, occs)
+    assert compute_light_intensity(light, 4.0f32, 0.0f32, occs) > 0.0f32
+
+    // Point strictly on the wall face (t == 1.0) is not self-occluded.
+    assert !is_occluded(0.0f32, 0.0f32, 5.0f32, 0.0f32, occs)
+    assert compute_light_intensity(light, 5.0f32, 0.0f32, occs) > 0.0f32
+
+    // Light sitting directly on the wall (t == 0.0) does not self-occlude.
+    assert !is_occluded(5.0f32, 0.0f32, 10.0f32, 0.0f32, occs)
+
+    // Ray passing above the wall end is unoccluded.
+    assert !is_occluded(0.0f32, 0.0f32, 10.0f32, 12.0f32, occs)
+}
+
+test "lighting2d visibility fan hits nearby wall and reaches radius in open directions" {
+    let walls = Vec.new<OccluderSeg2D>()
+    // Place a vertical wall at x = 4 blocking the +X ray (ray index 0).
+    walls.push(OccluderSeg2D {
+        ax: 4.0f32,
+        ay: -5.0f32,
+        bx: 4.0f32,
+        by: 5.0f32,
+    })
+    // Place a farther wall at x = 8 behind the first wall to verify closest hit wins.
+    walls.push(OccluderSeg2D {
+        ax: 8.0f32,
+        ay: -5.0f32,
+        bx: 8.0f32,
+        by: 5.0f32,
+    })
+    let occs = walls.view_of()
+
+    let hits = cast_visibility_fan(0.0f32, 0.0f32, 12.0f32, 4u32, occs)
+    assert hits.len() == 4u64
+
+    // Ray 0 (+X) stops at the nearer wall x = 4.
+    let p_pos_x = hits[0u64]
+    assert approx_eq(p_pos_x.x, 4.0f32, 0.001f32)
+    assert approx_eq(p_pos_x.y, 0.0f32, 0.001f32)
+
+    // Ray 1 (+Y) reaches full radius 12.
+    let p_pos_y = hits[1u64]
+    assert approx_eq(p_pos_y.x, 0.0f32, 0.001f32)
+    assert approx_eq(p_pos_y.y, 12.0f32, 0.001f32)
+
+    // Ray 2 (-X) reaches full radius 12.
+    let p_neg_x = hits[2u64]
+    assert approx_eq(p_neg_x.x, -12.0f32, 0.001f32)
+    assert approx_eq(p_neg_x.y, 0.0f32, 0.001f32)
+
+    // Ray 3 (-Y) reaches full radius 12.
+    let p_neg_y = hits[3u64]
+    assert approx_eq(p_neg_y.x, 0.0f32, 0.001f32)
+    assert approx_eq(p_neg_y.y, -12.0f32, 0.001f32)
+}
+
+test "lighting2d visibility fan returns empty for zero ray count or invalid radius" {
+    let empty = Vec.new<OccluderSeg2D>()
+    let occs = empty.view_of()
+
+    let zero_rays = cast_visibility_fan(0.0f32, 0.0f32, 10.0f32, 0u32, occs)
+    assert zero_rays.is_empty()
+
+    let zero_rad = cast_visibility_fan(0.0f32, 0.0f32, 0.0f32, 8u32, occs)
+    assert zero_rad.is_empty()
+
+    let neg_rad = cast_visibility_fan(0.0f32, 0.0f32, -5.0f32, 8u32, occs)
+    assert neg_rad.is_empty()
+
+    let nan_origin = cast_visibility_fan(std.f32.NAN, 0.0f32, 10.0f32, 8u32, occs)
+    assert nan_origin.is_empty()
+}
+
+test "prop lighting2d compute_light_intensity stays finite within bounds" (seed: u64, mut random: std.Tape) {
+    let lx = random.int_span(-100, 100).to_f32()
+    let ly = random.int_span(-100, 100).to_f32()
+    let radius = random.int_span(-20, 150).to_f32()
+    let intensity = random.int_span(-10, 50).to_f32() * 0.25f32
+    let light = PointLight2D {
+        x: lx,
+        y: ly,
+        radius,
+        intensity,
+        color: Color.cyan(),
+    }
+
+    let wall_count = random.uint_span(0, 6)
+    let walls = Vec.new<OccluderSeg2D>()
+    for _ in 0..wall_count {
+        walls.push(OccluderSeg2D {
+            ax: random.int_span(-120, 120).to_f32(),
+            ay: random.int_span(-120, 120).to_f32(),
+            bx: random.int_span(-120, 120).to_f32(),
+            by: random.int_span(-120, 120).to_f32(),
+        })
+    }
+    let occs = walls.view_of()
+
+    let max_bound = if intensity > 0.0f32 { intensity } else { 0.0f32 }
+    let probes = random.uint_span(4, 24)
+    for _ in 0..probes {
+        let px = random.int_span(-200, 200).to_f32()
+        let py = random.int_span(-200, 200).to_f32()
+        let val = compute_light_intensity(light, px, py, occs)
+        assert std.f32.is_finite(val)
+        assert val >= 0.0f32
+        assert val <= max_bound
+    }
+    let _ = seed
+}
