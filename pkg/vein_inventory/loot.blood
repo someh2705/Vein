@@ -1,0 +1,147 @@
+namespace vein_inventory
+
+priv const SPLITMIX_GAMMA: u64 = 0x9e3779b97f4a7c15u64
+priv const SPLITMIX_M1: u64 = 0xbf58476d1ce4e5b9u64
+priv const SPLITMIX_M2: u64 = 0x94d049bb133111ebu64
+priv const QTY_SALT: u64 = 0xd1b54a32d192ed03u64
+
+/// A single weighted drop rule inside a `LootTable`.
+@derive(Copy, Eq, Show)
+pub struct LootEntry {
+    pub item_id: u32,
+    pub weight: u32,
+    pub min_qty: u32,
+    pub max_qty: u32,
+}
+
+/// Pure deterministic weighted loot table producing `ItemStack` drops.
+pub struct LootTable {
+    pub entries: Vec<LootEntry>,
+}
+
+priv fn splitmix64(seed: u64) -> u64 {
+    let z = std.u64.wrapping_add(seed, SPLITMIX_GAMMA)
+    let z1 = std.u64.wrapping_mul(z ^ (z >> 30u64), SPLITMIX_M1)
+    let z2 = std.u64.wrapping_mul(z1 ^ (z1 >> 27u64), SPLITMIX_M2)
+    z2 ^ (z2 >> 31u64)
+}
+
+priv fn sample_qty(min_qty: u32, max_qty: u32, rng: u64) -> u32 {
+    let lo = if min_qty <= max_qty { min_qty } else { max_qty }
+    let hi = if min_qty <= max_qty { max_qty } else { min_qty }
+    let span = (hi.to_u64() - lo.to_u64()) + 1u64
+    let offset = rng % span
+    (lo.to_u64() + offset).to_u32()
+}
+
+/// Creates an empty `LootTable`.
+pub fn LootTable.new() -> LootTable {
+    LootTable {
+        entries: Vec.new<LootEntry>(),
+    }
+}
+
+/// Appends a weighted drop entry to `table`.
+///
+/// Raw values are stored so `audit_weights` can flag inverted `min_qty > max_qty` bounds;
+/// `roll` safely orders the bounds if called on an unaudited table.
+pub fn LootTable.add_entry(
+    mut table: LootTable,
+    item_id: u32,
+    weight: u32,
+    min_qty: u32,
+    max_qty: u32,
+) {
+    table.entries.push(LootEntry {
+        item_id,
+        weight,
+        min_qty,
+        max_qty,
+    })
+}
+
+/// Returns the saturating sum of weights across all entries in `table`.
+pub fn LootTable.total_weight(table: LootTable) -> u64 {
+    let total = 0u64
+    for i in 0..table.entries.len() {
+        total = std.u64.saturating_add(total, table.entries[i].weight.to_u64())
+    }
+    total
+}
+
+/// Validates that `table` is non-empty, has positive total weight, and has no entry
+/// with `max_qty < min_qty`.
+pub fn LootTable.audit_weights(table: LootTable) -> bool {
+    let count = table.entries.len()
+    if count == 0u64 {
+        return false
+    }
+    let total = 0u64
+    for i in 0..count {
+        let e = table.entries[i]
+        if e.max_qty < e.min_qty {
+            return false
+        }
+        total = std.u64.saturating_add(total, e.weight.to_u64())
+    }
+    total > 0u64
+}
+
+/// Deterministically rolls a single `ItemStack` drop from `table` using `seed`.
+///
+/// Returns `.None` when `table` is empty or has zero total weight.
+pub fn LootTable.roll(table: LootTable, seed: u64) -> Option<ItemStack> {
+    let total = table.total_weight()
+    if total == 0u64 {
+        return .None
+    }
+    let target = splitmix64(seed) % total
+    let qty_rng = splitmix64(seed ^ QTY_SALT)
+    let acc = 0u64
+    for i in 0..table.entries.len() {
+        let e = table.entries[i]
+        if e.weight > 0u32 {
+            acc = std.u64.saturating_add(acc, e.weight.to_u64())
+            if target < acc {
+                let count = sample_qty(e.min_qty, e.max_qty, qty_rng)
+                return .Some(ItemStack {
+                    item_id: e.item_id,
+                    count,
+                })
+            }
+        }
+    }
+    .None
+}
+
+/// Rolls from `table`, guaranteeing `guaranteed_id` when `pity_threshold > 0` and
+/// `misses >= pity_threshold`.
+///
+/// When pity triggers, uses the matching entry's quantity range if present in `table`,
+/// or falls back to quantity `1` if `guaranteed_id` is not listed.
+pub fn LootTable.roll_with_pity(
+    table: LootTable,
+    seed: u64,
+    misses: u32,
+    pity_threshold: u32,
+    guaranteed_id: u32,
+) -> Option<ItemStack> {
+    if pity_threshold > 0u32 && misses >= pity_threshold {
+        let qty_rng = splitmix64(seed ^ QTY_SALT)
+        for i in 0..table.entries.len() {
+            let e = table.entries[i]
+            if e.item_id == guaranteed_id {
+                let count = sample_qty(e.min_qty, e.max_qty, qty_rng)
+                return .Some(ItemStack {
+                    item_id: guaranteed_id,
+                    count,
+                })
+            }
+        }
+        return .Some(ItemStack {
+            item_id: guaranteed_id,
+            count: 1u32,
+        })
+    }
+    table.roll(seed)
+}
