@@ -1,0 +1,129 @@
+namespace vein_console
+
+priv fn args_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn push_i32_text(n: i32) -> str {
+    let buf = std.bytes.Bytes.new()
+    let v = n.to_i64()
+    if v < 0i64 {
+        buf.push_byte(45u8)
+        v = -v
+    }
+    if v == 0i64 {
+        buf.push_byte(48u8)
+        return buf.into_str_lossy()
+    }
+    let rev = Vec.new<u8>()
+    while v > 0i64 {
+        rev.push((48i64 + (v % 10i64)).to_u8())
+        v = v / 10i64
+    }
+    let len = rev.len()
+    let i = len
+    while i > 0u64 {
+        i = i - 1u64
+        buf.push_byte(rev[i])
+    }
+    buf.into_str_lossy()
+}
+
+test "ArgParser parses command and mixed typed arguments with quotes" {
+    let p = ArgParser.from_line("spawn \"red slime\" -12 3.5 true")
+    assert p.error() is .None
+    assert p.command() == .Some("spawn")
+    assert p.remaining() == 4u64
+
+    assert p.next_str() == .Some("red slime")
+    assert p.remaining() == 3u64
+    assert p.next_i32() == .Some(-12i32)
+    assert p.remaining() == 2u64
+
+    match p.next_f32() {
+        .Some(v) => {
+            assert args_approx_f32(v, 3.5f32, 1.0e-5f32)
+        }
+        .None => {
+            assert false
+        }
+    }
+    assert p.remaining() == 1u64
+    assert p.next_bool() == .Some(true)
+    assert p.remaining() == 0u64
+    assert p.next_str() is .None
+    assert p.next_i32() is .None
+    assert p.next_f32() is .None
+    assert p.next_bool() is .None
+}
+
+test "ArgParser handles blank input and unclosed quotes" {
+    let blank = ArgParser.from_line("   \t\n ")
+    assert blank.error() is .None
+    assert blank.command() is .None
+    assert blank.remaining() == 0u64
+    assert blank.next_str() is .None
+
+    let bad = ArgParser.from_line("say \"unterminated")
+    assert bad.error() == .Some(.UnclosedQuote)
+    assert bad.command() is .None
+    assert bad.remaining() == 0u64
+}
+
+test "ArgParser validates i32 bounds, f32 notation, bool aliases, and preserves cursor on mismatch" {
+    let p = ArgParser.from_line("cfg 2147483647 -2147483648 2147483648 -2147483649 1.5e-2 off YES")
+    assert p.command() == .Some("cfg")
+    assert p.next_i32() == .Some(2147483647i32)
+    assert p.next_i32() == .Some(-2147483648i32)
+
+    // Overflowing i32 tokens leave cursor intact for fallback next_str.
+    assert p.next_i32() is .None
+    assert p.next_str() == .Some("2147483648")
+    assert p.next_i32() is .None
+    assert p.next_str() == .Some("-2147483649")
+
+    match p.next_f32() {
+        .Some(v) => {
+            assert args_approx_f32(v, 0.015f32, 1.0e-5f32)
+        }
+        .None => {
+            assert false
+        }
+    }
+    assert p.next_bool() == .Some(false)
+    assert p.next_bool() == .Some(true)
+    assert p.remaining() == 0u64
+
+    let bad_num = ArgParser.from_line("x abc 1.2.3 1e . +")
+    assert bad_num.next_i32() is .None
+    assert bad_num.next_bool() is .None
+    assert bad_num.next_str() == .Some("abc")
+    assert bad_num.next_f32() is .None
+    assert bad_num.next_str() == .Some("1.2.3")
+    assert bad_num.next_f32() is .None
+    assert bad_num.next_str() == .Some("1e")
+    assert bad_num.next_f32() is .None
+    assert bad_num.next_str() == .Some(".")
+    assert bad_num.next_f32() is .None
+    assert bad_num.next_str() == .Some("+")
+}
+
+test "prop ArgParser round-trips random signed i32 and bool tokens" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let val = random.int_span(-100000, 100000).to_i32()
+    let flag = random.uint_span(0, 1) == 1u64
+    let line = std.bytes.Bytes.new()
+    line.push_str("set ")
+    line.push_str(push_i32_text(val))
+    line.push_str(if flag { " true" } else { " false" })
+
+    let p = ArgParser.from_line(line.into_str_lossy())
+    assert p.error() is .None
+    assert p.command() == .Some("set")
+    assert p.remaining() == 2u64
+    assert p.next_i32() == .Some(val)
+    assert p.next_bool() == .Some(flag)
+    assert p.remaining() == 0u64
+}
