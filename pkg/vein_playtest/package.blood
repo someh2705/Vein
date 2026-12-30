@@ -1,7 +1,7 @@
 /// vein_playtest: Pure autonomous headless playtesting harness with JSON-RPC 2.0 reports.
 Package {
     name: "vein_playtest"
-    version: "0.8.0"
+    version: "1.0.0"
     src: "."
     caps: []
     deps: [

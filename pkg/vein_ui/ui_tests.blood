@@ -78,7 +78,7 @@ priv fn assert_valid_json_object(json: str) {
 }
 
 test "version string" {
-    assert version() == "0.8.0"
+    assert version() == "1.0.0"
 }
 
 test "UiRect geometry helpers" {

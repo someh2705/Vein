@@ -10,7 +10,7 @@ priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
 }
 
 test "version returns 0.8.0" {
-    assert version() == "0.8.0"
+    assert version() == "1.0.0"
 }
 
 test "bus gain multiplication and defaults" {

@@ -1,4 +1,4 @@
 namespace vein_render
 
 /// Version string for vein_render.
-pub fn version() -> str { "0.5.0" }
+pub fn version() -> str { "1.0.0" }

@@ -73,7 +73,7 @@ priv fn sample_body(entity_raw: u64, x: f32, y: f32, layer_mask: u32) -> vein_ph
 }
 
 test "version string" {
-    assert version() == "0.8.0"
+    assert version() == "1.0.0"
 }
 
 test "count_script_ticks sums WaitTicks and ignores other actions" {

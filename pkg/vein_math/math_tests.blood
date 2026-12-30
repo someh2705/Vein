@@ -42,7 +42,7 @@ priv fn draw_uniform_transform(mut t: std.Tape) -> Transform {
 }
 
 test "version string" {
-    assert version() == "0.1.0"
+    assert version() == "1.0.0"
 }
 
 test "vec2 constructors and basic ops" {

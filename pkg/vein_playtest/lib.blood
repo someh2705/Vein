@@ -1,4 +1,4 @@
 namespace vein_playtest
 
 /// Version string for vein_playtest.
-pub fn version() -> str { "0.8.0" }
+pub fn version() -> str { "1.0.0" }

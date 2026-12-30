@@ -1,0 +1,708 @@
+namespace vein_arena
+
+/// Fixed simulation rate in Hz.
+pub const SIM_HZ: u32 = 60u32
+/// Fixed simulation timestep (1 / 60 s).
+pub const FIXED_DT: f32 = 1.0f32 / 60.0f32
+/// Fixed timestep in nanoseconds for `vein_app.FixedTime`.
+pub const FIXED_DT_NS: u64 = 16_666_667u64
+/// Total autonomous simulation ticks.
+pub const TOTAL_TICKS: u64 = 120u64
+
+/// Arena viewport dimensions in pixels.
+pub const VIEWPORT_W: f32 = 1280.0f32
+pub const VIEWPORT_H: f32 = 720.0f32
+
+/// World-space containment bounds verified by playtest expectations.
+pub const ARENA_MIN_X: f32 = -260.0f32
+pub const ARENA_MAX_X: f32 = 260.0f32
+pub const ARENA_MIN_Y: f32 = -160.0f32
+pub const ARENA_MAX_Y: f32 = 160.0f32
+
+/// Entity body indices in `RigidBody2D.SoA` and `PhysicsBody` vectors.
+pub const IDX_PLAYER: u64 = 0u64
+pub const IDX_WALL_NORTH: u64 = 1u64
+pub const IDX_WALL_SOUTH: u64 = 2u64
+pub const IDX_CHASER_A: u64 = 3u64
+pub const IDX_CHASER_B: u64 = 4u64
+pub const IDX_BEACON: u64 = 5u64
+
+/// Collision layer masks.
+pub const LAYER_SOLID: u32 = 1u32
+pub const LAYER_BEACON: u32 = 2u32
+pub const LAYER_ALL: u32 = 3u32
+
+/// Component IDs for schedule analysis and `forbid_pair` validation.
+pub const COMPONENT_PHYSICS: u32 = 10u32
+pub const COMPONENT_AUDIO: u32 = 11u32
+pub const COMPONENT_RENDER: u32 = 12u32
+pub const COMPONENT_STATIC_BODY: u32 = 20u32
+pub const COMPONENT_DYNAMIC_BODY: u32 = 21u32
+
+/// UI node IDs for HUD layout and hit-testing.
+pub const UI_HUD_BAR: u64 = 100u64
+pub const UI_HEALTH_PANEL: u64 = 101u64
+pub const UI_SCORE_PANEL: u64 = 102u64
+pub const UI_WAVE_PANEL: u64 = 103u64
+
+/// Complete deterministic result produced by running the 120-tick arena showcase.
+pub struct ArenaResult {
+    pub entity_count: u64,
+    pub has_cycles: bool,
+    pub on_ready_order: Vec<str>,
+    pub schedule_order_names: Vec<str>,
+    pub schedule_wave_count: u64,
+    pub invariant_rejected: bool,
+    pub invariant_a: u32,
+    pub invariant_b: u32,
+    pub rollback_complete: bool,
+    pub rollback_before_entities: u32,
+    pub rollback_during_entities: u32,
+    pub rollback_after_entities: u32,
+    pub rollback_before_hash: u64,
+    pub rollback_after_hash: u64,
+    pub ticks_run: u64,
+    pub broadphase_queries: u64,
+    pub broadphase_hits: u64,
+    pub contacts_resolved: u64,
+    pub bodies_finite: bool,
+    pub final_bodies: Vec<vein_physics.PhysicsBody>,
+    pub final_rigid: vein_physics.RigidBody2D.SoA,
+    pub los_hit_raw: Option<u64>,
+    pub los_hit_dist: f32,
+    pub los_dx: f32,
+    pub los_dy: f32,
+    pub player_raw: u64,
+    pub chaser_a_raw: u64,
+    pub beacon_raw: u64,
+    pub audio_probe: vein_audio.PcmProbe,
+    pub audio_triggers: u64,
+    pub ui_audit: vein_ui.UiAuditReport,
+    pub ui_hit_id: Option<u64>,
+    pub initial_frame_hash: u64,
+    pub frame_stats: vein_render.HeadlessFrameStats,
+    pub svg_snapshot: str,
+    pub svg_has_header: bool,
+    pub svg_entity_markers: u64,
+    pub playtest_report: vein_playtest.PlaytestReport,
+    pub playtest_json: str,
+    pub world_summary_json: str,
+}
+
+priv fn build_arena_scene() -> vein_scene.Scene {
+    let player = vein_scene.SceneNode.new("Player")
+        .with_xyz(-90.0f32, 0.0f32, 0.0f32)
+        .with_tag(1u32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+        .with_component(vein_app.COMPONENT_GLOBAL_TRANSFORM)
+    let wall_north = vein_scene.SceneNode.new("WallNorth")
+        .with_xyz(0.0f32, -140.0f32, 0.0f32)
+        .with_tag(2u32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+    let wall_south = vein_scene.SceneNode.new("WallSouth")
+        .with_xyz(0.0f32, 140.0f32, 0.0f32)
+        .with_tag(3u32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+    let chaser_a = vein_scene.SceneNode.new("ChaserA")
+        .with_xyz(95.0f32, 10.0f32, 0.0f32)
+        .with_tag(4u32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+    let chaser_b = vein_scene.SceneNode.new("ChaserB")
+        .with_xyz(60.0f32, 82.0f32, 0.0f32)
+        .with_tag(5u32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+    let beacon = vein_scene.SceneNode.new("Beacon")
+        .with_xyz(0.0f32, -72.0f32, 0.0f32)
+        .with_tag(6u32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+
+    let root = vein_scene.SceneNode.new("ArenaRoot")
+        .with_xyz(0.0f32, 0.0f32, 0.0f32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+        .with_component(vein_app.COMPONENT_GLOBAL_TRANSFORM)
+        .with_child(move player)
+        .with_child(move wall_north)
+        .with_child(move wall_south)
+        .with_child(move chaser_a)
+        .with_child(move chaser_b)
+        .with_child(move beacon)
+
+    vein_scene.Scene.new("VeinArena", move root)
+}
+
+priv fn must_find(spawned: vein_scene.SpawnedScene, name: str) -> vein_ecs.Entity {
+    match spawned.find_by_name(name) {
+        .Some(e) => e,
+        .None => {
+            assert false
+            vein_ecs.Entity.invalid()
+        },
+    }
+}
+
+priv fn find_body_index(bodies: [vein_physics.PhysicsBody], entity_raw: u64) -> Option<u64> {
+    for i in 0..bodies.len() {
+        if bodies[i].entity_raw == entity_raw {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn sync_physics_bodies(mut bodies: Vec<vein_physics.PhysicsBody>, rigid: vein_physics.RigidBody2D.SoA) {
+    let cols = rigid.view_of()
+    let n = bodies.len()
+    for i in 0..n {
+        let cur = bodies[i]
+        bodies[i] = vein_physics.PhysicsBody {
+            entity_raw: cur.entity_raw,
+            x: cols.x[i],
+            y: cols.y[i],
+            collider: cur.collider,
+            layer_mask: cur.layer_mask,
+        }
+    }
+}
+
+priv fn all_bodies_finite(rigid: vein_physics.RigidBody2D.SoA) -> bool {
+    let cols = rigid.view_of()
+    for i in 0..cols.x.len() {
+        if !std.f32.is_finite(cols.x[i])
+            || !std.f32.is_finite(cols.y[i])
+            || !std.f32.is_finite(cols.vx[i])
+            || !std.f32.is_finite(cols.vy[i])
+        {
+            return false
+        }
+    }
+    true
+}
+
+priv fn build_draw_list(
+    bodies: [vein_physics.PhysicsBody],
+    los_hit: Option<vein_physics.RayHit>,
+    beacon_raw: u64,
+    player_raw: u64,
+    chaser_a_raw: u64,
+) -> vein_render.DrawList {
+    let dl = vein_render.DrawList.new()
+    dl.push_clear(vein_render.Color.rgb(18u8, 22u8, 30u8))
+    dl.push_rect(0u64, 0i32, -240.0f32, -128.0f32, 480.0f32, 256.0f32, vein_render.Color.slate())
+
+    let wn = bodies[IDX_WALL_NORTH]
+    dl.push_rect(wn.entity_raw, 1i32, wn.x - 240.0f32, wn.y - 12.0f32, 480.0f32, 24.0f32, vein_render.Color.white())
+    let ws = bodies[IDX_WALL_SOUTH]
+    dl.push_rect(ws.entity_raw, 1i32, ws.x - 240.0f32, ws.y - 12.0f32, 480.0f32, 24.0f32, vein_render.Color.white())
+
+    let bc = bodies[IDX_BEACON]
+    dl.push_circle(beacon_raw, 2i32, bc.x, bc.y, 16.0f32, vein_render.Color.gold())
+
+    let pl = bodies[IDX_PLAYER]
+    let ca = bodies[IDX_CHASER_A]
+    let cb = bodies[IDX_CHASER_B]
+
+    match los_hit {
+        .Some(hit) => {
+            dl.push_line(player_raw, 3i32, pl.x, pl.y, hit.point_x, hit.point_y, vein_render.Color.emerald(), 2.0f32)
+        },
+        .None => {
+            dl.push_line(player_raw, 3i32, pl.x, pl.y, ca.x, ca.y, vein_render.Color.gold(), 1.5f32)
+        },
+    }
+
+    dl.push_circle(player_raw, 4i32, pl.x, pl.y, 12.0f32, vein_render.Color.cyan())
+    dl.push_circle(chaser_a_raw, 4i32, ca.x, ca.y, 14.0f32, vein_render.Color.crimson())
+    dl.push_circle(cb.entity_raw, 4i32, cb.x, cb.y, 14.0f32, vein_render.Color.crimson())
+
+    dl.push_label(player_raw, 5i32, pl.x - 16.0f32, pl.y - 18.0f32, 10.0f32, vein_render.Color.white(), "Player")
+    dl.push_label(chaser_a_raw, 5i32, ca.x - 20.0f32, ca.y - 20.0f32, 10.0f32, vein_render.Color.white(), "ChaserA")
+    dl.push_label(cb.entity_raw, 5i32, cb.x - 20.0f32, cb.y - 20.0f32, 10.0f32, vein_render.Color.white(), "ChaserB")
+    dl.push_label(beacon_raw, 5i32, bc.x - 18.0f32, bc.y - 22.0f32, 10.0f32, vein_render.Color.gold(), "Beacon")
+
+    dl.sort_by_layer()
+    dl
+}
+
+priv fn starts_with_bytes(haystack: str, prefix: str) -> bool {
+    let hn = std.text.len(haystack)
+    let pn = std.text.len(prefix)
+    if pn > hn {
+        return false
+    }
+    for i in 0..pn {
+        if std.text.byte(haystack, i) != std.text.byte(prefix, i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn count_substring(haystack: str, needle: str) -> u64 {
+    let hn = std.text.len(haystack)
+    let nn = std.text.len(needle)
+    if nn == 0u64 || nn > hn {
+        return 0u64
+    }
+    let count: u64 = 0u64
+    let limit = hn - nn + 1u64
+    for i in 0..limit {
+        let matched = for j in 0..nn {
+            if std.text.byte(haystack, i + j) != std.text.byte(needle, j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+priv fn build_hud_and_audit() -> (vein_ui.UiAuditReport, Option<u64>) {
+    let tree = vein_ui.UiTree.new()
+    let bar = tree.add_root(UI_HUD_BAR, "ArenaHUD", .Row, VIEWPORT_W, 56.0f32, 8.0f32, 12.0f32, 0.0f32)
+    let _ = tree.add_child(bar, UI_HEALTH_PANEL, "Health", .Row, 0.0f32, 40.0f32, 6.0f32, 4.0f32, 1.0f32)
+    let _ = tree.add_child(bar, UI_SCORE_PANEL, "Score", .Row, 0.0f32, 40.0f32, 6.0f32, 4.0f32, 1.0f32)
+    let _ = tree.add_child(bar, UI_WAVE_PANEL, "Wave", .Row, 0.0f32, 40.0f32, 6.0f32, 4.0f32, 1.0f32)
+
+    let layout = vein_ui.compute_layout(tree, bar, VIEWPORT_W, VIEWPORT_H)
+    let audit = vein_ui.audit_layout(layout)
+    // Click inside the middle panel (Score) on the top HUD bar.
+    let hit = vein_ui.hit_test(layout, VIEWPORT_W * 0.5f32, 28.0f32)
+    (audit, hit)
+}
+
+priv fn check_forbid_pair() -> (bool, u32, u32) {
+    let reg = vein_ecs.ComponentRegistry.new()
+    let _ = reg.register_with_id(COMPONENT_STATIC_BODY, "StaticBody")
+    let _ = reg.register_with_id(COMPONENT_DYNAMIC_BODY, "DynamicBody")
+    reg.forbid_pair(COMPONENT_STATIC_BODY, COMPONENT_DYNAMIC_BODY)
+
+    let pair = Vec.new<u32>()
+    pair.push(COMPONENT_STATIC_BODY)
+    pair.push(COMPONENT_DYNAMIC_BODY)
+
+    try {
+        reg.validate_component_set(pair.view_of())?
+        (false, 0u32, 0u32)
+    } catch {
+        vein_ecs.InvariantError.MutuallyExclusive { a, b } => (true, a, b),
+        vein_ecs.InvariantError.RequirementConflict { component, conflicts_with, .. } => (true, component, conflicts_with),
+    }
+}
+
+priv fn build_fixed_schedule() -> (vein_ecs.Schedule, Vec<str>, u64) {
+    let sched = vein_ecs.Schedule.for_label(.FixedUpdate)
+    let s_phys = sched.add_system("arena_physics", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(COMPONENT_PHYSICS)))
+    let s_audio = sched.add_system("arena_audio", vein_ecs.AccessSet.read_write(vein_ecs.AccessSet.bit(COMPONENT_PHYSICS), vein_ecs.AccessSet.bit(COMPONENT_AUDIO)))
+    let s_render = sched.add_system("arena_render", vein_ecs.AccessSet.read_write(vein_ecs.AccessSet.bit(COMPONENT_PHYSICS), vein_ecs.AccessSet.bit(COMPONENT_RENDER)))
+    let chain_ids = Vec.new<u64>()
+    chain_ids.push(s_phys)
+    chain_ids.push(s_audio)
+    chain_ids.push(s_render)
+    sched.chain(chain_ids.view_of())
+
+    let names = Vec.new<str>()
+    let wave_count = try {
+        let order = sched.build_order()?
+        for sid in order.view_of() {
+            match sched.system_meta(sid) {
+                .Some(meta) => {
+                    names.push(meta.name.clone())
+                },
+                .None => {},
+            }
+        }
+        let waves = sched.parallel_batches(order.view_of())?
+        waves.len()
+    } catch {
+        vein_ecs.ScheduleError.CycleDetected { .. } => 0u64,
+        vein_ecs.ScheduleError.UnknownSystem { .. } => 0u64,
+    }
+    (sched, names, wave_count)
+}
+
+/// Runs the full deterministic 120-tick Vein v1.0.0 arena simulation uniting all 10 packages.
+pub fn run_arena_sim() -> ArenaResult {
+    // 1. vein_app + vein_scene + vein_ecs
+    let app = vein_app.App.new().with_fixed_hz(SIM_HZ)
+    app.add_plugin(vein_app.DefaultPlugins {})
+    let spawned = vein_scene.spawn_scene(mut app.world, build_arena_scene())
+    let root = must_find(spawned, "ArenaRoot")
+    let player = must_find(spawned, "Player")
+    let wall_north = must_find(spawned, "WallNorth")
+    let wall_south = must_find(spawned, "WallSouth")
+    let chaser_a = must_find(spawned, "ChaserA")
+    let chaser_b = must_find(spawned, "ChaserB")
+    let beacon = must_find(spawned, "Beacon")
+
+    let ready_events = app.world.flush_events()
+    let on_ready_order = Vec.new<str>()
+    for ev in ready_events.view_of() {
+        match ev {
+            .OnReady { entity } => {
+                match spawned.name_of(entity) {
+                    .Some(name) => {
+                        on_ready_order.push(name.to_owned())
+                    },
+                    .None => {},
+                }
+            },
+            _ => {},
+        }
+    }
+
+    let (sched, schedule_order_names, schedule_wave_count) = build_fixed_schedule()
+    let (invariant_rejected, invariant_a, invariant_b) = check_forbid_pair()
+
+    // Checkpoint / rollback check (structural_complete=true)
+    let rb_before_entities = app.world.entity_count().to_u32()
+    let cp = app.world.checkpoint()
+    let rb_before_hash = cp.state_hash
+    let _ = app.world.spawn_child(root)
+    let rb_during_entities = app.world.entity_count().to_u32()
+    let rb_ok = app.world.rollback_to(cp)
+    let rb_after_entities = app.world.entity_count().to_u32()
+    let rb_after_hash = app.world.state_hash()
+    let rollback_complete = rb_ok && rb_after_hash == rb_before_hash && rb_before_entities == rb_after_entities
+
+    let entity_count = app.world.entity_count()
+    let has_cycles = app.world.hierarchy.has_cycles()
+
+    // 2. vein_physics (SoA rigid bodies + SpatialHash2D + contacts + raycast)
+    let rigid = vein_physics.RigidBody2D.SoA.with_capacity(6u64)
+    rigid.push(vein_physics.RigidBody2D.dynamic(-90.0f32, 0.0f32, 32.0f32, 6.0f32, 2.0f32, 0.85f32))
+    rigid.push(vein_physics.RigidBody2D.static_body(0.0f32, -140.0f32, 0.90f32))
+    rigid.push(vein_physics.RigidBody2D.static_body(0.0f32, 140.0f32, 0.90f32))
+    rigid.push(vein_physics.RigidBody2D.dynamic(95.0f32, 10.0f32, -38.0f32, -16.0f32, 1.5f32, 0.85f32))
+    rigid.push(vein_physics.RigidBody2D.dynamic(60.0f32, 82.0f32, -18.0f32, 58.0f32, 1.5f32, 0.85f32))
+    rigid.push(vein_physics.RigidBody2D.static_body(0.0f32, -72.0f32, 0.95f32))
+
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    bodies.push(vein_physics.PhysicsBody { entity_raw: player.raw(), x: -90.0f32, y: 0.0f32, collider: .Circle { radius: 12.0f32 }, layer_mask: LAYER_SOLID })
+    bodies.push(vein_physics.PhysicsBody { entity_raw: wall_north.raw(), x: 0.0f32, y: -140.0f32, collider: .Aabb { half_w: 240.0f32, half_h: 12.0f32 }, layer_mask: LAYER_SOLID })
+    bodies.push(vein_physics.PhysicsBody { entity_raw: wall_south.raw(), x: 0.0f32, y: 140.0f32, collider: .Aabb { half_w: 240.0f32, half_h: 12.0f32 }, layer_mask: LAYER_SOLID })
+    bodies.push(vein_physics.PhysicsBody { entity_raw: chaser_a.raw(), x: 95.0f32, y: 10.0f32, collider: .Circle { radius: 14.0f32 }, layer_mask: LAYER_SOLID })
+    bodies.push(vein_physics.PhysicsBody { entity_raw: chaser_b.raw(), x: 60.0f32, y: 82.0f32, collider: .Circle { radius: 14.0f32 }, layer_mask: LAYER_SOLID })
+    bodies.push(vein_physics.PhysicsBody { entity_raw: beacon.raw(), x: 0.0f32, y: -72.0f32, collider: .Circle { radius: 16.0f32 }, layer_mask: LAYER_BEACON })
+
+    let initial_dl = build_draw_list(bodies.view_of(), .None, beacon.raw(), player.raw(), chaser_a.raw())
+    let initial_frame_hash = initial_dl.frame_hash()
+
+    // 3. vein_audio
+    let mixer = vein_audio.AudioMixer.new()
+    let audio_errors: u64 = 0u64
+    let bus_setup_ok = try {
+        mixer.set_bus_volume(.Sfx, 0.30f32)?
+        mixer.set_bus_volume(.Music, 0.25f32)?
+        true
+    } catch {
+        vein_audio.AudioError.InvalidSampleRate => false,
+        vein_audio.AudioError.NegativeVolume => false,
+    }
+    if !bus_setup_ok {
+        audio_errors = audio_errors + 1u64
+    }
+    let hit_clip = vein_audio.SoundClip { id: 1u32, freq_hz: 320.0f32, duration_ms: 80u32, waveform: .Triangle }
+    let beacon_clip = vein_audio.SoundClip { id: 2u32, freq_hz: 528.0f32, duration_ms: 120u32, waveform: .Sine }
+    let audio_triggers: u64 = 0u64
+
+    let grid = vein_physics.SpatialHash2D.new(64.0f32)
+    let broadphase_queries: u64 = 0u64
+    let broadphase_hits: u64 = 0u64
+    let contacts_resolved: u64 = 0u64
+    let fixed_time = vein_app.FixedTime.new(SIM_HZ)
+    let ticks_run: u64 = 0u64
+
+    for tick in 0..TOTAL_TICKS {
+        let _ = fixed_time.accumulate(FIXED_DT_NS)
+        let _ = app.world.increment_tick()
+        vein_physics.step_physics_soa(mut rigid, FIXED_DT, 0.0f32, 0.01f32)
+        sync_physics_bodies(mut bodies, rigid)
+
+        grid.clear()
+        for i in 0..bodies.len() {
+            let (min_x, min_y, max_x, max_y) = bodies[i].bounds()
+            grid.insert(bodies[i].entity_raw, min_x, min_y, max_x, max_y)
+        }
+        let p_body = bodies[IDX_PLAYER]
+        let nearby = grid.query_aabb(p_body.x - 160.0f32, p_body.y - 160.0f32, p_body.x + 160.0f32, p_body.y + 160.0f32)
+        broadphase_queries = broadphase_queries + 1u64
+        broadphase_hits = broadphase_hits + nearby.len()
+
+        let contacts = vein_physics.detect_contacts_sorted(bodies.view_of())
+        for c in contacts.view_of() {
+            match find_body_index(bodies.view_of(), c.a_raw) {
+                .Some(ia) => {
+                    match find_body_index(bodies.view_of(), c.b_raw) {
+                        .Some(ib) => {
+                            let resolved = vein_physics.resolve_impulse_soa(mut rigid, ia, ib, c)
+                            if resolved {
+                                contacts_resolved = contacts_resolved + 1u64
+                                sync_physics_bodies(mut bodies, rigid)
+                                let src = bodies[ia]
+                                let pl = bodies[IDX_PLAYER]
+                                let played = try {
+                                    mixer.play_spatial(hit_clip, .Sfx, pl.x, pl.y, src.x, src.y, 400.0f32, 44100u32)?
+                                    true
+                                } catch {
+                                    vein_audio.AudioError.InvalidSampleRate => false,
+                                    vein_audio.AudioError.NegativeVolume => false,
+                                }
+                                if played {
+                                    audio_triggers = audio_triggers + 1u64
+                                } else {
+                                    audio_errors = audio_errors + 1u64
+                                }
+                            }
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+        }
+
+        if tick == 0u64 || tick == 60u64 || tick == (TOTAL_TICKS - 1u64) {
+            let pl = bodies[IDX_PLAYER]
+            let bc = bodies[IDX_BEACON]
+            let played = try {
+                mixer.play_spatial(beacon_clip, .Music, pl.x, pl.y, bc.x, bc.y, 350.0f32, 44100u32)?
+                true
+            } catch {
+                vein_audio.AudioError.InvalidSampleRate => false,
+                vein_audio.AudioError.NegativeVolume => false,
+            }
+            if played {
+                audio_triggers = audio_triggers + 1u64
+            } else {
+                audio_errors = audio_errors + 1u64
+            }
+        }
+        ticks_run = ticks_run + 1u64
+    }
+
+    let bodies_finite = all_bodies_finite(rigid)
+
+    // Render stereo PCM probe from active mixer voices (beacon pulse at tick 119 guarantees signal).
+    let audio_probe = try {
+        vein_audio.render_samples(mut mixer, 44100u32, 2048u32)?
+    } catch {
+        vein_audio.AudioError.InvalidSampleRate => {
+            audio_errors = audio_errors + 1u64
+            vein_audio.PcmProbe {
+                samples_interleaved: Vec.new<f32>(),
+                frames: 0u32,
+                peak_amplitude: 0.0f32,
+                rms: 0.0f32,
+                clipped_count: 0u32,
+                silent: true,
+                hash: 0u64,
+            }
+        },
+        vein_audio.AudioError.NegativeVolume => {
+            audio_errors = audio_errors + 1u64
+            vein_audio.PcmProbe {
+                samples_interleaved: Vec.new<f32>(),
+                frames: 0u32,
+                peak_amplitude: 0.0f32,
+                rms: 0.0f32,
+                clipped_count: 0u32,
+                silent: true,
+                hash: 0u64,
+            }
+        },
+    }
+    let _ = audio_errors
+
+    // Raycast LOS from Player toward ChaserA using vein_math.Vec2
+    let p_final = bodies[IDX_PLAYER]
+    let ca_final = bodies[IDX_CHASER_A]
+    let p_vec = vein_math.Vec2.new(p_final.x, p_final.y)
+    let ca_vec = vein_math.Vec2.new(ca_final.x, ca_final.y)
+    let dir = vein_math.Vec2.sub(ca_vec, p_vec).normalize_or_zero()
+    let ray_origin_x = p_final.x + dir.x * 13.0f32
+    let ray_origin_y = p_final.y + dir.y * 13.0f32
+    let los_hit = try {
+        vein_physics.raycast_2d(bodies.view_of(), ray_origin_x, ray_origin_y, dir.x, dir.y, 500.0f32, LAYER_SOLID)?
+    } catch {
+        vein_physics.PhysicsError.ZeroDirectionRay => .None,
+        vein_physics.PhysicsError.InvalidCellSize => .None,
+        vein_physics.PhysicsError.NegativeMaxDist => .None,
+    }
+    let (los_hit_raw, los_hit_dist): (Option<u64>, f32) = match los_hit {
+        .Some(hit) => (Option.Some<u64>(hit.entity_raw), hit.dist),
+        .None => (Option.None<u64>, 0.0f32),
+    }
+
+    // 4. vein_ui HUD layout + audit + hit_test
+    let (ui_audit, ui_hit_id) = build_hud_and_audit()
+
+    // 5. vein_render headless stats + SVG snapshot
+    let cam = vein_render.Camera2D.new(VIEWPORT_W, VIEWPORT_H)
+    cam.with_center(0.0f32, 0.0f32)
+    cam.with_zoom(2.0f32)
+    let final_dl = build_draw_list(bodies.view_of(), los_hit, beacon.raw(), player.raw(), chaser_a.raw())
+    let frame_stats = vein_render.render_headless(final_dl)
+    let svg_snapshot = vein_render.render_svg(final_dl, cam)
+    let svg_has_header = starts_with_bytes(svg_snapshot, "<svg")
+    let svg_entity_markers = count_substring(svg_snapshot, "data-entity=")
+
+    // 6. vein_playtest scenario evaluation + JSON-RPC 2.0 report
+    let scenario = vein_playtest.PlaytestScenario.new("arena_autonomous_smoke", 1001u64)
+        .with_action(.WaitTicks(120u32))
+        .with_action(.Checkpoint)
+        .with_action(.MoveInput { dx: 1.0f32, dy: 0.0f32 })
+        .with_action(.KeyPress(32u32))
+        .with_expect(.EntityCountAtLeast(6u64))
+        .with_expect(.NoHierarchyCycles)
+        .with_expect(.UiAuditClean)
+        .with_expect(.RaycastHits {
+            ox: ray_origin_x,
+            oy: ray_origin_y,
+            dx: dir.x,
+            dy: dir.y,
+            max_dist: 500.0f32,
+            layer_mask: LAYER_SOLID,
+        })
+        .with_expect(.BodyInsideBounds {
+            index: IDX_PLAYER,
+            min_x: ARENA_MIN_X,
+            max_x: ARENA_MAX_X,
+            min_y: ARENA_MIN_Y,
+            max_y: ARENA_MAX_Y,
+        })
+        .with_expect(.FrameHashChanged)
+
+    let snap = vein_playtest.PlaytestSnapshot {
+        entity_count,
+        has_cycles,
+        ui_issue_count: ui_audit.issue_count(),
+        bodies: bodies.view_of(),
+        initial_frame_hash,
+        current_frame_hash: frame_stats.frame_hash,
+        world_hash: app.world.state_hash(),
+        ticks_run,
+    }
+    let playtest_report = vein_playtest.evaluate_scenario(scenario, snap)
+    let playtest_json = vein_playtest.to_json(playtest_report)
+
+    // 7. vein_inspect JSON-RPC 2.0 world summary
+    let world_summary_json = vein_inspect.dispatch_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"vein/world_summary\"}", app.world, sched)
+
+    ArenaResult {
+        entity_count,
+        has_cycles,
+        on_ready_order,
+        schedule_order_names,
+        schedule_wave_count,
+        invariant_rejected,
+        invariant_a,
+        invariant_b,
+        rollback_complete,
+        rollback_before_entities: rb_before_entities,
+        rollback_during_entities: rb_during_entities,
+        rollback_after_entities: rb_after_entities,
+        rollback_before_hash: rb_before_hash,
+        rollback_after_hash: rb_after_hash,
+        ticks_run,
+        broadphase_queries,
+        broadphase_hits,
+        contacts_resolved,
+        bodies_finite,
+        final_bodies: bodies,
+        final_rigid: rigid,
+        los_hit_raw,
+        los_hit_dist,
+        los_dx: dir.x,
+        los_dy: dir.y,
+        player_raw: player.raw(),
+        chaser_a_raw: chaser_a.raw(),
+        beacon_raw: beacon.raw(),
+        audio_probe,
+        audio_triggers,
+        ui_audit,
+        ui_hit_id,
+        initial_frame_hash,
+        frame_stats,
+        svg_snapshot,
+        svg_has_header,
+        svg_entity_markers,
+        playtest_report,
+        playtest_json,
+        world_summary_json,
+    }
+}
+
+priv fn fmt_f32(v: f32) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, v.to_f64(), 4u8)
+    out
+}
+
+priv fn fmt_hex64(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(18u64)
+    out.push_str("0x")
+    out.push_hex(v, 16u64, .Lower)
+    out.into_str_lossy()
+}
+
+priv fn join_str(items: [str], sep: str) -> str {
+    let v = Vec.with_capacity<str>(items.len())
+    for i in 0..items.len() {
+        v.push(items[i].clone())
+    }
+    std.text.join(v, sep)
+}
+
+priv fn format_report(r: ArenaResult) -> str {
+    let ready_list = join_str(r.on_ready_order.view_of(), " -> ")
+    let sched_list = join_str(r.schedule_order_names.view_of(), " -> ")
+    let svg_len = std.text.len(r.svg_snapshot)
+    let los_desc = match r.los_hit_raw {
+        .Some(raw) => {
+            let d = fmt_f32(r.los_hit_dist)
+            let is_chaser_a = raw == r.chaser_a_raw
+            "hit entity=${raw} (chaser_a=${is_chaser_a}, dist=${d})"
+        },
+        .None => "miss",
+    }
+    let ui_hit_desc = match r.ui_hit_id {
+        .Some(id) => "${id}",
+        .None => "none",
+    }
+    let rb_h0 = fmt_hex64(r.rollback_before_hash)
+    let rb_h1 = fmt_hex64(r.rollback_after_hash)
+    let audio_h = fmt_hex64(r.audio_probe.hash)
+    let peak = fmt_f32(r.audio_probe.peak_amplitude)
+    let rms = fmt_f32(r.audio_probe.rms)
+    let fhash0 = fmt_hex64(r.initial_frame_hash)
+    let fhash1 = fmt_hex64(r.frame_stats.frame_hash)
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("=== Vein v1.0.0 Arena Showcase (10/10 engine packages, 120 ticks @ 60Hz) ===\n")
+    out.push_str("Scene entities=${r.entity_count}, has_cycles=${r.has_cycles}\n")
+    out.push_str("OnReady (bottom-up): ${ready_list}\n")
+    out.push_str("Schedule (${r.schedule_wave_count} waves): ${sched_list}\n")
+    out.push_str("forbid_pair(StaticBody=${r.invariant_a}, DynamicBody=${r.invariant_b}) rejected=${r.invariant_rejected}\n")
+    out.push_str("Rollback: ${r.rollback_before_entities}->${r.rollback_during_entities}->${r.rollback_after_entities} (hash ${rb_h0}->${rb_h1}, structural_complete=${r.rollback_complete})\n")
+    out.push_str("Physics: ticks=${r.ticks_run}, broadphase_queries=${r.broadphase_queries}, broadphase_hits=${r.broadphase_hits}, contacts_resolved=${r.contacts_resolved}, all_finite=${r.bodies_finite}\n")
+    out.push_str("Raycast LOS (Player->ChaserA): ${los_desc}\n")
+    out.push_str("Audio PcmProbe: triggers=${r.audio_triggers}, frames=${r.audio_probe.frames}, peak=${peak}, rms=${rms}, clipped=${r.audio_probe.clipped_count}, silent=${r.audio_probe.silent}, hash=${audio_h}\n")
+    out.push_str("UI HUD (1280x720): nodes=${r.ui_audit.node_count}, issues=${r.ui_audit.issue_count()}, is_clean=${r.ui_audit.is_clean()}, hit_test(640,28)=${ui_hit_desc}\n")
+    out.push_str("Render: draw_calls=${r.frame_stats.draw_calls}, frame_hash=${fhash0}->${fhash1}, svg_bytes=${svg_len}, svg_header=${r.svg_has_header}, data_entity_markers=${r.svg_entity_markers}\n")
+    out.push_str("vein_playtest: ${r.playtest_json}\n")
+    out.push_str("vein_inspect: ${r.world_summary_json}")
+    out.into_str_lossy()
+}
+
+/// Entry point running the Vein v1.0.0 autonomous arena showcase over `StdioRenderer`.
+pub fn main() needs { std.sys.Stdio } {
+    provide { vein_app.StdioRenderer } {
+        let result = run_arena_sim()
+        let report = format_report(result)
+        vein_app.Renderer.submit_frame(TOTAL_TICKS, report)
+    }
+}

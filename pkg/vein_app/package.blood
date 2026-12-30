@@ -1,7 +1,7 @@
 /// vein_app: Application lifecycle, plugins, states, input, assets, and effect-typed services.
 Package {
     name: "vein_app"
-    version: "0.1.0"
+    version: "1.0.0"
     src: "."
     caps: [.Clock, .Fs, .Stdio]
     deps: [

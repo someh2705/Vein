@@ -1,7 +1,7 @@
 /// vein_physics: Pure SoA 2D physics, broadphase spatial hash, narrowphase contacts, and raycasting.
 Package {
     name: "vein_physics"
-    version: "0.5.0"
+    version: "1.0.0"
     src: "."
     caps: []
     deps: [

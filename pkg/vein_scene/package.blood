@@ -1,7 +1,7 @@
 /// vein_scene: Declarative, composable scene hierarchies with bottom-up OnReady triggers.
 Package {
     name: "vein_scene"
-    version: "0.1.0"
+    version: "1.0.0"
     src: "."
     caps: []
     deps: [

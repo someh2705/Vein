@@ -74,7 +74,7 @@ priv fn must_as_str(c: std.json.Cursor) -> str {
 }
 
 test "version string" {
-    assert version() == "0.1.0"
+    assert version() == "1.0.0"
 }
 
 test "escape_json_string handles specials and control bytes" {

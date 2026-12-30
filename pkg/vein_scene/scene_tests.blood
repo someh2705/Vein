@@ -10,7 +10,7 @@ priv fn pos_of_entity(items: [vein_ecs.Entity], target: vein_ecs.Entity) -> Opti
 }
 
 test "version string" {
-    assert version() == "0.1.0"
+    assert version() == "1.0.0"
 }
 
 test "scene node builders and count" {

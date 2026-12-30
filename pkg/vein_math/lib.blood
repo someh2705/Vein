@@ -7,4 +7,4 @@ namespace vein_math
 // - transform.blood: Transform, GlobalTransform, SoA 2D types, batch integration
 
 /// Version string for vein_math.
-pub fn version() -> str { "0.1.0" }
+pub fn version() -> str { "1.0.0" }

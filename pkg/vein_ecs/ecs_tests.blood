@@ -20,7 +20,7 @@ priv fn noop_observer(ev: LifecycleEvent) {
 }
 
 test "version string" {
-    assert version() == "0.1.0"
+    assert version() == "1.0.0"
 }
 
 test "entity invalid and raw roundtrip" {

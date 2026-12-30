@@ -12,6 +12,7 @@ Workspace {
         "pkg/vein_audio",
         "pkg/vein_playtest",
         "examples/orbit_sim",
+        "examples/vein_arena",
     ]
     toolchain: "0.0.28"
 }
