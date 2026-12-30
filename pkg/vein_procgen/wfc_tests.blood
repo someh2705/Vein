@@ -1,0 +1,131 @@
+namespace vein_procgen
+
+priv fn make_biome_rules() -> WfcRules {
+    // 0 = water, 1 = sand, 2 = grass (water and grass may never touch directly).
+    WfcRules.new(3u8)
+        .with_weight(0u8, 2u32)
+        .with_weight(1u8, 3u32)
+        .with_weight(2u8, 2u32)
+        .allow_all_pairs(0u8, 0u8)
+        .allow_all_pairs(0u8, 1u8)
+        .allow_all_pairs(1u8, 1u8)
+        .allow_all_pairs(1u8, 2u8)
+        .allow_all_pairs(2u8, 2u8)
+}
+
+test "wfc rules register symmetric adjacency and reject oob tiles" {
+    let rules = WfcRules.new(2u8)
+        .allow(0u8, .East, 1u8)
+        .allow(0u8, .North, 5u8)
+        .with_weight(9u8, 4u32)
+
+    assert rules.is_allowed(0u8, .East, 1u8)
+    assert rules.is_allowed(1u8, .West, 0u8)
+    assert !rules.is_allowed(0u8, .North, 1u8)
+    assert !rules.is_allowed(0u8, .West, 1u8)
+    assert !rules.is_allowed(0u8, .East, 2u8)
+}
+
+test "wfc solves checkerboard deterministically" {
+    let rules = WfcRules.new(2u8).allow_all_pairs(0u8, 1u8)
+    let r1 = solve_wfc(42u64, 6u32, 6u32, rules)
+    let r2 = solve_wfc(42u64, 6u32, 6u32, rules)
+
+    assert r1.solved
+    assert r2.solved
+    assert r1.contradictions == 0u32
+    assert r1.attempts == 1u32
+    assert r1.grid.is_valid(rules)
+
+    for y in 0..6u32 {
+        for x in 0..6u32 {
+            assert r1.grid.get(x, y) == r2.grid.get(x, y)
+            if x + 1u32 < 6u32 {
+                assert r1.grid.get(x, y) != r1.grid.get(x + 1u32, y)
+            }
+            if y + 1u32 < 6u32 {
+                assert r1.grid.get(x, y) != r1.grid.get(x, y + 1u32)
+            }
+        }
+    }
+    assert r1.grid.get(6u32, 0u32) is .None
+}
+
+test "wfc solves biome gradient with sand buffer between water and grass" {
+    let rules = make_biome_rules()
+    let res = solve_wfc(1337u64, 10u32, 8u32, rules)
+    assert res.solved
+    assert res.grid.is_valid(rules)
+
+    for y in 0..8u32 {
+        for x in 0..10u32 {
+            let cur = res.grid.get(x, y)
+            if x + 1u32 < 10u32 {
+                let east = res.grid.get(x + 1u32, y)
+                let bad = (cur is .Some(0u8) && east is .Some(2u8))
+                    || (cur is .Some(2u8) && east is .Some(0u8))
+                assert !bad
+            }
+            if y + 1u32 < 8u32 {
+                let south = res.grid.get(x, y + 1u32)
+                let bad = (cur is .Some(0u8) && south is .Some(2u8))
+                    || (cur is .Some(2u8) && south is .Some(0u8))
+                assert !bad
+            }
+        }
+    }
+}
+
+test "wfc handles impossible rules zero dimensions and single cell" {
+    let empty_rules = WfcRules.new(2u8)
+    let impossible = solve_wfc(1u64, 2u32, 1u32, empty_rules)
+    assert !impossible.solved
+    assert impossible.contradictions >= 1u32
+
+    let single = solve_wfc(1u64, 1u32, 1u32, empty_rules)
+    assert single.solved
+    assert single.grid.is_valid(empty_rules)
+
+    let biome = make_biome_rules()
+    let zero_w = solve_wfc(1u64, 0u32, 4u32, biome)
+    let zero_h = solve_wfc(1u64, 4u32, 0u32, biome)
+    let zero_t = solve_wfc(1u64, 4u32, 4u32, WfcRules.new(0u8))
+    let zero_weights = solve_wfc(
+        1u64,
+        2u32,
+        2u32,
+        WfcRules.new(1u8).with_weight(0u8, 0u32).allow_all_pairs(0u8, 0u8),
+    )
+    assert !zero_w.solved
+    assert !zero_h.solved
+    assert !zero_t.solved
+    assert !zero_weights.solved
+}
+
+test "property: solved wfc grids always satisfy all adjacency rules" (seed: u64, mut random: std.Tape) {
+    let w = random.uint_span(2, 8).to_u32()
+    let h = random.uint_span(2, 8).to_u32()
+    let tile_count = random.uint_span(2, 5).to_u8()
+    let rules = WfcRules.new(tile_count)
+
+    for a in 0..tile_count.to_u64() {
+        let weight = random.uint_span(1, 5).to_u32()
+        rules = (move rules).with_weight(a.to_u8(), weight)
+        for b in a..tile_count.to_u64() {
+            if random.uint_span(0, 1) == 1u64 {
+                rules = (move rules).allow_all_pairs(a.to_u8(), b.to_u8())
+            }
+        }
+    }
+
+    let res = solve_wfc(seed, w, h, rules)
+    assert res.attempts >= 1u32
+    if res.solved {
+        assert res.grid.width == w
+        assert res.grid.height == h
+        assert res.grid.is_valid(rules)
+    } else {
+        assert res.contradictions >= 1u32
+        assert res.attempts == MAX_WFC_ATTEMPTS
+    }
+}

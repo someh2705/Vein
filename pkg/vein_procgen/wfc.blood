@@ -1,0 +1,421 @@
+namespace vein_procgen
+
+priv const MAX_WFC_TILES: u8 = 64u8
+priv const MAX_WFC_ATTEMPTS: u32 = 16u32
+
+/// Cardinal neighbor direction for 2D Wave Function Collapse adjacency rules.
+@derive(Copy, Eq, Show)
+pub enum WfcDir {
+    North,
+    East,
+    South,
+    West,
+}
+
+priv fn wfc_dir_index(dir: WfcDir) -> u64 {
+    match dir {
+        .North => 0u64,
+        .East => 1u64,
+        .South => 2u64,
+        .West => 3u64,
+    }
+}
+
+priv fn wfc_dir_from_index(idx: u64) -> WfcDir {
+    if idx == 0u64 {
+        .North
+    } else if idx == 1u64 {
+        .East
+    } else if idx == 2u64 {
+        .South
+    } else {
+        .West
+    }
+}
+
+priv fn wfc_opposite(dir: WfcDir) -> WfcDir {
+    match dir {
+        .North => .South,
+        .East => .West,
+        .South => .North,
+        .West => .East,
+    }
+}
+
+priv fn popcount_u64(mask: u64) -> u32 {
+    let v = mask
+    let count = 0u32
+    while v != 0u64 {
+        v = v & (v - 1u64)
+        count = count + 1u32
+    }
+    count
+}
+
+priv fn first_bit_u64(mask: u64) -> u8 {
+    let v = mask
+    let idx = 0u8
+    while v != 0u64 && (v & 1u64) == 0u64 {
+        v = v >> 1u64
+        idx = idx + 1u8
+    }
+    idx
+}
+
+priv fn adj_index(tile: u8, dir: WfcDir) -> u64 {
+    tile.to_u64() * 4u64 + wfc_dir_index(dir)
+}
+
+/// Symmetric adjacency and weight table for up to 64 tiles (`0..tile_count`).
+pub struct WfcRules {
+    pub tile_count: u8,
+    priv weights: Vec<u32>,
+    priv adj: Vec<u64>,
+}
+
+/// Creates an empty ruleset for `tile_count` tiles (clamped to `64`), each with default weight `1`.
+pub fn WfcRules.new(tile_count: u8) -> WfcRules {
+    let count = if tile_count > MAX_WFC_TILES {
+        MAX_WFC_TILES
+    } else {
+        tile_count
+    }
+    let weights = Vec.with_capacity<u32>(count.to_u64())
+    for _ in 0..count.to_u64() {
+        weights.push(1u32)
+    }
+    let adj_len = count.to_u64() * 4u64
+    let adj = Vec.with_capacity<u64>(adj_len)
+    for _ in 0..adj_len {
+        adj.push(0u64)
+    }
+    WfcRules {
+        tile_count: count,
+        weights: move weights,
+        adj: move adj,
+    }
+}
+
+/// Sets the selection weight for `tile` (no-op if `tile >= tile_count`).
+pub fn WfcRules.with_weight(move rules: WfcRules, tile: u8, weight: u32) -> WfcRules {
+    if tile < rules.tile_count {
+        rules.weights[tile.to_u64()] = weight
+    }
+    rules
+}
+
+/// Allows tile `b` to appear adjacent to tile `a` in direction `dir` (symmetrically registers `a` opposite `b`).
+pub fn WfcRules.allow(move rules: WfcRules, a: u8, dir: WfcDir, b: u8) -> WfcRules {
+    if a >= rules.tile_count || b >= rules.tile_count {
+        return rules
+    }
+    let ai = adj_index(a, dir)
+    rules.adj[ai] = rules.adj[ai] | (1u64 << b.to_u64())
+    let bi = adj_index(b, wfc_opposite(dir))
+    rules.adj[bi] = rules.adj[bi] | (1u64 << a.to_u64())
+    rules
+}
+
+/// Allows tiles `a` and `b` to be adjacent in all 4 cardinal directions (both ways).
+pub fn WfcRules.allow_all_pairs(move rules: WfcRules, a: u8, b: u8) -> WfcRules {
+    let r = (move rules).allow(a, .North, b)
+    r = (move r).allow(a, .East, b)
+    r = (move r).allow(a, .South, b)
+    (move r).allow(a, .West, b)
+}
+
+/// Returns `true` when tile `b` is allowed immediately `dir` of tile `a`.
+pub fn WfcRules.is_allowed(rules: WfcRules, a: u8, dir: WfcDir, b: u8) -> bool {
+    if a >= rules.tile_count || b >= rules.tile_count {
+        return false
+    }
+    let mask = rules.adj[adj_index(a, dir)]
+    (mask & (1u64 << b.to_u64())) != 0u64
+}
+
+/// Resolved 2D tile grid returned by `solve_wfc`.
+pub struct WfcGrid {
+    pub width: u32,
+    pub height: u32,
+    priv tiles: Vec<u8>,
+}
+
+priv fn empty_wfc_grid() -> WfcGrid {
+    WfcGrid {
+        width: 0u32,
+        height: 0u32,
+        tiles: Vec.new<u8>(),
+    }
+}
+
+/// Returns the tile ID at `(x, y)`, or `.None` when out of bounds.
+pub fn WfcGrid.get(grid: WfcGrid, x: u32, y: u32) -> Option<u8> {
+    if x >= grid.width || y >= grid.height {
+        return .None
+    }
+    .Some(grid.tiles[y.to_u64() * grid.width.to_u64() + x.to_u64()])
+}
+
+/// Returns `true` when all cells are in `0..rules.tile_count` and every adjacent pair satisfies `rules`.
+pub fn WfcGrid.is_valid(grid: WfcGrid, rules: WfcRules) -> bool {
+    if grid.tiles.len() != grid.width.to_u64() * grid.height.to_u64() {
+        return false
+    }
+    for y in 0..grid.height {
+        for x in 0..grid.width {
+            let idx = y.to_u64() * grid.width.to_u64() + x.to_u64()
+            let t = grid.tiles[idx]
+            if t >= rules.tile_count {
+                return false
+            }
+            if x + 1u32 < grid.width {
+                let east = grid.tiles[idx + 1u64]
+                if !rules.is_allowed(t, .East, east) {
+                    return false
+                }
+            }
+            if y + 1u32 < grid.height {
+                let south = grid.tiles[idx + grid.width.to_u64()]
+                if !rules.is_allowed(t, .South, south) {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Outcome of a deterministic `solve_wfc` run.
+pub struct WfcResult {
+    pub solved: bool,
+    pub grid: WfcGrid,
+    pub attempts: u32,
+    pub contradictions: u32,
+}
+
+priv fn initial_tile_mask(rules: WfcRules) -> u64 {
+    let mask = 0u64
+    for t in 0..rules.tile_count.to_u64() {
+        if rules.weights[t] > 0u32 {
+            mask = mask | (1u64 << t)
+        }
+    }
+    mask
+}
+
+priv fn pick_tile_weighted(mut rng: Prng, rules: WfcRules, domain: u64) -> u8 {
+    let total = 0u64
+    for t in 0..rules.tile_count.to_u64() {
+        if (domain & (1u64 << t)) != 0u64 {
+            total = total + rules.weights[t].to_u64()
+        }
+    }
+    if total == 0u64 {
+        return first_bit_u64(domain)
+    }
+    let target = rng.next_u64() % total
+    let acc = 0u64
+    for t in 0..rules.tile_count.to_u64() {
+        if (domain & (1u64 << t)) != 0u64 {
+            let w = rules.weights[t].to_u64()
+            acc = acc + w
+            if target < acc {
+                return t.to_u8()
+            }
+        }
+    }
+    first_bit_u64(domain)
+}
+
+priv fn allowed_neighbor_mask(rules: WfcRules, source_domain: u64, dir: WfcDir) -> u64 {
+    let allowed = 0u64
+    let dir_off = wfc_dir_index(dir)
+    for t in 0..rules.tile_count.to_u64() {
+        if (source_domain & (1u64 << t)) != 0u64 {
+            allowed = allowed | rules.adj[t * 4u64 + dir_off]
+        }
+    }
+    allowed
+}
+
+priv fn neighbor_index(x: u32, y: u32, width: u32, height: u32, dir: WfcDir) -> Option<u64> {
+    match dir {
+        .North => {
+            if y == 0u32 {
+                .None
+            } else {
+                .Some((y - 1u32).to_u64() * width.to_u64() + x.to_u64())
+            }
+        }
+        .East => {
+            if x + 1u32 >= width {
+                .None
+            } else {
+                .Some(y.to_u64() * width.to_u64() + (x + 1u32).to_u64())
+            }
+        }
+        .South => {
+            if y + 1u32 >= height {
+                .None
+            } else {
+                .Some((y + 1u32).to_u64() * width.to_u64() + x.to_u64())
+            }
+        }
+        .West => {
+            if x == 0u32 {
+                .None
+            } else {
+                .Some(y.to_u64() * width.to_u64() + (x - 1u32).to_u64())
+            }
+        }
+    }
+}
+
+priv fn propagate(
+    width: u32,
+    height: u32,
+    rules: WfcRules,
+    mut domains: Vec<u64>,
+    mut in_queue: Vec<u8>,
+    mut queue: Vec<u64>,
+) -> bool {
+    let head = 0u64
+    while head < queue.len() {
+        let ci = queue[head]
+        head = head + 1u64
+        in_queue[ci] = 0u8
+        let cx = (ci % width.to_u64()).to_u32()
+        let cy = (ci / width.to_u64()).to_u32()
+        let src_dom = domains[ci]
+        for di in 0..4u64 {
+            let dir = wfc_dir_from_index(di)
+            let maybe_ni = neighbor_index(cx, cy, width, height, dir)
+            match maybe_ni {
+                .Some(ni) => {
+                    let allowed = allowed_neighbor_mask(rules, src_dom, dir)
+                    let cur = domains[ni]
+                    let next = cur & allowed
+                    if next == 0u64 {
+                        return false
+                    }
+                    if next != cur {
+                        domains[ni] = next
+                        if in_queue[ni] == 0u8 {
+                            in_queue[ni] = 1u8
+                            queue.push(ni)
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    true
+}
+
+/// Runs a deterministic 2D Wave Function Collapse solver using `Prng` and AC-3 propagation.
+///
+/// Retries up to 16 times on contradiction. Whenever `result.solved` is `true`,
+/// `result.grid.is_valid(rules)` holds for every adjacent tile pair.
+pub fn solve_wfc(seed: u64, width: u32, height: u32, rules: WfcRules) -> WfcResult {
+    if width == 0u32 || height == 0u32 || rules.tile_count == 0u8 {
+        return WfcResult {
+            solved: false,
+            grid: empty_wfc_grid(),
+            attempts: 0u32,
+            contradictions: 0u32,
+        }
+    }
+    let init_mask = initial_tile_mask(rules)
+    if init_mask == 0u64 {
+        return WfcResult {
+            solved: false,
+            grid: empty_wfc_grid(),
+            attempts: 0u32,
+            contradictions: 0u32,
+        }
+    }
+
+    let cell_count = width.to_u64() * height.to_u64()
+    let rng = Prng.new(seed)
+    let contradictions = 0u32
+
+    for attempt in 1..(MAX_WFC_ATTEMPTS + 1u32) {
+        let domains = Vec.with_capacity<u64>(cell_count)
+        let in_queue = Vec.with_capacity<u8>(cell_count)
+        let queue = Vec.with_capacity<u64>(cell_count)
+        for i in 0..cell_count {
+            domains.push(init_mask)
+            in_queue.push(1u8)
+            queue.push(i)
+        }
+
+        let ok = propagate(width, height, rules, mut domains, mut in_queue, mut queue)
+        if !ok {
+            contradictions = contradictions + 1u32
+            continue
+        }
+
+        let failed = false
+        while true {
+            let best_idx = 0u64
+            let best_entropy = 65u32
+            let ties = 0u64
+            for i in 0..cell_count {
+                let ent = popcount_u64(domains[i])
+                if ent > 1u32 {
+                    if ent < best_entropy {
+                        best_entropy = ent
+                        best_idx = i
+                        ties = 1u64
+                    } else if ent == best_entropy {
+                        ties = ties + 1u64
+                        if rng.next_u64() % ties == 0u64 {
+                            best_idx = i
+                        }
+                    }
+                }
+            }
+
+            if ties == 0u64 {
+                break
+            }
+
+            let chosen = pick_tile_weighted(mut rng, rules, domains[best_idx])
+            domains[best_idx] = 1u64 << chosen.to_u64()
+
+            let p_queue = Vec.new<u64>()
+            in_queue[best_idx] = 1u8
+            p_queue.push(best_idx)
+            if !propagate(width, height, rules, mut domains, mut in_queue, mut p_queue) {
+                contradictions = contradictions + 1u32
+                failed = true
+                break
+            }
+        }
+
+        if !failed {
+            let tiles = Vec.with_capacity<u8>(cell_count)
+            for i in 0..cell_count {
+                tiles.push(first_bit_u64(domains[i]))
+            }
+            return WfcResult {
+                solved: true,
+                grid: WfcGrid {
+                    width,
+                    height,
+                    tiles: move tiles,
+                },
+                attempts: attempt,
+                contradictions,
+            }
+        }
+    }
+
+    WfcResult {
+        solved: false,
+        grid: empty_wfc_grid(),
+        attempts: MAX_WFC_ATTEMPTS,
+        contradictions,
+    }
+}
