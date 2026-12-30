@@ -79,7 +79,11 @@ test "camera_rig trauma clamping deterministic shake and linear decay" {
     assert std.f32.abs(cam_a.y - rig.y) <= rig.shake_max_offset + 0.001f32
 
     // Quadratic scaling: half trauma yields one quarter the offset at the same shake_time.
-    let rig_half = rig
+    let rig_half = CameraRig2D.new(400.0f32, 300.0f32)
+    rig_half.x = rig.x
+    rig_half.y = rig.y
+    rig_half.shake_time = rig.shake_time
+    rig_half.shake_max_offset = rig.shake_max_offset
     rig_half.trauma = 0.5f32
     let cam_half = rig_half.to_camera2d()
     assert approx_eq(cam_half.x - rig_half.x, (cam_a.x - rig.x) * 0.25f32, 0.001f32)

@@ -63,7 +63,7 @@ priv fn rig_clamp_axis(
 
 /// Pure, Zero-RC 2D camera rig with deadzone tracking, critically-damped spring follow,
 /// deterministic trigonometric screen shake, and world-bounds viewport clamping.
-@derive(Copy, Show)
+@derive(Show)
 pub struct CameraRig2D {
     pub x: f32,
     pub y: f32,
