@@ -1,0 +1,953 @@
+namespace vein_physics
+
+/// Sentinel index representing no parent/child/free-list link inside `Bvh2D`.
+priv const BVH2D_NULL: u64 = std.u64.MAX
+/// Epsilon for guarding degenerate ray directions and parallel slab checks.
+priv const BVH2D_EPS: f32 = 1.0e-12f32
+/// Safe upper bound for finite coordinates and perimeters to prevent `inf - inf = NaN` in SAH math.
+priv const BVH2D_SAFE_COORD: f32 = 1.0e15f32
+
+/// Axis-aligned 2D bounding box stored in `Bvh2D` nodes.
+@derive(Copy, Show)
+pub struct Aabb2D {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+@derive(Copy)
+priv struct BvhNode2D {
+    bounds: Aabb2D,
+    parent: u64,
+    child1: u64,
+    child2: u64,
+    user_data: u64,
+    height: i32,
+    alive: bool,
+}
+
+@derive(Copy)
+priv struct BvhCostItem2D {
+    node: u64,
+    inherited_cost: f32,
+    lower_bound: f32,
+}
+
+@derive(Copy)
+priv struct BvhRayHit2D {
+    t: f32,
+    user_data: u64,
+}
+
+@derive(Copy)
+priv struct BvhNodePair2D {
+    a: u64,
+    b: u64,
+}
+
+/// Dynamic 2D AABB tree broadphase backed by a flat node pool and intrusive free-list.
+///
+/// Uses fat AABBs for low-churn tree updates alongside a parallel `tight_bounds` array for
+/// exact leaf queries and raycasts (zero phantom hits on the fat margin). Employs min-heap
+/// perimeter-SAH branch-and-bound insertion, AVL-style balance rotations, single dual-tree
+/// `query_pairs` self-traversal, and worst-case `O(k log k)` heapsort.
+pub struct Bvh2D {
+    pub fat_margin: f32,
+    priv nodes: Vec<BvhNode2D>,
+    priv tight_bounds: Vec<Aabb2D>,
+    priv cost_heap: Vec<BvhCostItem2D>,
+    priv root: u64,
+    priv free_list: u64,
+    priv leaf_count: u64,
+}
+
+priv fn bvh_clean_f32(v: f32) -> f32 {
+    if !std.f32.is_finite(v) {
+        return 0.0f32
+    }
+    std.f32.clamp(v, -BVH2D_SAFE_COORD, BVH2D_SAFE_COORD)
+}
+
+priv fn bvh_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || v <= 0.0f32 {
+        return 0.0f32
+    }
+    std.f32.min(v, BVH2D_SAFE_COORD)
+}
+
+/// Creates a normalized `Aabb2D` (orders `min <= max`; non-finite becomes `0.0`, clamped finite).
+pub fn Aabb2D.new(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Aabb2D {
+    let ax = bvh_clean_f32(min_x)
+    let ay = bvh_clean_f32(min_y)
+    let bx = bvh_clean_f32(max_x)
+    let by = bvh_clean_f32(max_y)
+    Aabb2D {
+        min_x: std.f32.min(ax, bx),
+        min_y: std.f32.min(ay, by),
+        max_x: std.f32.max(ax, bx),
+        max_y: std.f32.max(ay, by),
+    }
+}
+
+/// Creates an `Aabb2D` from center `(cx, cy)` and non-negative half-extents `(hx, hy)`.
+pub fn Aabb2D.from_center_half(cx: f32, cy: f32, hx: f32, hy: f32) -> Aabb2D {
+    let c_x = bvh_clean_f32(cx)
+    let c_y = bvh_clean_f32(cy)
+    let h_x = bvh_nonneg(hx)
+    let h_y = bvh_nonneg(hy)
+    Aabb2D {
+        min_x: bvh_clean_f32(c_x - h_x),
+        min_y: bvh_clean_f32(c_y - h_y),
+        max_x: bvh_clean_f32(c_x + h_x),
+        max_y: bvh_clean_f32(c_y + h_y),
+    }
+}
+
+/// Returns `true` when `a` and `b` overlap inclusively (conservative broadphase test).
+pub fn Aabb2D.overlaps(a: Aabb2D, b: Aabb2D) -> bool {
+    a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y
+}
+
+/// Returns `true` when `outer` completely encloses `inner`.
+pub fn Aabb2D.contains(outer: Aabb2D, inner: Aabb2D) -> bool {
+    outer.min_x <= inner.min_x
+        && outer.min_y <= inner.min_y
+        && outer.max_x >= inner.max_x
+        && outer.max_y >= inner.max_y
+}
+
+/// Returns the tight bounding box enclosing both `a` and `b`.
+pub fn Aabb2D.union(a: Aabb2D, b: Aabb2D) -> Aabb2D {
+    Aabb2D {
+        min_x: std.f32.min(a.min_x, b.min_x),
+        min_y: std.f32.min(a.min_y, b.min_y),
+        max_x: std.f32.max(a.max_x, b.max_x),
+        max_y: std.f32.max(a.max_y, b.max_y),
+    }
+}
+
+/// Returns the finite perimeter `2 * (width + height)` used as the 2D SAH cost metric.
+pub fn Aabb2D.perimeter(a: Aabb2D) -> f32 {
+    let wx = a.max_x - a.min_x
+    let wy = a.max_y - a.min_y
+    let p = 2.0f32 * (wx + wy)
+    if std.f32.is_finite(p) && p >= 0.0f32 { p } else { 4.0f32 * BVH2D_SAFE_COORD }
+}
+
+/// Expands `a` outward on all sides by non-negative `margin`, clamped to finite bounds.
+pub fn Aabb2D.fatten(a: Aabb2D, margin: f32) -> Aabb2D {
+    let m = bvh_nonneg(margin)
+    Aabb2D {
+        min_x: bvh_clean_f32(a.min_x - m),
+        min_y: bvh_clean_f32(a.min_y - m),
+        max_x: bvh_clean_f32(a.max_x + m),
+        max_y: bvh_clean_f32(a.max_y + m),
+    }
+}
+
+priv fn bvh_is_leaf(node: BvhNode2D) -> bool {
+    node.child1 == BVH2D_NULL
+}
+
+priv fn bvh_max_i32(a: i32, b: i32) -> i32 {
+    if a >= b { a } else { b }
+}
+
+priv fn bvh_zero_aabb() -> Aabb2D {
+    Aabb2D { min_x: 0.0f32, min_y: 0.0f32, max_x: 0.0f32, max_y: 0.0f32 }
+}
+
+priv fn bvh_empty_node() -> BvhNode2D {
+    BvhNode2D {
+        bounds: bvh_zero_aabb(),
+        parent: BVH2D_NULL,
+        child1: BVH2D_NULL,
+        child2: BVH2D_NULL,
+        user_data: 0u64,
+        height: -1i32,
+        alive: false,
+    }
+}
+
+/// Creates an empty `Bvh2D` with the given fat-AABB margin (negative/non-finite -> `0.0`).
+pub fn Bvh2D.new(fat_margin: f32) -> Bvh2D {
+    Bvh2D {
+        fat_margin: bvh_nonneg(fat_margin),
+        nodes: Vec.new<BvhNode2D>(),
+        tight_bounds: Vec.new<Aabb2D>(),
+        cost_heap: Vec.new<BvhCostItem2D>(),
+        root: BVH2D_NULL,
+        free_list: BVH2D_NULL,
+        leaf_count: 0u64,
+    }
+}
+
+/// Returns the number of live leaf proxies stored in `tree`.
+pub fn Bvh2D.leaf_count(tree: Bvh2D) -> u64 {
+    tree.leaf_count
+}
+
+/// Returns the fat `Aabb2D` stored for live leaf `node_id`, or `.None` if invalid.
+pub fn Bvh2D.leaf_bounds(tree: Bvh2D, node_id: u64) -> Option<Aabb2D> {
+    if node_id >= tree.nodes.len() {
+        return .None
+    }
+    let n = tree.nodes[node_id]
+    if !n.alive || !bvh_is_leaf(n) {
+        return .None
+    }
+    .Some(n.bounds)
+}
+
+/// Returns the exact tight `Aabb2D` stored for live leaf `node_id`, or `.None` if invalid.
+pub fn Bvh2D.tight_bounds_of(tree: Bvh2D, node_id: u64) -> Option<Aabb2D> {
+    if node_id >= tree.nodes.len() {
+        return .None
+    }
+    let n = tree.nodes[node_id]
+    if !n.alive || !bvh_is_leaf(n) {
+        return .None
+    }
+    .Some(tree.tight_bounds[node_id])
+}
+
+/// Returns the root height (`-1` when empty, `0` for a single leaf).
+pub fn Bvh2D.height(tree: Bvh2D) -> i32 {
+    if tree.root == BVH2D_NULL { -1i32 } else { tree.nodes[tree.root].height }
+}
+
+/// Verifies that every alive internal node satisfies the AVL balance invariant `|h(c1) - h(c2)| <= 1`.
+pub fn Bvh2D.is_balanced(tree: Bvh2D) -> bool {
+    for i in 0u64..tree.nodes.len() {
+        let n = tree.nodes[i]
+        if !n.alive || bvh_is_leaf(n) {
+            continue
+        }
+        let h1 = tree.nodes[n.child1].height
+        let h2 = tree.nodes[n.child2].height
+        let diff = if h1 >= h2 { h1 - h2 } else { h2 - h1 }
+        if diff > 1i32 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn bvh_alloc_node(mut tree: Bvh2D) -> u64 {
+    if tree.free_list != BVH2D_NULL {
+        let id = tree.free_list
+        tree.free_list = tree.nodes[id].parent
+        tree.nodes[id] = bvh_empty_node()
+        tree.tight_bounds[id] = bvh_zero_aabb()
+        return id
+    }
+    let id = tree.nodes.len()
+    tree.nodes.push(bvh_empty_node())
+    tree.tight_bounds.push(bvh_zero_aabb())
+    id
+}
+
+priv fn bvh_free_node(mut tree: Bvh2D, id: u64) {
+    tree.nodes[id] = BvhNode2D {
+        bounds: bvh_zero_aabb(),
+        parent: tree.free_list,
+        child1: BVH2D_NULL,
+        child2: BVH2D_NULL,
+        user_data: 0u64,
+        height: -1i32,
+        alive: false,
+    }
+    tree.tight_bounds[id] = bvh_zero_aabb()
+    tree.free_list = id
+}
+
+priv fn bvh_balance(mut tree: Bvh2D, idx_a: u64) -> (u64, bool) {
+    let a = tree.nodes[idx_a]
+    if bvh_is_leaf(a) || a.height < 2i32 {
+        return (idx_a, false)
+    }
+    let idx_b = a.child1
+    let idx_c = a.child2
+    let b = tree.nodes[idx_b]
+    let c = tree.nodes[idx_c]
+    let balance = c.height - b.height
+
+    if balance > 1i32 {
+        let idx_f = c.child1
+        let idx_g = c.child2
+        let f = tree.nodes[idx_f]
+        let g = tree.nodes[idx_g]
+
+        tree.nodes[idx_c].child1 = idx_a
+        tree.nodes[idx_c].parent = a.parent
+        tree.nodes[idx_a].parent = idx_c
+        let cp = tree.nodes[idx_c].parent
+        if cp != BVH2D_NULL {
+            if tree.nodes[cp].child1 == idx_a {
+                tree.nodes[cp].child1 = idx_c
+            } else {
+                tree.nodes[cp].child2 = idx_c
+            }
+        } else {
+            tree.root = idx_c
+        }
+
+        if f.height > g.height {
+            tree.nodes[idx_c].child2 = idx_f
+            tree.nodes[idx_a].child2 = idx_g
+            tree.nodes[idx_g].parent = idx_a
+            tree.nodes[idx_a].bounds = Aabb2D.union(b.bounds, g.bounds)
+            tree.nodes[idx_c].bounds = Aabb2D.union(tree.nodes[idx_a].bounds, f.bounds)
+            tree.nodes[idx_a].height = 1i32 + bvh_max_i32(b.height, g.height)
+            tree.nodes[idx_c].height = 1i32 + bvh_max_i32(tree.nodes[idx_a].height, f.height)
+        } else {
+            tree.nodes[idx_c].child2 = idx_g
+            tree.nodes[idx_a].child2 = idx_f
+            tree.nodes[idx_f].parent = idx_a
+            tree.nodes[idx_a].bounds = Aabb2D.union(b.bounds, f.bounds)
+            tree.nodes[idx_c].bounds = Aabb2D.union(tree.nodes[idx_a].bounds, g.bounds)
+            tree.nodes[idx_a].height = 1i32 + bvh_max_i32(b.height, f.height)
+            tree.nodes[idx_c].height = 1i32 + bvh_max_i32(tree.nodes[idx_a].height, g.height)
+        }
+        return (idx_c, true)
+    }
+
+    if balance < -1i32 {
+        let idx_d = b.child1
+        let idx_e = b.child2
+        let d = tree.nodes[idx_d]
+        let e = tree.nodes[idx_e]
+
+        tree.nodes[idx_b].child1 = idx_a
+        tree.nodes[idx_b].parent = a.parent
+        tree.nodes[idx_a].parent = idx_b
+        let bp = tree.nodes[idx_b].parent
+        if bp != BVH2D_NULL {
+            if tree.nodes[bp].child1 == idx_a {
+                tree.nodes[bp].child1 = idx_b
+            } else {
+                tree.nodes[bp].child2 = idx_b
+            }
+        } else {
+            tree.root = idx_b
+        }
+
+        if d.height > e.height {
+            tree.nodes[idx_b].child2 = idx_d
+            tree.nodes[idx_a].child1 = idx_e
+            tree.nodes[idx_e].parent = idx_a
+            tree.nodes[idx_a].bounds = Aabb2D.union(c.bounds, e.bounds)
+            tree.nodes[idx_b].bounds = Aabb2D.union(tree.nodes[idx_a].bounds, d.bounds)
+            tree.nodes[idx_a].height = 1i32 + bvh_max_i32(c.height, e.height)
+            tree.nodes[idx_b].height = 1i32 + bvh_max_i32(tree.nodes[idx_a].height, d.height)
+        } else {
+            tree.nodes[idx_b].child2 = idx_e
+            tree.nodes[idx_a].child1 = idx_d
+            tree.nodes[idx_d].parent = idx_a
+            tree.nodes[idx_a].bounds = Aabb2D.union(c.bounds, d.bounds)
+            tree.nodes[idx_b].bounds = Aabb2D.union(tree.nodes[idx_a].bounds, e.bounds)
+            tree.nodes[idx_a].height = 1i32 + bvh_max_i32(c.height, d.height)
+            tree.nodes[idx_b].height = 1i32 + bvh_max_i32(tree.nodes[idx_a].height, e.height)
+        }
+        return (idx_b, true)
+    }
+
+    (idx_a, false)
+}
+
+priv fn bvh_sync_ancestors(mut tree: Bvh2D, start: u64) {
+    let idx = start
+    while idx != BVH2D_NULL {
+        let (next_idx, rotated) = bvh_balance(mut tree, idx)
+        if !rotated {
+            let c1 = tree.nodes[next_idx].child1
+            let c2 = tree.nodes[next_idx].child2
+            tree.nodes[next_idx].height = 1i32 + bvh_max_i32(tree.nodes[c1].height, tree.nodes[c2].height)
+            tree.nodes[next_idx].bounds = Aabb2D.union(tree.nodes[c1].bounds, tree.nodes[c2].bounds)
+            idx = tree.nodes[next_idx].parent
+        }
+    }
+}
+
+priv fn cost_heap_push(mut heap: Vec<BvhCostItem2D>, item: BvhCostItem2D) {
+    let pos = heap.len()
+    heap.push(item)
+    while pos > 0u64 {
+        let parent = (pos - 1u64) / 2u64
+        if heap[pos].lower_bound < heap[parent].lower_bound {
+            let tmp = heap[parent]
+            heap[parent] = heap[pos]
+            heap[pos] = tmp
+            pos = parent
+        } else {
+            break
+        }
+    }
+}
+
+priv fn cost_heap_pop(mut heap: Vec<BvhCostItem2D>) -> BvhCostItem2D {
+    let top = heap[0u64]
+    let last_idx = heap.len() - 1u64
+    let last = heap.pop() ?? top
+    if last_idx == 0u64 {
+        return top
+    }
+    heap[0u64] = last
+    let n = heap.len()
+    let pos = 0u64
+    while true {
+        let left = pos * 2u64 + 1u64
+        if left >= n {
+            break
+        }
+        let best = if left + 1u64 < n && heap[left + 1u64].lower_bound < heap[left].lower_bound {
+            left + 1u64
+        } else {
+            left
+        }
+        if heap[best].lower_bound < heap[pos].lower_bound {
+            let tmp = heap[pos]
+            heap[pos] = heap[best]
+            heap[best] = tmp
+            pos = best
+        } else {
+            break
+        }
+    }
+    top
+}
+
+/// Branch-and-bound perimeter-SAH best-sibling search using a reusable min-heap.
+priv fn bvh_pick_best_sibling(mut tree: Bvh2D, leaf_bounds: Aabb2D) -> u64 {
+    let leaf_perim = Aabb2D.perimeter(leaf_bounds)
+    let best_sibling = tree.root
+    let best_cost = Aabb2D.perimeter(Aabb2D.union(tree.nodes[tree.root].bounds, leaf_bounds))
+
+    tree.cost_heap.clear()
+    cost_heap_push(
+        mut tree.cost_heap,
+        BvhCostItem2D { node: tree.root, inherited_cost: 0.0f32, lower_bound: leaf_perim },
+    )
+
+    while !tree.cost_heap.is_empty() {
+        let item = cost_heap_pop(mut tree.cost_heap)
+        // Min-heap invariant: no remaining candidate can beat best_cost.
+        if item.lower_bound >= best_cost {
+            break
+        }
+        let cur = tree.nodes[item.node]
+        let combined_perim = Aabb2D.perimeter(Aabb2D.union(cur.bounds, leaf_bounds))
+        let direct_cost = combined_perim + item.inherited_cost
+        if direct_cost < best_cost {
+            best_cost = direct_cost
+            best_sibling = item.node
+        }
+        if !bvh_is_leaf(cur) {
+            let delta = combined_perim - Aabb2D.perimeter(cur.bounds)
+            let safe_delta = if std.f32.is_finite(delta) && delta > 0.0f32 { delta } else { 0.0f32 }
+            let next_inherited = item.inherited_cost + safe_delta
+            let lower_bound = leaf_perim + next_inherited
+            if std.f32.is_finite(lower_bound) && lower_bound < best_cost {
+                cost_heap_push(
+                    mut tree.cost_heap,
+                    BvhCostItem2D { node: cur.child1, inherited_cost: next_inherited, lower_bound },
+                )
+                cost_heap_push(
+                    mut tree.cost_heap,
+                    BvhCostItem2D { node: cur.child2, inherited_cost: next_inherited, lower_bound },
+                )
+            }
+        }
+    }
+
+    best_sibling
+}
+
+priv fn bvh_insert_leaf(mut tree: Bvh2D, leaf_id: u64) {
+    if tree.root == BVH2D_NULL {
+        tree.root = leaf_id
+        tree.nodes[leaf_id].parent = BVH2D_NULL
+        return
+    }
+    let leaf_bounds = tree.nodes[leaf_id].bounds
+    let sibling = bvh_pick_best_sibling(mut tree, leaf_bounds)
+    let old_parent = tree.nodes[sibling].parent
+    let new_parent = bvh_alloc_node(mut tree)
+    tree.nodes[new_parent] = BvhNode2D {
+        bounds: Aabb2D.union(leaf_bounds, tree.nodes[sibling].bounds),
+        parent: old_parent,
+        child1: sibling,
+        child2: leaf_id,
+        user_data: 0u64,
+        height: tree.nodes[sibling].height + 1i32,
+        alive: true,
+    }
+    tree.nodes[sibling].parent = new_parent
+    tree.nodes[leaf_id].parent = new_parent
+
+    if old_parent != BVH2D_NULL {
+        if tree.nodes[old_parent].child1 == sibling {
+            tree.nodes[old_parent].child1 = new_parent
+        } else {
+            tree.nodes[old_parent].child2 = new_parent
+        }
+    } else {
+        tree.root = new_parent
+    }
+
+    bvh_sync_ancestors(mut tree, new_parent)
+}
+
+priv fn bvh_remove_leaf(mut tree: Bvh2D, leaf_id: u64) {
+    if leaf_id == tree.root {
+        tree.root = BVH2D_NULL
+        return
+    }
+    let parent = tree.nodes[leaf_id].parent
+    let grand = tree.nodes[parent].parent
+    let sibling = if tree.nodes[parent].child1 == leaf_id {
+        tree.nodes[parent].child2
+    } else {
+        tree.nodes[parent].child1
+    }
+    if grand != BVH2D_NULL {
+        if tree.nodes[grand].child1 == parent {
+            tree.nodes[grand].child1 = sibling
+        } else {
+            tree.nodes[grand].child2 = sibling
+        }
+        tree.nodes[sibling].parent = grand
+        bvh_free_node(mut tree, parent)
+        bvh_sync_ancestors(mut tree, grand)
+    } else {
+        tree.root = sibling
+        tree.nodes[sibling].parent = BVH2D_NULL
+        bvh_free_node(mut tree, parent)
+    }
+}
+
+/// Inserts a leaf proxy storing both exact tight `bounds` and fattened broadphase bounds.
+pub fn Bvh2D.insert(mut tree: Bvh2D, bounds: Aabb2D, user_data: u64) -> u64 {
+    let norm = Aabb2D.new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
+    let id = bvh_alloc_node(mut tree)
+    tree.tight_bounds[id] = norm
+    tree.nodes[id] = BvhNode2D {
+        bounds: Aabb2D.fatten(norm, tree.fat_margin),
+        parent: BVH2D_NULL,
+        child1: BVH2D_NULL,
+        child2: BVH2D_NULL,
+        user_data,
+        height: 0i32,
+        alive: true,
+    }
+    bvh_insert_leaf(mut tree, id)
+    tree.leaf_count = tree.leaf_count + 1u64
+    id
+}
+
+/// Removes live leaf `node_id` from `tree` (safe no-op for invalid or already-removed IDs).
+pub fn Bvh2D.remove(mut tree: Bvh2D, node_id: u64) {
+    if node_id >= tree.nodes.len() {
+        return
+    }
+    let n = tree.nodes[node_id]
+    if !n.alive || !bvh_is_leaf(n) {
+        return
+    }
+    bvh_remove_leaf(mut tree, node_id)
+    bvh_free_node(mut tree, node_id)
+    tree.leaf_count = tree.leaf_count - 1u64
+}
+
+/// Updates leaf `node_id` to `new_bounds`, preserving `node_id`.
+///
+/// Always updates `tight_bounds`. Skips tree reinsertion (returning `false`) when `new_bounds`
+/// still fits inside the fat AABB and has not shrunk drastically (`fat_perim <= 4 * new_fat_perim`).
+pub fn Bvh2D.update(mut tree: Bvh2D, node_id: u64, new_bounds: Aabb2D) -> bool {
+    if node_id >= tree.nodes.len() {
+        return false
+    }
+    let n = tree.nodes[node_id]
+    if !n.alive || !bvh_is_leaf(n) {
+        return false
+    }
+    let norm = Aabb2D.new(new_bounds.min_x, new_bounds.min_y, new_bounds.max_x, new_bounds.max_y)
+    tree.tight_bounds[node_id] = norm
+    let new_fat = Aabb2D.fatten(norm, tree.fat_margin)
+    let fat_perim = Aabb2D.perimeter(n.bounds)
+    let new_fat_perim = Aabb2D.perimeter(new_fat)
+    let drastic_shrink = new_fat_perim > 0.0f32 && fat_perim > 4.0f32 * new_fat_perim
+    if Aabb2D.contains(n.bounds, norm) && !drastic_shrink {
+        return false
+    }
+    bvh_remove_leaf(mut tree, node_id)
+    tree.nodes[node_id].bounds = new_fat
+    tree.nodes[node_id].parent = BVH2D_NULL
+    tree.nodes[node_id].height = 0i32
+    bvh_insert_leaf(mut tree, node_id)
+    true
+}
+
+priv fn heapsort_u64(mut items: Vec<u64>) {
+    let n = items.len()
+    if n < 2u64 {
+        return
+    }
+    items.sort_by() { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+}
+
+priv fn sort_pairs(mut items: Vec<(u64, u64)>) {
+    if items.len() < 2u64 {
+        return
+    }
+    items.sort_by() { a, b =>
+        if a.0 != b.0 {
+            if a.0 < b.0 { .Less } else { .Greater }
+        } else if a.1 < b.1 {
+            .Less
+        } else if a.1 > b.1 {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+}
+
+priv fn sort_ray_hits(mut items: Vec<BvhRayHit2D>) {
+    if items.len() < 2u64 {
+        return
+    }
+    items.sort_by() { a, b =>
+        if a.t != b.t {
+            if a.t < b.t { .Less } else { .Greater }
+        } else if a.user_data < b.user_data {
+            .Less
+        } else if a.user_data > b.user_data {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+}
+
+/// Returns `user_data` of every leaf whose **exact tight bounds** overlap `bounds`, sorted ascending.
+pub fn Bvh2D.query_aabb(tree: Bvh2D, bounds: Aabb2D) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if tree.root == BVH2D_NULL {
+        return out
+    }
+    let q = Aabb2D.new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
+    let stack = Vec.new<u64>()
+    stack.push(tree.root)
+    while !stack.is_empty() {
+        let id = stack.pop() ?? BVH2D_NULL
+        if id == BVH2D_NULL {
+            continue
+        }
+        let n = tree.nodes[id]
+        if !n.alive || !Aabb2D.overlaps(n.bounds, q) {
+            continue
+        }
+        if bvh_is_leaf(n) {
+            if Aabb2D.overlaps(tree.tight_bounds[id], q) {
+                out.push(n.user_data)
+            }
+        } else {
+            stack.push(n.child1)
+            stack.push(n.child2)
+        }
+    }
+    heapsort_u64(mut out)
+    out
+}
+
+/// Returns all unique overlapping leaf pairs (exact tight bounds) canonicalized as `(min(a, b), max(a, b))`.
+///
+/// Uses a single dual-tree self-traversal from `(root, root)` so every distinct pair meets once at its LCA
+/// and freed/dead slots are never scanned.
+pub fn Bvh2D.query_pairs(tree: Bvh2D) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    if tree.root == BVH2D_NULL || tree.leaf_count < 2u64 {
+        return out
+    }
+    let stack = Vec.new<BvhNodePair2D>()
+    stack.push(BvhNodePair2D { a: tree.root, b: tree.root })
+
+    while !stack.is_empty() {
+        let pair = stack.pop() ?? BvhNodePair2D { a: BVH2D_NULL, b: BVH2D_NULL }
+        let ia = pair.a
+        let ib = pair.b
+        if ia == BVH2D_NULL || ib == BVH2D_NULL {
+            continue
+        }
+        let na = tree.nodes[ia]
+        let nb = tree.nodes[ib]
+        if !na.alive || !nb.alive {
+            continue
+        }
+
+        if ia == ib {
+            if !bvh_is_leaf(na) {
+                stack.push(BvhNodePair2D { a: na.child1, b: na.child1 })
+                stack.push(BvhNodePair2D { a: na.child2, b: na.child2 })
+                stack.push(BvhNodePair2D { a: na.child1, b: na.child2 })
+            }
+            continue
+        }
+
+        if !Aabb2D.overlaps(na.bounds, nb.bounds) {
+            continue
+        }
+
+        let a_leaf = bvh_is_leaf(na)
+        let b_leaf = bvh_is_leaf(nb)
+        if a_leaf && b_leaf {
+            if Aabb2D.overlaps(tree.tight_bounds[ia], tree.tight_bounds[ib]) {
+                let ua = na.user_data
+                let ub = nb.user_data
+                if ua <= ub {
+                    out.push((ua, ub))
+                } else {
+                    out.push((ub, ua))
+                }
+            }
+        } else if b_leaf || (!a_leaf && na.height >= nb.height) {
+            stack.push(BvhNodePair2D { a: na.child1, b: ib })
+            stack.push(BvhNodePair2D { a: na.child2, b: ib })
+        } else {
+            stack.push(BvhNodePair2D { a: ia, b: nb.child1 })
+            stack.push(BvhNodePair2D { a: ia, b: nb.child2 })
+        }
+    }
+
+    sort_pairs(mut out)
+    out
+}
+
+priv fn bvh_prepare_ray(dx: f32, dy: f32) -> Option<(f32, f32, bool, bool)> {
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+        return .None
+    }
+    let ax = std.f32.abs(dx)
+    let ay = std.f32.abs(dy)
+    let scale = std.f32.max(ax, ay)
+    if !std.f32.is_finite(scale) || scale <= BVH2D_EPS {
+        return .None
+    }
+    // Scale by max component before squaring so arbitrarily large finite directions never overflow.
+    let sx = dx / scale
+    let sy = dy / scale
+    let inv_len = 1.0f32 / std.f32.sqrt(sx * sx + sy * sy)
+    let rdx = sx * inv_len
+    let rdy = sy * inv_len
+    let parallel_x = std.f32.abs(rdx) < BVH2D_EPS
+    let parallel_y = std.f32.abs(rdy) < BVH2D_EPS
+    let inv_rdx = if parallel_x { 0.0f32 } else { 1.0f32 / rdx }
+    let inv_rdy = if parallel_y { 0.0f32 } else { 1.0f32 / rdy }
+    .Some((inv_rdx, inv_rdy, parallel_x, parallel_y))
+}
+
+priv fn bvh_ray_slab_t(
+    ox: f32,
+    oy: f32,
+    inv_rdx: f32,
+    inv_rdy: f32,
+    parallel_x: bool,
+    parallel_y: bool,
+    max_dist: f32,
+    b: Aabb2D,
+) -> Option<f32> {
+    let tmin = 0.0f32
+    let tmax = max_dist
+
+    if parallel_x {
+        if ox < b.min_x || ox > b.max_x {
+            return .None
+        }
+    } else {
+        let t1 = (b.min_x - ox) * inv_rdx
+        let t2 = (b.max_x - ox) * inv_rdx
+        if !std.f32.is_finite(t1) || !std.f32.is_finite(t2) {
+            return .None
+        }
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+        }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if parallel_y {
+        if oy < b.min_y || oy > b.max_y {
+            return .None
+        }
+    } else {
+        let t1 = (b.min_y - oy) * inv_rdy
+        let t2 = (b.max_y - oy) * inv_rdy
+        if !std.f32.is_finite(t1) || !std.f32.is_finite(t2) {
+            return .None
+        }
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+        }
+        if t1 > tmin { tmin = t1 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if !std.f32.is_finite(tmin) || tmin < 0.0f32 || tmin > max_dist {
+        return .None
+    }
+    .Some(tmin)
+}
+
+/// Casts a normalized 2D ray from `(ox, oy)` along `(dx, dy)` up to world distance `max_dist`.
+///
+/// Traverses closer children first (each node slab-tested once), filters leaves against exact
+/// `tight_bounds` (no phantom hits on fat margins), and returns hit `user_data` front-to-back.
+pub fn Bvh2D.raycast_bvh(
+    tree: Bvh2D,
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    max_dist: f32,
+) -> Vec<u64> {
+    let result = Vec.new<u64>()
+    if tree.root == BVH2D_NULL || !std.f32.is_finite(ox) || !std.f32.is_finite(oy) || !std.f32.is_finite(max_dist) || max_dist < 0.0f32 {
+        return result
+    }
+    let .Some((inv_rdx, inv_rdy, parallel_x, parallel_y)) = bvh_prepare_ray(dx, dy) else {
+        return result
+    }
+
+    let hits = Vec.new<BvhRayHit2D>()
+    let stack = Vec.new<BvhRayHit2D>()
+    if bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, max_dist, tree.nodes[tree.root].bounds) is .Some(root_t) {
+        stack.push(BvhRayHit2D { t: root_t, user_data: tree.root })
+    }
+    while !stack.is_empty() {
+        let entry = stack.pop() ?? BvhRayHit2D { t: 0.0f32, user_data: BVH2D_NULL }
+        let id = entry.user_data
+        if id == BVH2D_NULL {
+            continue
+        }
+        let n = tree.nodes[id]
+        if !n.alive {
+            continue
+        }
+        if bvh_is_leaf(n) {
+            if bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, max_dist, tree.tight_bounds[id]) is .Some(tight_t) {
+                hits.push(BvhRayHit2D { t: tight_t, user_data: n.user_data })
+            }
+        } else {
+            let c1 = n.child1
+            let c2 = n.child2
+            let h1 = bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, max_dist, tree.nodes[c1].bounds)
+            let h2 = bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, max_dist, tree.nodes[c2].bounds)
+            match (h1, h2) {
+                (.Some(t1), .Some(t2)) => {
+                    if t1 <= t2 {
+                        stack.push(BvhRayHit2D { t: t2, user_data: c2 })
+                        stack.push(BvhRayHit2D { t: t1, user_data: c1 })
+                    } else {
+                        stack.push(BvhRayHit2D { t: t1, user_data: c1 })
+                        stack.push(BvhRayHit2D { t: t2, user_data: c2 })
+                    }
+                }
+                (.Some(t1), .None) => stack.push(BvhRayHit2D { t: t1, user_data: c1 }),
+                (.None, .Some(t2)) => stack.push(BvhRayHit2D { t: t2, user_data: c2 }),
+                (.None, .None) => {},
+            }
+        }
+    }
+
+    sort_ray_hits(mut hits)
+    for i in 0u64..hits.len() {
+        result.push(hits[i].user_data)
+    }
+    result
+}
+
+/// Casts a normalized 2D ray and returns the closest hit `(user_data, dist)` against exact `tight_bounds`,
+/// pruning far subtrees immediately as `best_dist` shrinks.
+pub fn Bvh2D.raycast_closest(
+    tree: Bvh2D,
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    max_dist: f32,
+) -> Option<(u64, f32)> {
+    if tree.root == BVH2D_NULL || !std.f32.is_finite(ox) || !std.f32.is_finite(oy) || !std.f32.is_finite(max_dist) || max_dist < 0.0f32 {
+        return .None
+    }
+    let .Some((inv_rdx, inv_rdy, parallel_x, parallel_y)) = bvh_prepare_ray(dx, dy) else {
+        return .None
+    }
+
+    let best: Option<(u64, f32)> = .None
+    let best_t = max_dist
+    let stack = Vec.new<BvhRayHit2D>()
+    if bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, best_t, tree.nodes[tree.root].bounds) is .Some(root_t) {
+        stack.push(BvhRayHit2D { t: root_t, user_data: tree.root })
+    }
+    while !stack.is_empty() {
+        let entry = stack.pop() ?? BvhRayHit2D { t: 0.0f32, user_data: BVH2D_NULL }
+        if entry.t > best_t {
+            continue
+        }
+        let id = entry.user_data
+        if id == BVH2D_NULL {
+            continue
+        }
+        let n = tree.nodes[id]
+        if !n.alive {
+            continue
+        }
+        if bvh_is_leaf(n) {
+            if bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, best_t, tree.tight_bounds[id]) is .Some(tight_t) {
+                let take = match best {
+                    .None => true,
+                    .Some((prev_id, prev_t)) => tight_t < prev_t || (tight_t == prev_t && n.user_data < prev_id),
+                }
+                if take {
+                    best = .Some((n.user_data, tight_t))
+                    best_t = tight_t
+                }
+            }
+        } else {
+            let c1 = n.child1
+            let c2 = n.child2
+            let h1 = bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, best_t, tree.nodes[c1].bounds)
+            let h2 = bvh_ray_slab_t(ox, oy, inv_rdx, inv_rdy, parallel_x, parallel_y, best_t, tree.nodes[c2].bounds)
+            match (h1, h2) {
+                (.Some(t1), .Some(t2)) => {
+                    if t1 <= t2 {
+                        stack.push(BvhRayHit2D { t: t2, user_data: c2 })
+                        stack.push(BvhRayHit2D { t: t1, user_data: c1 })
+                    } else {
+                        stack.push(BvhRayHit2D { t: t1, user_data: c1 })
+                        stack.push(BvhRayHit2D { t: t2, user_data: c2 })
+                    }
+                }
+                (.Some(t1), .None) => stack.push(BvhRayHit2D { t: t1, user_data: c1 }),
+                (.None, .Some(t2)) => stack.push(BvhRayHit2D { t: t2, user_data: c2 }),
+                (.None, .None) => {},
+            }
+        }
+    }
+    best
+}
