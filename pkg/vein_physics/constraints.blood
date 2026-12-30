@@ -1,0 +1,366 @@
+namespace vein_physics
+
+/// Epsilon used to guard degenerate distances and parallel slab checks.
+const CONSTRAINT_EPS: f32 = 1.0e-12f32
+
+/// Distance constraint linking two bodies in a `RigidBody2D.SoA` with a target rest length.
+@derive(Copy, Show)
+pub struct DistanceConstraint {
+    pub idx_a: u64,
+    pub idx_b: u64,
+    pub rest_length: f32,
+    pub stiffness: f32,
+}
+
+/// Result of sweeping a circle against an axis-aligned bounding box over normalized time `[0.0, 1.0]`.
+@derive(Copy, Show)
+pub struct SweepHit2D {
+    pub toi: f32,
+    pub hit_x: f32,
+    pub hit_y: f32,
+    pub normal_x: f32,
+    pub normal_y: f32,
+}
+
+priv fn effective_inv_mass(im: f32) -> f32 {
+    if std.f32.is_finite(im) && im > 0.0f32 {
+        im
+    } else {
+        0.0f32
+    }
+}
+
+/// Solves a positional distance constraint between two bodies weighted by inverse mass.
+///
+/// Clamps `c.stiffness` to `[0.0, 1.0]`. Returns `false` when indices are equal or out of
+/// bounds, both bodies are static, inputs are invalid/non-finite, or distance is degenerate.
+pub fn solve_distance_constraint_soa(mut bodies: RigidBody2D.SoA, c: DistanceConstraint) -> bool {
+    let n = bodies.len()
+    if c.idx_a == c.idx_b || c.idx_a >= n || c.idx_b >= n {
+        return false
+    }
+    if !std.f32.is_finite(c.rest_length) || c.rest_length < 0.0f32 {
+        return false
+    }
+    if !std.f32.is_finite(c.stiffness) {
+        return false
+    }
+    let k = std.f32.clamp(c.stiffness, 0.0f32, 1.0f32)
+
+    let cols = bodies.view_of_mut()
+    let ax = cols.x[c.idx_a]
+    let ay = cols.y[c.idx_a]
+    let bx = cols.x[c.idx_b]
+    let by = cols.y[c.idx_b]
+    if !std.f32.is_finite(ax)
+        || !std.f32.is_finite(ay)
+        || !std.f32.is_finite(bx)
+        || !std.f32.is_finite(by)
+    {
+        return false
+    }
+
+    let eff_a = effective_inv_mass(cols.inv_mass[c.idx_a])
+    let eff_b = effective_inv_mass(cols.inv_mass[c.idx_b])
+    let inv_mass_sum = eff_a + eff_b
+    if inv_mass_sum <= 0.0f32 || !std.f32.is_finite(inv_mass_sum) {
+        return false
+    }
+
+    let dx = bx - ax
+    let dy = by - ay
+    let dist_sq = dx * dx + dy * dy
+    if !std.f32.is_finite(dist_sq) || dist_sq <= CONSTRAINT_EPS {
+        return false
+    }
+    let dist = std.f32.sqrt(dist_sq)
+    let inv_dist = 1.0f32 / dist
+    let nx = dx * inv_dist
+    let ny = dy * inv_dist
+
+    let diff = dist - c.rest_length
+    let corr = (diff * k) / inv_mass_sum
+    if !std.f32.is_finite(corr) {
+        return false
+    }
+
+    if eff_a > 0.0f32 {
+        cols.x[c.idx_a] = ax + nx * corr * eff_a
+        cols.y[c.idx_a] = ay + ny * corr * eff_a
+    }
+    if eff_b > 0.0f32 {
+        cols.x[c.idx_b] = bx - nx * corr * eff_b
+        cols.y[c.idx_b] = by - ny * corr * eff_b
+    }
+    true
+}
+
+/// Applies Hooke's law spring force and axial relative-velocity damping between two bodies.
+///
+/// Static bodies (`inv_mass <= 0.0` or non-finite) remain stationary. Returns `false` when
+/// `dt <= 0.0` or non-finite, indices are invalid/equal, both bodies are static, or distance
+/// is degenerate.
+pub fn apply_spring_damper_soa(
+    mut bodies: RigidBody2D.SoA,
+    idx_a: u64,
+    idx_b: u64,
+    rest_length: f32,
+    k: f32,
+    damping: f32,
+    dt: f32,
+) -> bool {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return false
+    }
+    let n = bodies.len()
+    if idx_a == idx_b || idx_a >= n || idx_b >= n {
+        return false
+    }
+    if !std.f32.is_finite(rest_length) || rest_length < 0.0f32 {
+        return false
+    }
+    if !std.f32.is_finite(k) || !std.f32.is_finite(damping) {
+        return false
+    }
+    let eff_k = if k > 0.0f32 { k } else { 0.0f32 }
+    let eff_damp = if damping > 0.0f32 { damping } else { 0.0f32 }
+
+    let cols = bodies.view_of_mut()
+    let ax = cols.x[idx_a]
+    let ay = cols.y[idx_a]
+    let bx = cols.x[idx_b]
+    let by = cols.y[idx_b]
+    let avx = cols.vx[idx_a]
+    let avy = cols.vy[idx_a]
+    let bvx = cols.vx[idx_b]
+    let bvy = cols.vy[idx_b]
+    if !std.f32.is_finite(ax)
+        || !std.f32.is_finite(ay)
+        || !std.f32.is_finite(bx)
+        || !std.f32.is_finite(by)
+        || !std.f32.is_finite(avx)
+        || !std.f32.is_finite(avy)
+        || !std.f32.is_finite(bvx)
+        || !std.f32.is_finite(bvy)
+    {
+        return false
+    }
+
+    let eff_a = effective_inv_mass(cols.inv_mass[idx_a])
+    let eff_b = effective_inv_mass(cols.inv_mass[idx_b])
+    if eff_a <= 0.0f32 && eff_b <= 0.0f32 {
+        return false
+    }
+
+    let dx = bx - ax
+    let dy = by - ay
+    let dist_sq = dx * dx + dy * dy
+    if !std.f32.is_finite(dist_sq) || dist_sq <= CONSTRAINT_EPS {
+        return false
+    }
+    let dist = std.f32.sqrt(dist_sq)
+    let inv_dist = 1.0f32 / dist
+    let nx = dx * inv_dist
+    let ny = dy * inv_dist
+
+    let stretch = dist - rest_length
+    let rel_vel = (bvx - avx) * nx + (bvy - avy) * ny
+    let force = eff_k * stretch + eff_damp * rel_vel
+    let impulse = force * dt
+    if !std.f32.is_finite(impulse) {
+        return false
+    }
+
+    if eff_a > 0.0f32 {
+        let dv_a = impulse * eff_a
+        cols.vx[idx_a] = avx + nx * dv_a
+        cols.vy[idx_a] = avy + ny * dv_a
+    }
+    if eff_b > 0.0f32 {
+        let dv_b = impulse * eff_b
+        cols.vx[idx_b] = bvx - nx * dv_b
+        cols.vy[idx_b] = bvy - ny * dv_b
+    }
+    true
+}
+
+/// Clamps velocities of all bodies whose speed exceeds `max_speed`, returning how many were clamped.
+///
+/// Negative or non-finite `max_speed` is ignored as a no-op returning `0`.
+pub fn clamp_speeds_soa(mut bodies: RigidBody2D.SoA, max_speed: f32) -> u64 {
+    if !std.f32.is_finite(max_speed) || max_speed < 0.0f32 {
+        return 0u64
+    }
+    let max_sq = max_speed * max_speed
+    let cols = bodies.view_of_mut()
+    let n = cols.vx.len()
+    let clamped = 0u64
+    for i in 0..n {
+        let vx = cols.vx[i]
+        let vy = cols.vy[i]
+        if !std.f32.is_finite(vx) || !std.f32.is_finite(vy) {
+            continue
+        }
+        let speed_sq = vx * vx + vy * vy
+        if !std.f32.is_finite(speed_sq) {
+            continue
+        }
+        if speed_sq > max_sq && speed_sq > 0.0f32 {
+            let speed = std.f32.sqrt(speed_sq)
+            let scale = max_speed / speed
+            cols.vx[i] = vx * scale
+            cols.vy[i] = vy * scale
+            clamped = clamped + 1u64
+        }
+    }
+    clamped
+}
+
+/// Sweeps a circle along displacement `(vx, vy)` against an AABB using a Minkowski-expanded slab test.
+///
+/// Returns the earliest hit with `toi` in `[0.0, 1.0]` (or `toi == 0.0` when initially overlapping),
+/// or `.None` on miss or invalid/non-finite inputs.
+pub fn sweep_circle_aabb(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    vx: f32,
+    vy: f32,
+    box_cx: f32,
+    box_cy: f32,
+    half_w: f32,
+    half_h: f32,
+) -> Option<SweepHit2D> {
+    if !std.f32.is_finite(cx)
+        || !std.f32.is_finite(cy)
+        || !std.f32.is_finite(radius)
+        || !std.f32.is_finite(vx)
+        || !std.f32.is_finite(vy)
+        || !std.f32.is_finite(box_cx)
+        || !std.f32.is_finite(box_cy)
+        || !std.f32.is_finite(half_w)
+        || !std.f32.is_finite(half_h)
+    {
+        return .None
+    }
+    if radius < 0.0f32 || half_w < 0.0f32 || half_h < 0.0f32 {
+        return .None
+    }
+
+    let ext_w = half_w + radius
+    let ext_h = half_h + radius
+    if !std.f32.is_finite(ext_w) || !std.f32.is_finite(ext_h) {
+        return .None
+    }
+    let min_x = box_cx - ext_w
+    let max_x = box_cx + ext_w
+    let min_y = box_cy - ext_h
+    let max_y = box_cy + ext_h
+
+    // Initial overlap returns toi == 0.0 with minimum-penetration outward normal.
+    if cx >= min_x && cx <= max_x && cy >= min_y && cy <= max_y {
+        let dist_left = cx - min_x
+        let dist_right = max_x - cx
+        let dist_bottom = cy - min_y
+        let dist_top = max_y - cy
+        let min_dx = std.f32.min(dist_left, dist_right)
+        let min_dy = std.f32.min(dist_bottom, dist_top)
+        if min_dx <= min_dy {
+            let nx = if dist_left <= dist_right { -1.0f32 } else { 1.0f32 }
+            return .Some(SweepHit2D {
+                toi: 0.0f32,
+                hit_x: cx,
+                hit_y: cy,
+                normal_x: nx,
+                normal_y: 0.0f32,
+            })
+        } else {
+            let ny = if dist_bottom <= dist_top { -1.0f32 } else { 1.0f32 }
+            return .Some(SweepHit2D {
+                toi: 0.0f32,
+                hit_x: cx,
+                hit_y: cy,
+                normal_x: 0.0f32,
+                normal_y: ny,
+            })
+        }
+    }
+
+    let tmin = 0.0f32
+    let tmax = 1.0f32
+    let nx = 0.0f32
+    let ny = 0.0f32
+
+    if std.f32.abs(vx) < CONSTRAINT_EPS {
+        if cx < min_x || cx > max_x {
+            return .None
+        }
+    } else {
+        let inv_vx = 1.0f32 / vx
+        let t1 = (min_x - cx) * inv_vx
+        let t2 = (max_x - cx) * inv_vx
+        let n_enter = -1.0f32
+        if !std.f32.is_finite(t1) || !std.f32.is_finite(t2) {
+            return .None
+        }
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            n_enter = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            nx = n_enter
+            ny = 0.0f32
+        }
+        if t2 < tmax {
+            tmax = t2
+        }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if std.f32.abs(vy) < CONSTRAINT_EPS {
+        if cy < min_y || cy > max_y {
+            return .None
+        }
+    } else {
+        let inv_vy = 1.0f32 / vy
+        let t1 = (min_y - cy) * inv_vy
+        let t2 = (max_y - cy) * inv_vy
+        let n_enter = -1.0f32
+        if !std.f32.is_finite(t1) || !std.f32.is_finite(t2) {
+            return .None
+        }
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            n_enter = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            nx = 0.0f32
+            ny = n_enter
+        }
+        if t2 < tmax {
+            tmax = t2
+        }
+        if tmin > tmax {
+            return .None
+        }
+    }
+
+    if !std.f32.is_finite(tmin) || tmin < 0.0f32 || tmin > 1.0f32 {
+        return .None
+    }
+    .Some(SweepHit2D {
+        toi: tmin,
+        hit_x: cx + vx * tmin,
+        hit_y: cy + vy * tmin,
+        normal_x: nx,
+        normal_y: ny,
+    })
+}
