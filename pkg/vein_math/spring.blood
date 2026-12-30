@@ -1,0 +1,131 @@
+namespace vein_math
+
+priv fn sanitize_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 {
+        v
+    } else {
+        0.0f32
+    }
+}
+
+priv fn sanitize_finite(v: f32) -> f32 {
+    if std.f32.is_finite(v) {
+        v
+    } else {
+        0.0f32
+    }
+}
+
+/// One-dimensional damped harmonic spring using unconditionally stable implicit Euler.
+@derive(Copy, Show)
+pub struct Spring1D {
+    pub value: f32,
+    pub velocity: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+/// Creates a `Spring1D` at `0.0` with non-negative `stiffness` and `damping`.
+pub fn Spring1D.new(stiffness: f32, damping: f32) -> Spring1D {
+    Spring1D {
+        value: 0.0f32,
+        velocity: 0.0f32,
+        stiffness: sanitize_nonneg(stiffness),
+        damping: sanitize_nonneg(damping),
+    }
+}
+
+/// Creates a `Spring1D` initialized at `value` with zero velocity.
+pub fn Spring1D.at(value: f32, stiffness: f32, damping: f32) -> Spring1D {
+    Spring1D {
+        value: sanitize_finite(value),
+        velocity: 0.0f32,
+        stiffness: sanitize_nonneg(stiffness),
+        damping: sanitize_nonneg(damping),
+    }
+}
+
+/// Advances the spring toward `target` over `dt` seconds and returns the new value.
+/// Non-positive or non-finite `dt` and non-finite `target` are ignored safely.
+pub fn Spring1D.step(mut s: Spring1D, target: f32, dt: f32) -> f32 {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 || !std.f32.is_finite(target) {
+        return s.value
+    }
+    let k = sanitize_nonneg(s.stiffness)
+    let c = sanitize_nonneg(s.damping)
+    let cur_v = sanitize_finite(s.velocity)
+    let cur_x = sanitize_finite(s.value)
+    let offset = cur_x - target
+    let det = 1.0f32 + dt * c + dt * dt * k
+    if !std.f32.is_finite(det) || det <= 0.0f32 {
+        if k > 0.0f32 {
+            s.value = target
+            s.velocity = 0.0f32
+        }
+        return s.value
+    }
+    let next_v = (cur_v - dt * k * offset) / det
+    let next_x = cur_x + dt * next_v
+    if !std.f32.is_finite(next_x) || !std.f32.is_finite(next_v) {
+        if k > 0.0f32 {
+            s.value = target
+            s.velocity = 0.0f32
+        }
+        return s.value
+    }
+    s.value = next_x
+    s.velocity = next_v
+    s.value
+}
+
+/// Repositions the spring at `value` and zeroes its velocity.
+pub fn Spring1D.reset(mut s: Spring1D, value: f32) {
+    s.value = sanitize_finite(value)
+    s.velocity = 0.0f32
+}
+
+/// Two-dimensional damped harmonic spring composed of independent X and Y `Spring1D` axes.
+@derive(Copy, Show)
+pub struct Spring2D {
+    pub x: Spring1D,
+    pub y: Spring1D,
+}
+
+/// Creates a `Spring2D` at `(0, 0)` with non-negative `stiffness` and `damping`.
+pub fn Spring2D.new(stiffness: f32, damping: f32) -> Spring2D {
+    Spring2D {
+        x: Spring1D.new(stiffness, damping),
+        y: Spring1D.new(stiffness, damping),
+    }
+}
+
+/// Creates a `Spring2D` initialized at `pos` with zero velocity.
+pub fn Spring2D.at(pos: Vec2, stiffness: f32, damping: f32) -> Spring2D {
+    Spring2D {
+        x: Spring1D.at(pos.x, stiffness, damping),
+        y: Spring1D.at(pos.y, stiffness, damping),
+    }
+}
+
+/// Advances both axes toward `target` over `dt` seconds and returns the new position.
+pub fn Spring2D.step(mut s: Spring2D, target: Vec2, dt: f32) -> Vec2 {
+    let nx = s.x.step(target.x, dt)
+    let ny = s.y.step(target.y, dt)
+    Vec2.new(nx, ny)
+}
+
+/// Returns the current 2D spring position.
+pub fn Spring2D.value(s: Spring2D) -> Vec2 {
+    Vec2.new(s.x.value, s.y.value)
+}
+
+/// Returns the current 2D spring velocity.
+pub fn Spring2D.velocity(s: Spring2D) -> Vec2 {
+    Vec2.new(s.x.velocity, s.y.velocity)
+}
+
+/// Repositions both axes at `pos` and zeroes velocity.
+pub fn Spring2D.reset(mut s: Spring2D, pos: Vec2) {
+    s.x.reset(pos.x)
+    s.y.reset(pos.y)
+}

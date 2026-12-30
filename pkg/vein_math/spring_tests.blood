@@ -1,0 +1,99 @@
+namespace vein_math
+
+priv fn spring_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+test "spring1d converges smoothly to target and resets cleanly" {
+    let s = Spring1D.new(100.0f32, 20.0f32)
+    assert s.value == 0.0f32
+    assert s.velocity == 0.0f32
+
+    let dt = 1.0f32 / 60.0f32
+    let last = 0.0f32
+    for _ in 0..120 {
+        last = s.step(10.0f32, dt)
+        assert std.f32.is_finite(last)
+    }
+    assert std.f32.abs(last - 10.0f32) < 0.05f32
+    assert std.f32.abs(s.velocity) < 0.1f32
+
+    s.reset(-3.0f32)
+    assert s.value == -3.0f32
+    assert s.velocity == 0.0f32
+}
+
+test "spring1d guards invalid dt target stiffness and huge dt" {
+    let s = Spring1D.at(4.0f32, -10.0f32, -5.0f32)
+    assert s.stiffness == 0.0f32
+    assert s.damping == 0.0f32
+    assert s.step(9.0f32, 0.0f32) == 4.0f32
+    assert s.step(9.0f32, -1.0f32) == 4.0f32
+
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    assert s.step(9.0f32, nan) == 4.0f32
+    assert s.step(9.0f32, inf) == 4.0f32
+    assert s.step(nan, 0.1f32) == 4.0f32
+    assert s.step(inf, 0.1f32) == 4.0f32
+
+    // Very stiff spring with a huge dt remains finite and snaps near target.
+    let stiff = Spring1D.new(10000.0f32, 200.0f32)
+    let after = stiff.step(25.0f32, 100.0f32)
+    assert std.f32.is_finite(after)
+    assert std.f32.abs(after - 25.0f32) < 0.01f32
+
+    // Overflowing determinant snaps cleanly to target for positive stiffness.
+    let extreme = Spring1D.new(1.0e20f32, 10.0f32)
+    let snapped = extreme.step(7.0f32, 1.0e20f32)
+    assert snapped == 7.0f32
+    assert extreme.velocity == 0.0f32
+}
+
+test "spring2d tracks moving target and exposes value and velocity" {
+    let s = Spring2D.at(vec2(-5.0f32, 5.0f32), 144.0f32, 24.0f32)
+    assert s.value().approx_eq(vec2(-5.0f32, 5.0f32), DEFAULT_EPSILON)
+    assert s.velocity().approx_eq(Vec2.zero(), DEFAULT_EPSILON)
+
+    let target = vec2(12.0f32, -8.0f32)
+    let dt = 1.0f32 / 60.0f32
+    let pos = s.value()
+    for _ in 0..120 {
+        pos = s.step(target, dt)
+        assert std.f32.is_finite(pos.x) && std.f32.is_finite(pos.y)
+    }
+    assert pos.approx_eq(target, 0.05f32)
+
+    s.reset(Vec2.zero())
+    assert s.value().approx_eq(Vec2.zero(), DEFAULT_EPSILON)
+    assert s.velocity().approx_eq(Vec2.zero(), DEFAULT_EPSILON)
+}
+
+test "property: spring1d and spring2d converge toward target and stay finite" (seed: u64, mut random: std.Tape) {
+    let k = spring_draw_f32(mut random, 10, 400, 1.0f32)
+    let c = spring_draw_f32(mut random, 8, 120, 1.0f32)
+    let start_x = spring_draw_f32(mut random, -200, 200, 0.5f32)
+    let start_y = spring_draw_f32(mut random, -200, 200, 0.5f32)
+    let target_x = spring_draw_f32(mut random, -200, 200, 0.5f32)
+    let target_y = spring_draw_f32(mut random, -200, 200, 0.5f32)
+    let dt = spring_draw_f32(mut random, 1, 20, 0.005f32)
+
+    let s = Spring2D.at(vec2(start_x, start_y), k, c)
+    let target = vec2(target_x, target_y)
+    let initial_dist = s.value().distance(target)
+
+    for _ in 0..240 {
+        let p = s.step(target, dt)
+        assert std.f32.is_finite(p.x)
+        assert std.f32.is_finite(p.y)
+        assert std.f32.is_finite(s.x.velocity)
+        assert std.f32.is_finite(s.y.velocity)
+    }
+
+    let final_dist = s.value().distance(target)
+    if initial_dist > 1.0e-3f32 {
+        assert final_dist < initial_dist
+    } else {
+        assert final_dist <= 1.0e-3f32
+    }
+}
