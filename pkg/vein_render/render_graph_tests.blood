@@ -1,0 +1,370 @@
+namespace vein_render
+
+test "render_graph dead-pass culling transient aliasing and imported non-aliasing" {
+    let g = RenderGraph.new()
+    let desc_hdr = ResourceDesc.new(1280u32, 720u32, 8u32, .ColorTarget)
+    let desc_ldr = ResourceDesc.new(1280u32, 720u32, 4u32, .ColorTarget)
+
+    let gbuf = g.create_transient("gbuf", desc_hdr)
+    let light = g.create_transient("light", desc_hdr)
+    let post = g.create_transient("post", desc_hdr)
+    let dead_tex = g.create_transient("dead_tex", desc_hdr)
+    let swapchain = g.import_resource("swapchain", desc_ldr)
+
+    let no_r: [ResourceId; 0] = []
+    let p_dead = g.add_pass("unused_debug", no_r, [dead_tex], false)
+    let p_geom = g.add_pass("geometry", no_r, [gbuf], false)
+    let p_light = g.add_pass("lighting", [gbuf], [light], false)
+    let p_post = g.add_pass("post_fx", [light], [post], false)
+    let p_present = g.add_pass("present", [post], [swapchain], false)
+    assert g.mark_sink(swapchain)
+
+    let res = g.compile()
+    if res is .Ok(cg) {
+        assert cg.live_pass_count() == 4u64
+        assert cg.culled_pass_count() == 1u64
+        assert cg.culled_passes[0u64] == p_dead
+        assert cg.order[0u64] == p_geom
+        assert cg.order[1u64] == p_light
+        assert cg.order[2u64] == p_post
+        assert cg.order[3u64] == p_present
+
+        // Lifetimes: gbuf=[0,1], light=[1,2], post=[2,3].
+        // gbuf and light overlap at step 1 (strict < prevents aliasing).
+        // post starts at step 2 > gbuf.last_step (1), so post reuses gbuf's physical slot!
+        assert cg.slot_of(dead_tex).is_none()
+        assert cg.slot_of(swapchain).is_none()
+        let s_gbuf = cg.slot_of(gbuf)
+        let s_light = cg.slot_of(light)
+        let s_post = cg.slot_of(post)
+        assert s_gbuf.is_some() && s_light.is_some() && s_post.is_some()
+        assert s_gbuf != s_light
+        assert s_post == s_gbuf
+
+        // 3 live transients (dead_tex excluded!) compressed into 2 physical slots = 33.33% savings.
+        let one_hdr = 1280u64 * 720u64 * 8u64
+        assert cg.slot_count() == 2u64
+        assert cg.unaliased_bytes == one_hdr * 3u64
+        assert cg.peak_bytes == one_hdr * 2u64
+        assert approx_eq(cg.memory_savings_pct, 33.3333f32, 0.01f32)
+
+        let json = cg.to_json()
+        assert json.contains("\"live_passes\":4")
+        assert json.contains("\"culled_passes\":1")
+        assert json.contains("\"physical_slots\":2")
+    } else {
+        assert false
+    }
+}
+
+test "render_graph pins write-only sink lifetimes so two sinks never alias" {
+    let g = RenderGraph.new()
+    let desc = ResourceDesc.new(512u32, 512u32, 4u32, .ColorTarget)
+    let sink_a = g.create_transient("sink_a", desc)
+    let sink_b = g.create_transient("sink_b", desc)
+
+    let no_r: [ResourceId; 0] = []
+    let _ = g.add_pass("write_a", no_r, [sink_a], false)
+    let _ = g.add_pass("write_b", no_r, [sink_b], false)
+    assert g.mark_sink(sink_a)
+    assert g.mark_sink(sink_b)
+
+    if g.compile() is .Ok(cg) {
+        assert cg.live_pass_count() == 2u64
+        // Both sinks pinned to last_step = 2 -> cannot alias!
+        assert cg.slot_count() == 2u64
+        assert cg.slot_of(sink_a) != cg.slot_of(sink_b)
+        if cg.lifetime_of(sink_a) is .Some(la) {
+            assert la.first_step == 0u32 && la.last_step == 2u32
+        } else {
+            assert false
+        }
+        if cg.lifetime_of(sink_b) is .Some(lb) {
+            assert lb.first_step == 1u32 && lb.last_step == 2u32
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+}
+
+test "render_graph handles read-modify-write WAW WAR out-of-order declaration and side_effect" {
+    let g = RenderGraph.new()
+    let desc = ResourceDesc.new(256u32, 256u32, 4u32, .ColorTarget)
+    let hdr = g.create_transient("hdr", desc)
+    let out = g.create_transient("out", desc)
+    let log_buf = g.create_transient("log_buf", desc)
+
+    let no_r: [ResourceId; 0] = []
+    // Declare tonemap BEFORE lighting/bloom (out-of-order declarative pass).
+    let p_tonemap = g.add_pass("tonemap", [hdr], [out], false)
+    let p_light = g.add_pass("lighting", no_r, [hdr], false)
+    // Read-modify-write on hdr: binds read to p_light, never creates a self-cycle.
+    let p_bloom = g.add_pass("bloom_rmw", [hdr], [hdr], false)
+    // Side-effect pass survives culling even without reaching any sink.
+    let p_telemetry = g.add_pass("gpu_timestamp", no_r, [log_buf], true)
+    assert g.mark_sink(out)
+
+    if g.compile() is .Ok(cg) {
+        assert cg.live_pass_count() == 4u64
+        assert cg.culled_pass_count() == 0u64
+        // Verify p_light < p_bloom < p_tonemap in execution order.
+        let pos_light = 0u64
+        let pos_bloom = 0u64
+        let pos_tone = 0u64
+        let found_tel = false
+        for i in 0u64..cg.order.len() {
+            if cg.order[i] == p_light { pos_light = i }
+            if cg.order[i] == p_bloom { pos_bloom = i }
+            if cg.order[i] == p_tonemap { pos_tone = i }
+            if cg.order[i] == p_telemetry { found_tel = true }
+        }
+        assert pos_light < pos_bloom
+        assert pos_bloom < pos_tone
+        assert found_tel
+    } else {
+        assert false
+    }
+}
+
+test "render_graph preserves WAR and WAW order when a middle writer is culled" {
+    let g = RenderGraph.new()
+    let desc = ResourceDesc.new(128u32, 128u32, 4u32, .ColorTarget)
+    let shared = g.create_transient("shared", desc)
+    let sink_a = g.create_transient("sink_a", desc)
+    let sink_b = g.create_transient("sink_b", desc)
+    let no_r: [ResourceId; 0] = []
+
+    // P0 writes shared; P1 reads shared & writes sink_a; P_dead overwrites shared (culled);
+    // P2 overwrites shared & writes sink_b. Even after culling P_dead, P2 must still run after P1!
+    let p0 = g.add_pass("p0", no_r, [shared], false)
+    let p1 = g.add_pass("p1", [shared], [sink_a], false)
+    let p_dead = g.add_pass("p_dead", no_r, [shared], false)
+    let p2 = g.add_pass("p2", no_r, [shared, sink_b], false)
+    assert g.mark_sink(sink_a)
+    assert g.mark_sink(sink_b)
+
+    if g.compile() is .Ok(cg) {
+        assert cg.culled_pass_count() == 1u64
+        assert cg.culled_passes[0u64] == p_dead
+        assert cg.live_pass_count() == 3u64
+        assert cg.order[0u64] == p0
+        assert cg.order[1u64] == p1
+        assert cg.order[2u64] == p2
+    } else {
+        assert false
+    }
+}
+
+test "render_graph rejects data cycles explicit cycles invalid descs and byte-size overflow" {
+    // 1. Data cycle: P0 reads B writes A, P1 reads A writes B.
+    let g_cyc = RenderGraph.new()
+    let desc = ResourceDesc.new(64u32, 64u32, 4u32, .ColorTarget)
+    let a = g_cyc.create_transient("a", desc)
+    let b = g_cyc.create_transient("b", desc)
+    let _ = g_cyc.add_pass("p0", [b], [a], false)
+    let _ = g_cyc.add_pass("p1", [a], [b], false)
+    assert g_cyc.mark_sink(a)
+    match g_cyc.compile() {
+        .Err(.CycleDetected) => {},
+        _ => assert false,
+    }
+
+    // 2. Explicit self-dependency cycle.
+    let g_self = RenderGraph.new()
+    let r0 = g_self.create_transient("r0", desc)
+    let no_r: [ResourceId; 0] = []
+    let p0 = g_self.add_pass("self", no_r, [r0], true)
+    assert g_self.add_dependency(p0, p0)
+    match g_self.compile() {
+        .Err(.CycleDetected) => {},
+        _ => assert false,
+    }
+
+    // 3. Invalid zero dimension and u64 multiplication overflow in ResourceDesc.
+    let g_zero = RenderGraph.new()
+    let _ = g_zero.create_transient("bad", ResourceDesc.new(0u32, 64u32, 4u32, .ColorTarget))
+    match g_zero.compile() {
+        .Err(.InvalidResourceDesc { resource }) => assert resource == 0u32,
+        _ => assert false,
+    }
+    assert ResourceDesc.new(4000000000u32, 4000000000u32, 4u32, .StorageBuffer).byte_size().is_none()
+
+    // 4. Out-of-bounds resource ref returns InvalidResourceRef.
+    let g_oob = RenderGraph.new()
+    let _ = g_oob.add_pass("bad_ref", [ResourceId { index: 99u32 }], no_r, true)
+    match g_oob.compile() {
+        .Err(.InvalidResourceRef { pass, resource }) => assert pass == 0u32 && resource == 99u32,
+        _ => assert false,
+    }
+
+    // 5. Unwritten transient read (both read-only and RMW-before-producer) returns UnwrittenTransientRead.
+    let g_unw = RenderGraph.new()
+    let missing_r = g_unw.create_transient("missing", desc)
+    let _ = g_unw.add_pass("reader", [missing_r], no_r, true)
+    match g_unw.compile() {
+        .Err(.UnwrittenTransientRead { pass, resource }) => assert pass == 0u32 && resource == 0u32,
+        _ => assert false,
+    }
+
+    let g_rmw = RenderGraph.new()
+    let rmw_r = g_rmw.create_transient("rmw_before_prod", desc)
+    let _ = g_rmw.add_pass("rmw_first", [rmw_r], [rmw_r], true)
+    let _ = g_rmw.add_pass("prod_later", no_r, [rmw_r], true)
+    match g_rmw.compile() {
+        .Err(.UnwrittenTransientRead { pass, resource }) => assert pass == 0u32 && resource == 0u32,
+        _ => assert false,
+    }
+
+    // 6. Unwritten transient sink returns InvalidSink; OOB sink & pass dep return InvalidSink/InvalidPassDep.
+    let g_usink = RenderGraph.new()
+    let us = g_usink.create_transient("unwritten_sink", desc)
+    assert g_usink.mark_sink(us)
+    match g_usink.compile() {
+        .Err(.InvalidSink { resource }) => assert resource == 0u32,
+        _ => assert false,
+    }
+    let g_bad_sink = RenderGraph.new()
+    g_bad_sink.sinks.push(ResourceId { index: 42u32 })
+    match g_bad_sink.compile() {
+        .Err(.InvalidSink { resource }) => assert resource == 42u32,
+        _ => assert false,
+    }
+    let g_bad_dep = RenderGraph.new()
+    let _ = g_bad_dep.add_pass("p0", no_r, no_r, true)
+    let pv = g_bad_dep.passes.view_of_mut()
+    pv[0u64].explicit_deps.push(PassId { index: 7u32 })
+    match g_bad_dep.compile() {
+        .Err(.InvalidPassDep { pass, depends_on }) => assert pass == 0u32 && depends_on == 7u32,
+        _ => assert false,
+    }
+
+    // 7. ByteSizeOverflow when summing live transient resource sizes exceeding u64::MAX.
+    let g_ovf = RenderGraph.new()
+    let huge = ResourceDesc.new(4000000000u32, 3000000000u32, 1u32, .StorageBuffer)
+    let h0 = g_ovf.create_transient("h0", huge)
+    let h1 = g_ovf.create_transient("h1", huge)
+    let _ = g_ovf.add_pass("w0", no_r, [h0], false)
+    let _ = g_ovf.add_pass("w1", no_r, [h1], false)
+    assert g_ovf.mark_sink(h0)
+    assert g_ovf.mark_sink(h1)
+    match g_ovf.compile() {
+        .Err(.ByteSizeOverflow) => {},
+        _ => assert false,
+    }
+}
+
+test "render_graph enforces WAR ordering on imported history resource" {
+    let g = RenderGraph.new()
+    let desc = ResourceDesc.new(256u32, 256u32, 4u32, .ColorTarget)
+    let history = g.import_resource("history", desc)
+    let copy_out = g.create_transient("copy_out", desc)
+    let no_r: [ResourceId; 0] = []
+
+    // P0 reads initial imported v0 into copy_out; P1 overwrites imported history (v1).
+    // Even if P1 has lower explicit priority, WAR guarantees P0 runs strictly before P1.
+    let p_read = g.add_pass("copy_history", [history], [copy_out], false)
+    let p_write = g.add_pass("overwrite_history", no_r, [history], false)
+    assert g.mark_sink(copy_out)
+    assert g.mark_sink(history)
+
+    if g.compile() is .Ok(cg) {
+        assert cg.live_pass_count() == 2u64
+        assert cg.order[0u64] == p_read
+        assert cg.order[1u64] == p_write
+        assert cg.slot_of(history).is_none()
+        assert cg.slot_of(copy_out).is_some()
+    } else {
+        assert false
+    }
+}
+
+test "prop render_graph random DAGs preserve topo order and disjoint slot lifetimes" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let g = RenderGraph.new()
+    let d0 = ResourceDesc.new(256u32, 256u32, 4u32, .ColorTarget)
+    let d1 = ResourceDesc.new(256u32, 256u32, 8u32, .ColorTarget)
+    let d2 = ResourceDesc.new(128u32, 128u32, 4u32, .DepthTarget)
+
+    let n_passes = random.uint_span(2u64, 12u64)
+    let outputs = Vec.with_capacity<ResourceId>(n_passes)
+
+    for i in 0u64..n_passes {
+        let dk = random.uint_span(0u64, 2u64)
+        let desc = if dk == 0u64 { d0 } else if dk == 1u64 { d1 } else { d2 }
+        let out_res = g.create_transient("res_${i}", desc)
+        outputs.push(out_res)
+
+        let reads = Vec.new<ResourceId>()
+        if i > 0u64 {
+            let num_r = random.uint_span(0u64, 2u64)
+            for _ in 0u64..num_r {
+                let src = random.uint_span(0u64, i - 1u64)
+                reads.push(outputs[src])
+            }
+        }
+        let side_eff = random.uint_span(0u64, 4u64) == 0u64
+        let _ = g.add_pass("p_${i}", reads.view_of(), [out_res], side_eff)
+    }
+
+    // Mark the final output (and optionally one earlier output) as sinks.
+    assert g.mark_sink(outputs[n_passes - 1u64])
+    if n_passes >= 3u64 && random.uint_span(0u64, 1u64) == 1u64 {
+        assert g.mark_sink(outputs[n_passes - 2u64])
+    }
+
+    let res = g.compile()
+    assert res.is_ok()
+    if res is .Ok(cg) {
+        assert cg.live_pass_count() + cg.culled_pass_count() == n_passes
+        assert cg.peak_bytes <= cg.unaliased_bytes
+        assert cg.memory_savings_pct >= 0.0f32 && cg.memory_savings_pct <= 100.0f32
+
+        // Map pass -> execution step.
+        let step_of = Vec.filled<Option<u32>>(n_passes, .None)
+        for s in 0u64..cg.order.len() {
+            step_of[cg.order[s].index.to_u64()] = .Some(s.to_u32())
+        }
+
+        // Every read of outputs[k] by live pass j must satisfy step(k) < step(j).
+        for j in 0u64..n_passes {
+            if step_of[j] is .Some(sj) {
+                for r in g.passes[j].reads.view_of() {
+                    if step_of[r.index.to_u64()] is .Some(sk) {
+                        assert sk < sj
+                    } else {
+                        assert false
+                    }
+                }
+            }
+        }
+
+        // No two transient resources sharing a physical slot may have overlapping lifetimes!
+        let rc = g.resources.len()
+        for a in 0u64..rc {
+            let b = a + 1u64
+            while b < rc {
+                let sa = cg.resource_to_slot[a]
+                let sb = cg.resource_to_slot[b]
+                if sa is .Some(va) {
+                    if sb is .Some(vb) {
+                        if va == vb {
+                            assert g.resources[a].desc == g.resources[b].desc
+                            match (cg.lifetimes[a], cg.lifetimes[b]) {
+                                (.Some(la), .Some(lb)) => {
+                                    assert la.last_step < lb.first_step || lb.last_step < la.first_step
+                                },
+                                _ => assert false,
+                            }
+                        }
+                    }
+                }
+                b = b + 1u64
+            }
+        }
+    }
+    let _ = seed
+}

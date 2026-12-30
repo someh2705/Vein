@@ -1,0 +1,923 @@
+namespace vein_render
+
+/// Usage classification for a virtual render-graph resource.
+@derive(Copy, Eq, Show)
+pub enum ResourceKind {
+    ColorTarget,
+    DepthTarget,
+    StorageBuffer,
+}
+
+/// 16-byte `Copy` physical compatibility descriptor for a virtual resource.
+///
+/// Transient resources can alias onto the same physical slot only when their `ResourceDesc`
+/// values match exactly and their live execution intervals do not overlap.
+@derive(Copy, Eq, Show)
+pub struct ResourceDesc {
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_pixel: u32,
+    pub kind: ResourceKind,
+}
+
+/// Creates a `ResourceDesc`.
+pub fn ResourceDesc.new(
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u32,
+    kind: ResourceKind,
+) -> ResourceDesc {
+    ResourceDesc { width, height, bytes_per_pixel, kind }
+}
+
+/// Computes `width * height * bytes_per_pixel` with checked `u64` arithmetic.
+///
+/// Returns `.None` when any dimension or `bytes_per_pixel` is `0`, or if the product overflows `u64`.
+pub fn ResourceDesc.byte_size(desc: ResourceDesc) -> Option<u64> {
+    if desc.width == 0u32 || desc.height == 0u32 || desc.bytes_per_pixel == 0u32 {
+        return .None
+    }
+    let wh = desc.width.to_u64() * desc.height.to_u64()
+    let bpp = desc.bytes_per_pixel.to_u64()
+    if bpp > std.u64.MAX / wh {
+        return .None
+    }
+    .Some(wh * bpp)
+}
+
+/// Handle referencing a virtual resource inside a `RenderGraph`.
+@derive(Copy, Eq, Show)
+pub struct ResourceId {
+    pub index: u32,
+}
+
+/// Handle referencing a render pass inside a `RenderGraph`.
+@derive(Copy, Eq, Show)
+pub struct PassId {
+    pub index: u32,
+}
+
+/// Structured compilation error returned by `RenderGraph.compile`.
+@derive(Copy, Eq, Show)
+pub enum RenderGraphError {
+    CycleDetected,
+    InvalidResourceDesc { resource: u32 },
+    InvalidResourceRef { pass: u32, resource: u32 },
+    InvalidPassDep { pass: u32, depends_on: u32 },
+    InvalidSink { resource: u32 },
+    UnwrittenTransientRead { pass: u32, resource: u32 },
+    ByteSizeOverflow,
+}
+
+/// Virtual resource declaration stored in a `RenderGraph`.
+@derive(Show)
+pub struct VirtualResource {
+    pub id: ResourceId,
+    pub name: str,
+    pub desc: ResourceDesc,
+    pub imported: bool,
+}
+
+/// Render pass declaration stored in a `RenderGraph`.
+@derive(Show)
+pub struct RenderPassNode {
+    pub id: PassId,
+    pub name: str,
+    pub reads: Vec<ResourceId>,
+    pub writes: Vec<ResourceId>,
+    pub side_effect: bool,
+    pub explicit_deps: Vec<PassId>,
+}
+
+/// Inclusive live execution interval `[first_step, last_step]` of a resource in compiled pass order.
+///
+/// Designated sink outputs pin `last_step = live_pass_count` so two write-only sinks never alias.
+@derive(Copy, Eq, Show)
+pub struct ResourceLifetime {
+    pub first_step: u32,
+    pub last_step: u32,
+}
+
+/// Physical backing slot assigned to one or more non-overlapping compatible transient resources.
+@derive(Copy, Eq, Show)
+pub struct PhysicalSlot {
+    pub slot_id: u32,
+    pub desc: ResourceDesc,
+    pub byte_size: u64,
+    pub last_end: u32,
+}
+
+/// Compiled execution schedule, dead-pass culling report, and transient memory aliasing layout.
+///
+/// `peak_bytes` and `unaliased_bytes` account strictly for *live transient* resources after
+/// dead-pass culling; imported external resources are never placed in the transient slot pool.
+pub struct CompiledRenderGraph {
+    pub order: Vec<PassId>,
+    pub culled_passes: Vec<PassId>,
+    pub physical_slots: Vec<PhysicalSlot>,
+    pub resource_to_slot: Vec<Option<u32>>,
+    pub lifetimes: Vec<Option<ResourceLifetime>>,
+    pub peak_bytes: u64,
+    pub unaliased_bytes: u64,
+    pub memory_savings_pct: f32,
+}
+
+/// Returns the assigned physical transient slot index for `res`, or `.None` if imported, dead, or OOB.
+pub fn CompiledRenderGraph.slot_of(cg: CompiledRenderGraph, res: ResourceId) -> Option<u32> {
+    let idx = res.index.to_u64()
+    if idx >= cg.resource_to_slot.len() {
+        return .None
+    }
+    cg.resource_to_slot[idx]
+}
+
+/// Returns the computed `[first_step, last_step]` lifetime for `res`, or `.None` if dead, imported, or OOB.
+pub fn CompiledRenderGraph.lifetime_of(
+    cg: CompiledRenderGraph,
+    res: ResourceId,
+) -> Option<ResourceLifetime> {
+    let idx = res.index.to_u64()
+    if idx >= cg.lifetimes.len() {
+        return .None
+    }
+    cg.lifetimes[idx]
+}
+
+/// Returns the number of live passes in topological execution order.
+pub fn CompiledRenderGraph.live_pass_count(cg: CompiledRenderGraph) -> u64 {
+    cg.order.len()
+}
+
+/// Returns the number of unreachable passes removed by dead-pass culling.
+pub fn CompiledRenderGraph.culled_pass_count(cg: CompiledRenderGraph) -> u64 {
+    cg.culled_passes.len()
+}
+
+/// Returns the number of physical transient backing slots allocated.
+pub fn CompiledRenderGraph.slot_count(cg: CompiledRenderGraph) -> u64 {
+    cg.physical_slots.len()
+}
+
+/// Serializes `cg` metrics into compact deterministic JSON for debugging and agent audits.
+pub fn CompiledRenderGraph.to_json(cg: CompiledRenderGraph) -> str {
+    let out = std.bytes.Bytes.with_capacity(160u64)
+    out.push_str("{\"live_passes\":")
+    out.push_u64(cg.order.len())
+    out.push_str(",\"culled_passes\":")
+    out.push_u64(cg.culled_passes.len())
+    out.push_str(",\"physical_slots\":")
+    out.push_u64(cg.physical_slots.len())
+    out.push_str(",\"peak_bytes\":")
+    out.push_u64(cg.peak_bytes)
+    out.push_str(",\"unaliased_bytes\":")
+    out.push_u64(cg.unaliased_bytes)
+    out.push_str(",\"memory_savings_pct\":")
+    let pct_str = ""
+    std.text.push_f32_shortest(mut pct_str, cg.memory_savings_pct)
+    out.push_str(pct_str)
+    out.push_str("}")
+    out.into_str_lossy()
+}
+
+/// Declarative frame render graph supporting SSA resource versioning, read-modify-write & WAW/WAR
+/// ordering, cycle rejection, backward dead-pass culling, and greedy transient resource aliasing.
+///
+/// SSA ordering follows pass declaration order: reads bind to the most recent preceding writer,
+/// read-modify-write binds its read to the prior writer without self-cycling, and a read-only
+/// pass declared before any writer of a transient resource binds to the final writer of that
+/// resource. Reading an unwritten transient resource (or RMW on a transient before any producer)
+/// is rejected with `RenderGraphError.UnwrittenTransientRead`.
+pub struct RenderGraph {
+    pub resources: Vec<VirtualResource>,
+    pub passes: Vec<RenderPassNode>,
+    pub sinks: Vec<ResourceId>,
+}
+
+/// Creates an empty `RenderGraph`.
+pub fn RenderGraph.new() -> RenderGraph {
+    RenderGraph {
+        resources: Vec.new<VirtualResource>(),
+        passes: Vec.new<RenderPassNode>(),
+        sinks: Vec.new<ResourceId>(),
+    }
+}
+
+/// Declares an aliasable transient virtual resource owned by the frame graph.
+pub fn RenderGraph.create_transient(
+    mut g: RenderGraph,
+    name: str,
+    desc: ResourceDesc,
+) -> ResourceId {
+    assert g.resources.len() < std.u32.MAX.to_u64()
+    let id = ResourceId { index: g.resources.len().to_u32() }
+    g.resources.push(VirtualResource {
+        id,
+        name: name.clone(),
+        desc,
+        imported: false,
+    })
+    id
+}
+
+/// Declares a non-aliasable external/imported resource (such as a swapchain backbuffer or history).
+pub fn RenderGraph.import_resource(
+    mut g: RenderGraph,
+    name: str,
+    desc: ResourceDesc,
+) -> ResourceId {
+    assert g.resources.len() < std.u32.MAX.to_u64()
+    let id = ResourceId { index: g.resources.len().to_u32() }
+    g.resources.push(VirtualResource {
+        id,
+        name: name.clone(),
+        desc,
+        imported: true,
+    })
+    id
+}
+
+/// Appends a pass reading `reads` and writing `writes`. Passes with `side_effect = true` are
+/// always kept live even if none of their outputs reach a sink.
+pub fn RenderGraph.add_pass(
+    mut g: RenderGraph,
+    name: str,
+    reads: [ResourceId],
+    writes: [ResourceId],
+    side_effect: bool,
+) -> PassId {
+    assert g.passes.len() < std.u32.MAX.to_u64()
+    let id = PassId { index: g.passes.len().to_u32() }
+    let r_vec = Vec.with_capacity<ResourceId>(reads.len())
+    for r in reads {
+        r_vec.push(r)
+    }
+    let w_vec = Vec.with_capacity<ResourceId>(writes.len())
+    for w in writes {
+        w_vec.push(w)
+    }
+    g.passes.push(RenderPassNode {
+        id,
+        name: name.clone(),
+        reads: move r_vec,
+        writes: move w_vec,
+        side_effect,
+        explicit_deps: Vec.new<PassId>(),
+    })
+    id
+}
+
+/// Adds an explicit ordering and liveness dependency requiring `depends_on` to execute before `pass`.
+///
+/// Returns `false` if either `PassId` is out of bounds. Self-dependencies are recorded so
+/// `compile` detects and rejects them as `RenderGraphError.CycleDetected`.
+pub fn RenderGraph.add_dependency(mut g: RenderGraph, pass: PassId, depends_on: PassId) -> bool {
+    let p_idx = pass.index.to_u64()
+    let d_idx = depends_on.index.to_u64()
+    if p_idx >= g.passes.len() || d_idx >= g.passes.len() {
+        return false
+    }
+    let pv = g.passes.view_of_mut()
+    pv[p_idx].explicit_deps.push(depends_on)
+    true
+}
+
+/// Marks `res` as a graph output sink whose producer chain is kept live and whose lifetime
+/// is pinned to `live_pass_count` so write-only sinks never alias onto the same physical slot.
+pub fn RenderGraph.mark_sink(mut g: RenderGraph, res: ResourceId) -> bool {
+    if res.index.to_u64() >= g.resources.len() {
+        return false
+    }
+    g.sinks.push(res)
+    true
+}
+
+priv fn rg_checked_add(a: u64, b: u64) -> Option<u64> {
+    if b > std.u64.MAX - a {
+        return .None
+    }
+    .Some(a + b)
+}
+
+priv fn rg_edge_key(u: u32, v: u32) -> u64 {
+    (u.to_u64() << 32u64) | v.to_u64()
+}
+
+priv fn rg_min_heap_push(mut heap: Vec<u32>, val: u32) {
+    let pos = heap.len()
+    heap.push(val)
+    while pos > 0u64 {
+        let parent = (pos - 1u64) / 2u64
+        if heap[pos] < heap[parent] {
+            let tmp = heap[parent]
+            heap[parent] = heap[pos]
+            heap[pos] = tmp
+            pos = parent
+        } else {
+            break
+        }
+    }
+}
+
+priv fn rg_min_heap_pop(mut heap: Vec<u32>) -> u32 {
+    let top = heap[0u64]
+    let last_idx = heap.len() - 1u64
+    let last = heap.pop() ?? top
+    if last_idx == 0u64 {
+        return top
+    }
+    heap[0u64] = last
+    let n = heap.len()
+    let pos = 0u64
+    while true {
+        let left = pos * 2u64 + 1u64
+        if left >= n {
+            break
+        }
+        let best = left
+        let right = left + 1u64
+        if right < n && heap[right] < heap[left] {
+            best = right
+        }
+        if heap[best] < heap[pos] {
+            let tmp = heap[pos]
+            heap[pos] = heap[best]
+            heap[best] = tmp
+            pos = best
+        } else {
+            break
+        }
+    }
+    top
+}
+
+@derive(Copy)
+priv struct RgDeferredRead {
+    pass_idx: u32,
+    res_idx: u32,
+}
+
+@derive(Copy)
+priv struct RgLiveTransient {
+    res_idx: u32,
+    first_step: u32,
+    last_step: u32,
+    desc: ResourceDesc,
+    byte_size: u64,
+}
+
+priv fn rg_cmp_live_transient(a: RgLiveTransient, b: RgLiveTransient) -> std.Ordering {
+    if a.first_step < b.first_step { return .Less }
+    if a.first_step > b.first_step { return .Greater }
+    if a.last_step < b.last_step { return .Less }
+    if a.last_step > b.last_step { return .Greater }
+    if a.res_idx < b.res_idx { return .Less }
+    if a.res_idx > b.res_idx { return .Greater }
+    .Equal
+}
+
+priv fn rg_vec_contains_u32(xs: [u32], target: u32) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Flat CSR directed graph (`offsets[u]..offsets[u + 1]` slices `targets`) avoiding inner `Vec`s.
+priv struct RgCsr {
+    offsets: Vec<u32>,
+    targets: Vec<u32>,
+}
+
+priv fn rg_build_csr(node_count: u64, src: [u32], dst: [u32]) -> RgCsr {
+    let counts = Vec.filled<u32>(node_count, 0u32)
+    let m = src.len()
+    for i in 0u64..m {
+        let u = src[i].to_u64()
+        counts[u] = counts[u] + 1u32
+    }
+    let offsets = Vec.with_capacity<u32>(node_count + 1u64)
+    let cursor = Vec.with_capacity<u32>(node_count)
+    let acc = 0u32
+    for u in 0u64..node_count {
+        offsets.push(acc)
+        cursor.push(acc)
+        acc = acc + counts[u]
+    }
+    offsets.push(acc)
+    let targets = Vec.filled<u32>(acc.to_u64(), 0u32)
+    for i in 0u64..m {
+        let u = src[i].to_u64()
+        let pos = cursor[u].to_u64()
+        targets[pos] = dst[i]
+        cursor[u] = cursor[u] + 1u32
+    }
+    RgCsr { offsets: move offsets, targets: move targets }
+}
+
+/// Result of a single unified SSA edge-building pass (used for both full-graph check & live pass).
+priv struct RgBuiltEdges {
+    fwd: RgCsr,
+    data_rev: RgCsr,
+    in_deg: Vec<u32>,
+    last_writer: Vec<Option<u32>>,
+}
+
+/// Unified O(V + E) SSA edge builder for RAW, WAR, WAW, and explicit dependencies.
+///
+/// When `filter_live` is `true`, skips passes with `!live_mask[pi]` so culled middle writers
+/// never sever WAR/WAW ordering between surviving live passes. Uses flat CSR output and
+/// reused per-pass deduplication scratch vectors to minimize heap allocations.
+priv fn rg_build_edges(
+    g: RenderGraph,
+    filter_live: bool,
+    live_mask: [bool],
+    build_data_rev: bool,
+) -> Result<RgBuiltEdges, RenderGraphError> {
+    let res_count = g.resources.len()
+    let pass_count = g.passes.len()
+
+    let ord_u = Vec.new<u32>()
+    let ord_v = Vec.new<u32>()
+    let rev_u = Vec.new<u32>()
+    let rev_v = Vec.new<u32>()
+    let in_deg = Vec.filled<u32>(pass_count, 0u32)
+    let seen_ord = std.Set.new<u64>()
+    let seen_data = std.Set.new<u64>()
+
+    let last_writer = Vec.filled<Option<u32>>(res_count, .None)
+    // Flat reader buffer partitioned by write epochs using per-resource reader lists only when needed:
+    // store `(res_idx, reader_pass)` pairs per resource in a single flat vector? Even simpler and
+    // O(V + E): track `readers_since_write` with a compact per-resource start/end list, or
+    // `readers_head: Vec<i32>` + `readers_next: Vec<i32>` + `readers_pass: Vec<u32>` (zero inner Vecs!).
+    let rsw_head = Vec.filled<i32>(res_count, -1i32)
+    let rsw_pass = Vec.new<u32>()
+    let rsw_next = Vec.new<i32>()
+
+    let deferred_reads = Vec.new<RgDeferredRead>()
+    let uniq_reads = Vec.new<u32>()
+    let uniq_writes = Vec.new<u32>()
+
+    for pi in 0u64..pass_count {
+        if filter_live && !live_mask[pi] {
+            continue
+        }
+        let p_u32 = pi.to_u32()
+        let p = g.passes[pi]
+
+        uniq_reads.clear()
+        for r in p.reads.view_of() {
+            if !rg_vec_contains_u32(uniq_reads.view_of(), r.index) {
+                uniq_reads.push(r.index)
+            }
+        }
+        uniq_writes.clear()
+        for w in p.writes.view_of() {
+            if !rg_vec_contains_u32(uniq_writes.view_of(), w.index) {
+                uniq_writes.push(w.index)
+            }
+        }
+
+        // Explicit pass dependencies (both ordering and liveness).
+        for dep in p.explicit_deps.view_of() {
+            let d_u32 = dep.index
+            if filter_live && !live_mask[d_u32.to_u64()] {
+                continue
+            }
+            if d_u32 == p_u32 {
+                return .Err(.CycleDetected)
+            }
+            let ek = rg_edge_key(d_u32, p_u32)
+            if seen_ord.insert(ek) {
+                ord_u.push(d_u32)
+                ord_v.push(p_u32)
+                in_deg[pi] = in_deg[pi] + 1u32
+            }
+            if build_data_rev && seen_data.insert(ek) {
+                rev_u.push(p_u32)
+                rev_v.push(d_u32)
+            }
+        }
+
+        // Process reads BEFORE writes so read-modify-write binds to the prior writer (no self-cycle).
+        for r_idx in uniq_reads.view_of() {
+            let r64 = r_idx.to_u64()
+            match last_writer[r64] {
+                .Some(w_u32) => {
+                    if w_u32 != p_u32 {
+                        let ek = rg_edge_key(w_u32, p_u32)
+                        if seen_ord.insert(ek) {
+                            ord_u.push(w_u32)
+                            ord_v.push(p_u32)
+                            in_deg[pi] = in_deg[pi] + 1u32
+                        }
+                        if build_data_rev && seen_data.insert(ek) {
+                            rev_u.push(p_u32)
+                            rev_v.push(w_u32)
+                        }
+                    }
+                    let node_i = rsw_pass.len().to_i32()
+                    rsw_pass.push(p_u32)
+                    rsw_next.push(rsw_head[r64])
+                    rsw_head[r64] = node_i
+                },
+                .None => {
+                    if g.resources[r64].imported {
+                        // Imported external resource has valid initial state v0; record reader for WAR.
+                        let node_i = rsw_pass.len().to_i32()
+                        rsw_pass.push(p_u32)
+                        rsw_next.push(rsw_head[r64])
+                        rsw_head[r64] = node_i
+                    } else if rg_vec_contains_u32(uniq_writes.view_of(), r_idx) {
+                        // In-place RMW on a transient resource before any producer wrote it.
+                        return .Err(.UnwrittenTransientRead { pass: p_u32, resource: r_idx })
+                    } else {
+                        // Out-of-order read-only pass on a transient resource; resolved below.
+                        deferred_reads.push(RgDeferredRead { pass_idx: p_u32, res_idx: r_idx })
+                    }
+                },
+            }
+        }
+
+        // Process writes: add WAW from prior writer and WAR from intervening readers, then bump version.
+        for w_idx in uniq_writes.view_of() {
+            let w64 = w_idx.to_u64()
+            if last_writer[w64] is .Some(prev_w) {
+                if prev_w != p_u32 {
+                    let ek = rg_edge_key(prev_w, p_u32)
+                    if seen_ord.insert(ek) {
+                        ord_u.push(prev_w)
+                        ord_v.push(p_u32)
+                        in_deg[pi] = in_deg[pi] + 1u32
+                    }
+                }
+            }
+            let cur_r = rsw_head[w64]
+            while cur_r >= 0i32 {
+                let r_u64 = cur_r.to_u64()
+                let reader = rsw_pass[r_u64]
+                if reader != p_u32 {
+                    let ek = rg_edge_key(reader, p_u32)
+                    if seen_ord.insert(ek) {
+                        ord_u.push(reader)
+                        ord_v.push(p_u32)
+                        in_deg[pi] = in_deg[pi] + 1u32
+                    }
+                }
+                cur_r = rsw_next[r_u64]
+            }
+            rsw_head[w64] = -1i32
+            last_writer[w64] = .Some(p_u32)
+        }
+    }
+
+    // Bind deferred out-of-order transient reads to the final writer; reject unwritten transients.
+    for dr in deferred_reads.view_of() {
+        let r64 = dr.res_idx.to_u64()
+        match last_writer[r64] {
+            .Some(w_u32) => {
+                if w_u32 != dr.pass_idx {
+                    let ek = rg_edge_key(w_u32, dr.pass_idx)
+                    if seen_ord.insert(ek) {
+                        ord_u.push(w_u32)
+                        ord_v.push(dr.pass_idx)
+                        in_deg[dr.pass_idx.to_u64()] = in_deg[dr.pass_idx.to_u64()] + 1u32
+                    }
+                    if build_data_rev && seen_data.insert(ek) {
+                        rev_u.push(dr.pass_idx)
+                        rev_v.push(w_u32)
+                    }
+                }
+            },
+            .None => {
+                return .Err(.UnwrittenTransientRead { pass: dr.pass_idx, resource: dr.res_idx })
+            },
+        }
+    }
+
+    let fwd = rg_build_csr(pass_count, ord_u.view_of(), ord_v.view_of())
+    let data_rev = if build_data_rev {
+        rg_build_csr(pass_count, rev_u.view_of(), rev_v.view_of())
+    } else {
+        RgCsr { offsets: Vec.new<u32>(), targets: Vec.new<u32>() }
+    }
+    .Ok(RgBuiltEdges {
+        fwd: move fwd,
+        data_rev: move data_rev,
+        in_deg: move in_deg,
+        last_writer: move last_writer,
+    })
+}
+
+/// Compiles `g` in `O((V + E) log V)`: validates every declared resource descriptor (including
+/// dead resources), rejects cycles and unwritten transient reads/sinks, culls dead passes via
+/// `O(V + E)` backward BFS, pins sink lifetimes to `live_pass_count`, and aliases live transient
+/// resources via greedy linear-scan slot allocation.
+pub fn RenderGraph.compile(g: RenderGraph) -> Result<CompiledRenderGraph, RenderGraphError> {
+    let res_count = g.resources.len()
+    let pass_count = g.passes.len()
+
+    // 1. Validate every declared resource descriptor (including dead ones) and cache byte sizes.
+    let res_bytes = Vec.with_capacity<u64>(res_count)
+    for ri in 0u64..res_count {
+        match g.resources[ri].desc.byte_size() {
+            .Some(sz) => res_bytes.push(sz),
+            .None => return .Err(.InvalidResourceDesc { resource: ri.to_u32() }),
+        }
+    }
+
+    // 2. Validate sinks and build fast sink-membership lookup.
+    let is_sink = Vec.filled<bool>(res_count, false)
+    for si in 0u64..g.sinks.len() {
+        let r = g.sinks[si].index.to_u64()
+        if r >= res_count {
+            return .Err(.InvalidSink { resource: g.sinks[si].index })
+        }
+        is_sink[r] = true
+    }
+
+    // 3. Validate pass resource references and explicit pass dependencies.
+    for pi in 0u64..pass_count {
+        let p = g.passes[pi]
+        for r in p.reads.view_of() {
+            if r.index.to_u64() >= res_count {
+                return .Err(.InvalidResourceRef { pass: pi.to_u32(), resource: r.index })
+            }
+        }
+        for w in p.writes.view_of() {
+            if w.index.to_u64() >= res_count {
+                return .Err(.InvalidResourceRef { pass: pi.to_u32(), resource: w.index })
+            }
+        }
+        for d in p.explicit_deps.view_of() {
+            if d.index.to_u64() >= pass_count {
+                return .Err(.InvalidPassDep { pass: pi.to_u32(), depends_on: d.index })
+            }
+        }
+    }
+
+    if pass_count == 0u64 {
+        for ri in 0u64..res_count {
+            if is_sink[ri] && !g.resources[ri].imported {
+                return .Err(.InvalidSink { resource: ri.to_u32() })
+            }
+        }
+        return .Ok(CompiledRenderGraph {
+            order: Vec.new<PassId>(),
+            culled_passes: Vec.new<PassId>(),
+            physical_slots: Vec.new<PhysicalSlot>(),
+            resource_to_slot: Vec.filled<Option<u32>>(res_count, .None),
+            lifetimes: Vec.filled<Option<ResourceLifetime>>(res_count, .None),
+            peak_bytes: 0u64,
+            unaliased_bytes: 0u64,
+            memory_savings_pct: 0.0f32,
+        })
+    }
+
+    // 4. Build full-graph SSA edges via flat CSR (rejects self-cycles and unwritten transient reads).
+    let no_mask: [bool; 0] = []
+    let full = match rg_build_edges(g, false, no_mask, true) {
+        .Ok(e) => e,
+        .Err(err) => return .Err(err),
+    }
+
+    // Reject unwritten transient sinks (imported external sinks with no writers remain valid).
+    for ri in 0u64..res_count {
+        if is_sink[ri] && !g.resources[ri].imported && full.last_writer[ri].is_none() {
+            return .Err(.InvalidSink { resource: ri.to_u32() })
+        }
+    }
+
+    // 5. Full-graph Kahn cycle check (rejects cycles anywhere in the declared graph).
+    let check_deg = Vec.with_capacity<u32>(pass_count)
+    let check_q = Vec.new<u32>()
+    for pi in 0u64..pass_count {
+        let d = full.in_deg[pi]
+        check_deg.push(d)
+        if d == 0u32 {
+            check_q.push(pi.to_u32())
+        }
+    }
+    let visited = 0u64
+    let q_head = 0u64
+    while q_head < check_q.len() {
+        let u = check_q[q_head].to_u64()
+        q_head = q_head + 1u64
+        visited = visited + 1u64
+        let start = full.fwd.offsets[u].to_u64()
+        let end = full.fwd.offsets[u + 1u64].to_u64()
+        let ei = start
+        while ei < end {
+            let v = full.fwd.targets[ei]
+            let v64 = v.to_u64()
+            check_deg[v64] = check_deg[v64] - 1u32
+            if check_deg[v64] == 0u32 {
+                check_q.push(v)
+            }
+            ei = ei + 1u64
+        }
+    }
+    if visited < pass_count {
+        return .Err(.CycleDetected)
+    }
+
+    // 6. O(V + E) backward dead-pass culling from sink final writers + side_effect passes.
+    let live = Vec.filled<bool>(pass_count, false)
+    let live_stack = Vec.new<u32>()
+    for pi in 0u64..pass_count {
+        if g.passes[pi].side_effect {
+            live[pi] = true
+            live_stack.push(pi.to_u32())
+        }
+    }
+    for ri in 0u64..res_count {
+        if is_sink[ri] {
+            if full.last_writer[ri] is .Some(w_u32) {
+                let w64 = w_u32.to_u64()
+                if !live[w64] {
+                    live[w64] = true
+                    live_stack.push(w_u32)
+                }
+            }
+        }
+    }
+    while !live_stack.is_empty() {
+        let cur = try { live_stack.pop()? } catch { std.NotFound { .. } => break }
+        let c64 = cur.to_u64()
+        let start = full.data_rev.offsets[c64].to_u64()
+        let end = full.data_rev.offsets[c64 + 1u64].to_u64()
+        let ei = start
+        while ei < end {
+            let prev = full.data_rev.targets[ei]
+            let p64 = prev.to_u64()
+            if !live[p64] {
+                live[p64] = true
+                live_stack.push(prev)
+            }
+            ei = ei + 1u64
+        }
+    }
+
+    // 7. Rebuild live-only ordering edges via the shared helper so a culled middle writer never
+    //    severs WAR/WAW ordering, then run deterministic min-heap Kahn topological sort.
+    let culled_passes = Vec.new<PassId>()
+    for pi in 0u64..pass_count {
+        if !live[pi] {
+            culled_passes.push(PassId { index: pi.to_u32() })
+        }
+    }
+    let live_edges = match rg_build_edges(g, true, live.view_of(), false) {
+        .Ok(e) => e,
+        .Err(err) => return .Err(err),
+    }
+
+    let live_in_deg = live_edges.in_deg
+    let ready = Vec.new<u32>()
+    for pi in 0u64..pass_count {
+        if live[pi] && live_in_deg[pi] == 0u32 {
+            rg_min_heap_push(mut ready, pi.to_u32())
+        }
+    }
+    let live_expected = pass_count - culled_passes.len()
+    let order = Vec.with_capacity<PassId>(live_expected)
+    while !ready.is_empty() {
+        let u = rg_min_heap_pop(mut ready)
+        order.push(PassId { index: u })
+        let u64_idx = u.to_u64()
+        let start = live_edges.fwd.offsets[u64_idx].to_u64()
+        let end = live_edges.fwd.offsets[u64_idx + 1u64].to_u64()
+        let ei = start
+        while ei < end {
+            let v = live_edges.fwd.targets[ei]
+            let v64 = v.to_u64()
+            live_in_deg[v64] = live_in_deg[v64] - 1u32
+            if live_in_deg[v64] == 0u32 {
+                rg_min_heap_push(mut ready, v)
+            }
+            ei = ei + 1u64
+        }
+    }
+    if order.len() < live_expected {
+        return .Err(.CycleDetected)
+    }
+
+    // 8. Compute live transient resource lifetimes over culled topological order.
+    let live_count_u32 = order.len().to_u32()
+    let has_life = Vec.filled<bool>(res_count, false)
+    let first_step = Vec.filled<u32>(res_count, 0u32)
+    let last_step = Vec.filled<u32>(res_count, 0u32)
+
+    for step_u64 in 0u64..order.len() {
+        let step = step_u64.to_u32()
+        let p = g.passes[order[step_u64].index.to_u64()]
+        for r in p.reads.view_of() {
+            let r64 = r.index.to_u64()
+            if !g.resources[r64].imported {
+                if !has_life[r64] {
+                    has_life[r64] = true
+                    first_step[r64] = step
+                    last_step[r64] = step
+                } else {
+                    if step < first_step[r64] { first_step[r64] = step }
+                    if step > last_step[r64] { last_step[r64] = step }
+                }
+            }
+        }
+        for w in p.writes.view_of() {
+            let w64 = w.index.to_u64()
+            if !g.resources[w64].imported {
+                if !has_life[w64] {
+                    has_life[w64] = true
+                    first_step[w64] = step
+                    last_step[w64] = step
+                } else {
+                    if step < first_step[w64] { first_step[w64] = step }
+                    if step > last_step[w64] { last_step[w64] = step }
+                }
+            }
+        }
+    }
+
+    // Pin designated sink transient outputs to `live_pass_count` so write-only sinks never alias.
+    let lifetimes = Vec.filled<Option<ResourceLifetime>>(res_count, .None)
+    let live_transients = Vec.new<RgLiveTransient>()
+    let unaliased_bytes = 0u64
+
+    for ri in 0u64..res_count {
+        if g.resources[ri].imported || !has_life[ri] {
+            continue
+        }
+        let f_step = first_step[ri]
+        let l_step = if is_sink[ri] { live_count_u32 } else { last_step[ri] }
+        lifetimes[ri] = .Some(ResourceLifetime { first_step: f_step, last_step: l_step })
+        let sz = res_bytes[ri]
+        match rg_checked_add(unaliased_bytes, sz) {
+            .Some(next_sum) => { unaliased_bytes = next_sum },
+            .None => return .Err(.ByteSizeOverflow),
+        }
+        live_transients.push(RgLiveTransient {
+            res_idx: ri.to_u32(),
+            first_step: f_step,
+            last_step: l_step,
+            desc: g.resources[ri].desc,
+            byte_size: sz,
+        })
+    }
+
+    // 9. Greedy linear-scan transient slot allocator (`slot.last_end < res.first_step`, strict <).
+    live_transients.sort_by { a, b => rg_cmp_live_transient(a, b) }
+    let physical_slots = Vec.new<PhysicalSlot>()
+    let resource_to_slot = Vec.filled<Option<u32>>(res_count, .None)
+    let peak_bytes = 0u64
+
+    for lt in live_transients.view_of() {
+        let reused = false
+        let slot_count = physical_slots.len()
+        for si in 0u64..slot_count {
+            let slot = physical_slots[si]
+            if slot.desc == lt.desc && slot.last_end < lt.first_step {
+                physical_slots[si] = PhysicalSlot {
+                    slot_id: slot.slot_id,
+                    desc: slot.desc,
+                    byte_size: slot.byte_size,
+                    last_end: lt.last_step,
+                }
+                resource_to_slot[lt.res_idx.to_u64()] = .Some(slot.slot_id)
+                reused = true
+                break
+            }
+        }
+        if !reused {
+            let sid = physical_slots.len().to_u32()
+            physical_slots.push(PhysicalSlot {
+                slot_id: sid,
+                desc: lt.desc,
+                byte_size: lt.byte_size,
+                last_end: lt.last_step,
+            })
+            match rg_checked_add(peak_bytes, lt.byte_size) {
+                .Some(next_peak) => { peak_bytes = next_peak },
+                .None => return .Err(.ByteSizeOverflow),
+            }
+            resource_to_slot[lt.res_idx.to_u64()] = .Some(sid)
+        }
+    }
+
+    let savings = if unaliased_bytes > 0u64 {
+        (((unaliased_bytes - peak_bytes).to_f64() / unaliased_bytes.to_f64()) * 100.0f64).to_f32()
+    } else {
+        0.0f32
+    }
+
+    .Ok(CompiledRenderGraph {
+        order: move order,
+        culled_passes: move culled_passes,
+        physical_slots: move physical_slots,
+        resource_to_slot: move resource_to_slot,
+        lifetimes: move lifetimes,
+        peak_bytes,
+        unaliased_bytes,
+        memory_savings_pct: savings,
+    })
+}
