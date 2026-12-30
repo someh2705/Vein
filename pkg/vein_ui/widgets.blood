@@ -1,0 +1,170 @@
+namespace vein_ui
+
+priv fn widget_clamp_nonneg(v: f32) -> f32 {
+    if v > 0.0f32 { v } else { 0.0f32 }
+}
+
+priv fn clamp_ratio(v: f32) -> f32 {
+    if !(v > 0.0f32) {
+        0.0f32
+    } else if v > 1.0f32 {
+        1.0f32
+    } else {
+        v
+    }
+}
+
+/// Appends a container panel node under `parent` with the given layout direction, size, padding, and gap.
+pub fn add_panel(
+    mut tree: UiTree,
+    parent: std.SlotMap.Key<UiNode>,
+    node_id: u64,
+    label: str,
+    dir: UiDirection,
+    w: f32,
+    h: f32,
+    padding: f32,
+    gap: f32,
+) -> Option<std.SlotMap.Key<UiNode>> {
+    tree.add_child(parent, node_id, label, dir, w, h, padding, gap, 0.0f32)
+}
+
+/// Appends a fixed-size button leaf node under `parent`.
+pub fn add_button(
+    mut tree: UiTree,
+    parent: std.SlotMap.Key<UiNode>,
+    node_id: u64,
+    label: str,
+    w: f32,
+    h: f32,
+) -> Option<std.SlotMap.Key<UiNode>> {
+    tree.add_child(parent, node_id, label, .Row, w, h, 0.0f32, 0.0f32, 0.0f32)
+}
+
+/// Appends a progress bar track `Row` with zero padding and an inner fill node sized `w * clamp(ratio, 0, 1)`.
+///
+/// Note: `compute_layout` treats a child with `width == 0.0` and `flex_grow == 0.0` as auto-sized,
+/// so at `ratio <= 0.0` the fill node records `width == 0.0` in the tree while layout expands it
+/// to the track width (avoiding a `ZeroSize` audit issue).
+pub fn add_progress_bar(
+    mut tree: UiTree,
+    parent: std.SlotMap.Key<UiNode>,
+    track_id: u64,
+    fill_id: u64,
+    label: str,
+    w: f32,
+    h: f32,
+    ratio: f32,
+) -> Option<std.SlotMap.Key<UiNode>> {
+    let safe_w = widget_clamp_nonneg(w)
+    let safe_h = widget_clamp_nonneg(h)
+    let fill_w = safe_w * clamp_ratio(ratio)
+    let .Some(track_key) = tree.add_child(parent, track_id, label, .Row, safe_w, safe_h, 0.0f32, 0.0f32, 0.0f32) else {
+        return .None
+    }
+    let .Some(_) = tree.add_child(track_key, fill_id, label, .Row, fill_w, safe_h, 0.0f32, 0.0f32, 0.0f32) else {
+        let _ = tree.remove(track_key)
+        return .None
+    }
+    .Some(track_key)
+}
+
+/// Appends a horizontal inventory/hotbar row containing `slot_count` fixed square slots.
+pub fn add_slot_row(
+    mut tree: UiTree,
+    parent: std.SlotMap.Key<UiNode>,
+    row_id: u64,
+    first_slot_id: u64,
+    slot_count: u32,
+    slot_size: f32,
+    gap: f32,
+) -> Option<std.SlotMap.Key<UiNode>> {
+    let safe_size = widget_clamp_nonneg(slot_size)
+    let safe_gap = widget_clamp_nonneg(gap)
+    let gaps_w = if slot_count > 1u32 { safe_gap * (slot_count - 1u32).to_f32() } else { 0.0f32 }
+    let row_w = safe_size * slot_count.to_f32() + gaps_w
+    let .Some(row_key) = tree.add_child(parent, row_id, "slot_row", .Row, row_w, safe_size, 0.0f32, safe_gap, 0.0f32) else {
+        return .None
+    }
+    for i in 0..slot_count {
+        let slot_id = first_slot_id + i.to_u64()
+        let .Some(_) = tree.add_child(row_key, slot_id, "slot", .Row, safe_size, safe_size, 0.0f32, 0.0f32, 0.0f32) else {
+            let _ = tree.remove(row_key)
+            return .None
+        }
+    }
+    .Some(row_key)
+}
+
+/// Ordered, deduplicated keyboard focus ring over UI node IDs.
+pub struct FocusOrder {
+    priv ids: Vec<u64>,
+    priv index: u64,
+}
+
+/// Creates an empty `FocusOrder`.
+pub fn FocusOrder.new() -> FocusOrder {
+    FocusOrder { ids: Vec.new<u64>(), index: 0u64 }
+}
+
+/// Appends `id` to the focus order if it is not already present.
+pub fn FocusOrder.push(mut fo: FocusOrder, id: u64) {
+    for existing in fo.ids.view_of() {
+        if existing == id {
+            return
+        }
+    }
+    fo.ids.push(id)
+}
+
+/// Returns the number of unique focusable IDs in `fo`.
+pub fn FocusOrder.len(fo: FocusOrder) -> u64 {
+    fo.ids.len()
+}
+
+/// Returns `true` if `fo` contains no focusable IDs.
+pub fn FocusOrder.is_empty(fo: FocusOrder) -> bool {
+    fo.ids.is_empty()
+}
+
+/// Returns the currently focused node ID, or `None` when empty.
+pub fn FocusOrder.focused_id(fo: FocusOrder) -> Option<u64> {
+    let n = fo.ids.len()
+    if n == 0u64 {
+        return .None
+    }
+    let idx = fo.index % n
+    .Some(fo.ids.view_of()[idx])
+}
+
+/// Advances focus forward by one slot, wrapping from the end to the start.
+pub fn FocusOrder.focus_next(mut fo: FocusOrder) -> Option<u64> {
+    let n = fo.ids.len()
+    if n == 0u64 {
+        return .None
+    }
+    fo.index = (fo.index + 1u64) % n
+    .Some(fo.ids.view_of()[fo.index])
+}
+
+/// Moves focus backward by one slot, wrapping from the start to the end.
+pub fn FocusOrder.focus_prev(mut fo: FocusOrder) -> Option<u64> {
+    let n = fo.ids.len()
+    if n == 0u64 {
+        return .None
+    }
+    fo.index = if fo.index == 0u64 { n - 1u64 } else { fo.index - 1u64 }
+    .Some(fo.ids.view_of()[fo.index])
+}
+
+/// Moves focus directly to `id` if present. Returns `true` when found.
+pub fn FocusOrder.focus_id(mut fo: FocusOrder, id: u64) -> bool {
+    let v = fo.ids.view_of()
+    for i in 0..v.len() {
+        if v[i] == id {
+            fo.index = i
+            return true
+        }
+    }
+    false
+}
