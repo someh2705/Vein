@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check, lint, test, and run showcases
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Clang is installed
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: Install Blood v0.0.28 (SHA-256 verified)
+        shell: bash
+        env:
+          BLOOD_VERSION: "0.0.28"
+        run: |
+          set -euo pipefail
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          INSTALL_DIR="${HOME}/.local/blood"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+
+          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${WORK_DIR}/${ARCHIVE}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${WORK_DIR}/SHA256SUMS.txt"
+
+          tr -d '\r' < "${WORK_DIR}/SHA256SUMS.txt" > "${WORK_DIR}/SHA256SUMS.unix.txt"
+          EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*" f { print $1 "  " f }' "${WORK_DIR}/SHA256SUMS.unix.txt")"
+          MATCH_COUNT="$(printf '%s\n' "${EXPECTED}" | awk 'NF > 0 { c++ } END { print c + 0 }')"
+          if [[ "${MATCH_COUNT}" -ne 1 ]]; then
+            echo "error: expected exactly 1 checksum entry for ${ARCHIVE}, found ${MATCH_COUNT}" >&2
+            exit 1
+          fi
+
+          (cd "${WORK_DIR}" && printf '%s\n' "${EXPECTED}" | sha256sum -c -)
+
+          mkdir -p "${WORK_DIR}/extract" "${INSTALL_DIR}"
+          tar -xzf "${WORK_DIR}/${ARCHIVE}" -C "${WORK_DIR}/extract"
+
+          if [[ -f "${WORK_DIR}/extract/blood" ]]; then
+            cp -a "${WORK_DIR}/extract/." "${INSTALL_DIR}/"
+          else
+            TOP_DIR="$(find "${WORK_DIR}/extract" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            if [[ -z "${TOP_DIR}" || ! -f "${TOP_DIR}/blood" ]]; then
+              echo "error: blood binary not found inside ${ARCHIVE}" >&2
+              exit 1
+            fi
+            cp -a "${TOP_DIR}/." "${INSTALL_DIR}/"
+          fi
+
+          chmod +x "${INSTALL_DIR}/blood"
+          echo "${INSTALL_DIR}" >> "${GITHUB_PATH}"
+
+      - name: Print Blood version
+        run: blood --version
+
+      - name: Type-check workspace
+        run: blood check
+
+      - name: Lint workspace
+        run: blood lint
+
+      - name: Run test suite
+        run: blood test
+
+      - name: Run orbit_sim showcase
+        run: blood run orbit_sim.main
+
+      - name: Run vein_arena showcase
+        run: blood run vein_arena.main
+
+      - name: Check site JavaScript syntax
+        run: node --check site/app.js
+
+      - name: Check benchmark script syntax
+        run: bash -n scripts/bench_incremental.sh
