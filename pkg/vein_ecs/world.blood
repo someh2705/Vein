@@ -142,7 +142,7 @@ pub fn World.mark_ready_subtree(mut w: World, root: Entity) -> u64 {
 }
 
 /// Drains and executes all queued deferred commands in FIFO order.
-/// Returns the number of commands applied.
+/// Returns the number of commands drained.
 pub fn World.apply_commands(mut w: World) -> u64 {
     let cmds = w.commands.drain()
     let count = cmds.len()

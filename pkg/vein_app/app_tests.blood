@@ -275,3 +275,268 @@ test "app minimal plugins run_frames with Clock.Test and schedule ordering" {
         assert app.fixed_time.total_steps == 2 || app.fixed_time.total_steps == 3
     }
 }
+
+test "asset entity spawn fires OnAdd and tracks metadata" {
+    let world = vein_ecs.World.new()
+    let reg = AssetEntityRegistry.new()
+    assert reg.is_empty()
+    assert reg.len() == 0
+
+    let e = reg.spawn_asset(mut world, "/assets/hero.scn", .Scene)
+    assert world.is_alive(e)
+    assert reg.len() == 1
+    assert !reg.is_empty()
+    assert reg.payload_of(e) is .None
+
+    match reg.meta_of(e) {
+        .Some(m) => {
+            assert m.path == "/assets/hero.scn"
+            assert m.kind == .Scene
+            assert m.state == .Loading
+            assert m.version == 0
+            assert m.content_hash == 0
+        },
+        .None => assert false,
+    }
+
+    let events = world.flush_events()
+    assert events.len() == 1
+    assert events[0] == .OnAdd { entity: e, component: COMPONENT_ASSET }
+
+    // mark_failed explicitly transitions state to .Failed.
+    reg.mark_failed(mut world, e)
+    match reg.meta_of(e) {
+        .Some(m) => assert m.state == .Failed,
+        .None => assert false,
+    }
+
+    assert reg.remove_asset(e)
+    assert reg.is_empty()
+    assert !reg.remove_asset(e)
+    assert reg.meta_of(e) is .None
+}
+
+test "asset entity dependency graph uses ChildOf and rejects cycles" {
+    let world = vein_ecs.World.new()
+    let reg = AssetEntityRegistry.new()
+
+    let scene = reg.spawn_asset(mut world, "/assets/main.scn", .Scene)
+    let mat = reg.spawn_asset(mut world, "/assets/mat.cfg", .Text)
+    let shader = reg.spawn_asset(mut world, "/assets/pbr.wgsl", .Shader)
+
+    assert AssetEntityRegistry.add_asset_dependency(mut world, scene, mat)
+    assert AssetEntityRegistry.add_asset_dependency(mut world, mat, shader)
+
+    assert world.hierarchy.parent_of(mat) == .Some(scene)
+    assert world.hierarchy.parent_of(shader) == .Some(mat)
+    assert world.hierarchy.children_of(scene).len() == 1
+    assert world.hierarchy.children_of(mat).len() == 1
+
+    // Direct self-dependency and 2-node/3-node cycles must be rejected.
+    assert !AssetEntityRegistry.add_asset_dependency(mut world, scene, scene)
+    assert !AssetEntityRegistry.add_asset_dependency(mut world, mat, scene)
+    assert !AssetEntityRegistry.add_asset_dependency(mut world, shader, scene)
+    assert !world.hierarchy.has_cycles()
+}
+
+test "asset entity parent loaded before dep waits then fires bottom-up OnReady" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/assets")?
+        std.sys.Fs.write("/assets/parent.scn", str_to_vec_u8("root=true"))?
+        std.sys.Fs.write("/assets/dep.wgsl", str_to_vec_u8("fn main() {}"))?
+
+        let world = vein_ecs.World.new()
+        let reg = AssetEntityRegistry.new()
+
+        let parent = reg.spawn_asset(mut world, "/assets/parent.scn", .Scene)
+        let dep = reg.spawn_asset(mut world, "/assets/dep.wgsl", .Shader)
+        assert AssetEntityRegistry.add_asset_dependency(mut world, parent, dep)
+        let _ = world.flush_events()
+
+        // Load parent BEFORE dependency: parent becomes .Ready, but OnReady MUST NOT fire yet.
+        reg.load_asset_text(mut world, parent)?
+        assert reg.payload_of(parent) == .Some("root=true")
+        assert !reg.is_tree_ready(world, parent)
+        assert world.flush_events().is_empty()
+
+        // Now load dependency: tree becomes ready and fires OnReady bottom-up (dep before parent).
+        reg.load_asset_text(mut world, dep)?
+        assert reg.payload_of(dep) == .Some("fn main() {}")
+        assert reg.is_tree_ready(world, parent)
+
+        let events = world.flush_events()
+        assert events.len() == 2
+        assert events[0] == .OnReady { entity: dep }
+        assert events[1] == .OnReady { entity: parent }
+    }
+}
+
+test "asset entity dep loaded before parent fires OnReady once each" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/assets")?
+        std.sys.Fs.write("/assets/parent2.scn", str_to_vec_u8("scene=2"))?
+        std.sys.Fs.write("/assets/dep2.wgsl", str_to_vec_u8("fn fs() {}"))?
+
+        let world = vein_ecs.World.new()
+        let reg = AssetEntityRegistry.new()
+
+        let parent = reg.spawn_asset(mut world, "/assets/parent2.scn", .Scene)
+        let dep = reg.spawn_asset(mut world, "/assets/dep2.wgsl", .Shader)
+        assert AssetEntityRegistry.add_asset_dependency(mut world, parent, dep)
+        let _ = world.flush_events()
+
+        reg.load_asset_text(mut world, dep)?
+        let ev1 = world.flush_events()
+        assert ev1.len() == 1
+        assert ev1[0] == .OnReady { entity: dep }
+
+        reg.load_asset_text(mut world, parent)?
+        let ev2 = world.flush_events()
+        assert ev2.len() == 1
+        assert ev2[0] == .OnReady { entity: parent }
+    }
+}
+
+test "asset entity reload_asset_text detects content hash changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/assets")?
+        let initial_bytes = str_to_vec_u8("speed=10")
+        let updated_bytes = str_to_vec_u8("speed=42")
+        std.sys.Fs.write("/assets/ship.cfg", initial_bytes)?
+
+        let world = vein_ecs.World.new()
+        let reg = AssetEntityRegistry.new()
+        let e = reg.spawn_asset(mut world, "/assets/ship.cfg", .Text)
+
+        reg.load_asset_text(mut world, e)?
+        let h1 = fnv1a_hash_bytes(initial_bytes.view_of())
+        let tick_after_load = reg.meta.changed_tick_of(e) ?? 0
+        match reg.meta_of(e) {
+            .Some(m) => {
+                assert m.state == .Ready
+                assert m.version == 1
+                assert m.content_hash == h1
+            },
+            .None => assert false,
+        }
+        assert reg.payload_of(e) == .Some("speed=10")
+
+        // Reloading unchanged file returns false with no version or tick bump.
+        assert !reg.reload_asset_text(mut world, e)?
+        assert (reg.meta.changed_tick_of(e) ?? 0) == tick_after_load
+        match reg.meta_of(e) {
+            .Some(m) => {
+                assert m.version == 1
+                assert m.content_hash == h1
+            },
+            .None => assert false,
+        }
+
+        // Modifying file returns true, updates payload + hash, bumps version and tick.
+        std.sys.Fs.write("/assets/ship.cfg", updated_bytes)?
+        assert reg.reload_asset_text(mut world, e)?
+        let h2 = fnv1a_hash_bytes(updated_bytes.view_of())
+        assert h1 != h2
+        assert (reg.meta.changed_tick_of(e) ?? 0) > tick_after_load
+        assert reg.meta.has_changes_since(tick_after_load)
+        assert reg.payload_of(e) == .Some("speed=42")
+        match reg.meta_of(e) {
+            .Some(m) => {
+                assert m.state == .Ready
+                assert m.version == 2
+                assert m.content_hash == h2
+            },
+            .None => assert false,
+        }
+
+        // Missing entity is handled gracefully without panicking.
+        let ghost = world.spawn()
+        reg.load_asset_text(mut world, ghost)?
+        assert !reg.reload_asset_text(mut world, ghost)?
+    }
+}
+
+test "asset entity missing file returns IoError" {
+    provide { std.sys.MemFs } {
+        let world = vein_ecs.World.new()
+        let reg = AssetEntityRegistry.new()
+        let e = reg.spawn_asset(mut world, "/assets/does_not_exist.cfg", .Text)
+
+        let saw_not_found = false
+        try {
+            reg.load_asset_text(mut world, e)?
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                saw_not_found = true
+            },
+            _ => ?,
+        }
+        assert saw_not_found
+
+        let saw_reload_not_found = false
+        try {
+            let _ = reg.reload_asset_text(mut world, e)?
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                saw_reload_not_found = true
+            },
+            _ => ?,
+        }
+        assert saw_reload_not_found
+    }
+}
+
+test "asset entity add_asset_dependency refuses to steal owned dep" {
+    let world = vein_ecs.World.new()
+    let reg = AssetEntityRegistry.new()
+
+    let owner_a = reg.spawn_asset(mut world, "/assets/a.scn", .Scene)
+    let owner_b = reg.spawn_asset(mut world, "/assets/b.scn", .Scene)
+    let shared_dep = reg.spawn_asset(mut world, "/assets/shared.wgsl", .Shader)
+
+    assert AssetEntityRegistry.add_asset_dependency(mut world, owner_a, shared_dep)
+    // Re-adding to the same owner is idempotent.
+    assert AssetEntityRegistry.add_asset_dependency(mut world, owner_a, shared_dep)
+    // Attempting to attach the dep to a different owner must be rejected.
+    assert !AssetEntityRegistry.add_asset_dependency(mut world, owner_b, shared_dep)
+
+    assert world.hierarchy.parent_of(shared_dep) == .Some(owner_a)
+    assert world.hierarchy.children_of(owner_a).len() == 1
+    assert world.hierarchy.children_of(owner_b).is_empty()
+}
+
+test "asset entity reload_asset_text recovery triggers OnReady" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/assets")?
+        std.sys.Fs.write("/assets/rec_parent.scn", str_to_vec_u8("root=ok"))?
+        std.sys.Fs.write("/assets/rec_dep.wgsl", str_to_vec_u8("fn ok() {}"))?
+
+        let world = vein_ecs.World.new()
+        let reg = AssetEntityRegistry.new()
+
+        let parent = reg.spawn_asset(mut world, "/assets/rec_parent.scn", .Scene)
+        let dep = reg.spawn_asset(mut world, "/assets/rec_dep.wgsl", .Shader)
+        assert AssetEntityRegistry.add_asset_dependency(mut world, parent, dep)
+        let _ = world.flush_events()
+
+        // Load parent first; dep is still .Loading so OnReady waits.
+        reg.load_asset_text(mut world, parent)?
+        assert world.flush_events().is_empty()
+
+        // Recovering .Loading dep via reload_asset_text fires bottom-up OnReady (dep then parent).
+        assert reg.reload_asset_text(mut world, dep)?
+        let ev_loading = world.flush_events()
+        assert ev_loading.len() == 2
+        assert ev_loading[0] == .OnReady { entity: dep }
+        assert ev_loading[1] == .OnReady { entity: parent }
+
+        // Marking dep .Failed clears its ready_fired flag; reload_asset_text recovers and re-fires OnReady.
+        reg.mark_failed(mut world, dep)
+        assert !reg.is_tree_ready(world, parent)
+        assert reg.reload_asset_text(mut world, dep)?
+        assert reg.is_tree_ready(world, parent)
+        let ev_failed = world.flush_events()
+        assert ev_failed.len() == 1
+        assert ev_failed[0] == .OnReady { entity: dep }
+    }
+}

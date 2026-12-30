@@ -728,3 +728,297 @@ test "prop schedule respects hard and conflicting weak edges across shuffle seed
     }
     let _ = seed
 }
+
+test "component mutual exclusion direct and transitive validation" {
+    let reg = ComponentRegistry.new()
+    let static_body = reg.register("StaticBody")
+    let dynamic_body = reg.register("DynamicBody")
+    let ghost = reg.register("Ghost")
+    let physics = reg.register("Physics")
+    let transform = reg.register("Transform")
+    let npc = reg.register("Npc")
+    let player = reg.register("Player")
+    let solid = reg.register("Solid")
+
+    // Self-exclusion is ignored; pair exclusion is symmetric and deduplicated.
+    reg.forbid_pair(static_body, static_body)
+    assert !reg.are_mutually_exclusive(static_body, static_body)
+    assert reg.exclusions_of(static_body).is_empty()
+
+    reg.forbid_pair(static_body, dynamic_body)
+    reg.forbid_pair(dynamic_body, static_body) // duplicate ignored
+    assert reg.are_mutually_exclusive(static_body, dynamic_body)
+    assert reg.are_mutually_exclusive(dynamic_body, static_body)
+    assert reg.exclusions_of(static_body).len() == 1
+    assert reg.exclusions_of(dynamic_body).len() == 1
+
+    // Direct conflict: [StaticBody, DynamicBody] -> MutuallyExclusive.
+    let direct_pair = Vec.new<u32>()
+    direct_pair.push(static_body)
+    direct_pair.push(dynamic_body)
+    let got_direct = false
+    reg.validate_component_set(direct_pair.view_of()) catch {
+        InvariantError.MutuallyExclusive { a, b } => {
+            got_direct = a == static_body && b == dynamic_body
+        },
+        InvariantError.RequirementConflict { .. } => {
+            assert false
+        },
+    }
+    assert got_direct
+
+    // Non-conflicting set passes.
+    let ok_set = Vec.new<u32>()
+    ok_set.push(static_body)
+    ok_set.push(transform)
+    let ok_failed = false
+    reg.validate_component_set(ok_set.view_of()) catch {
+        InvariantError.MutuallyExclusive { .. } => {
+            ok_failed = true
+        },
+        InvariantError.RequirementConflict { .. } => {
+            ok_failed = true
+        },
+    }
+    assert !ok_failed
+
+    // Transitive conflict: Npc -> DynamicBody, DynamicBody forbids StaticBody => [Npc, StaticBody].
+    assert reg.require(npc, dynamic_body)
+    let trans_set = Vec.new<u32>()
+    trans_set.push(npc)
+    trans_set.push(static_body)
+    let got_trans = false
+    reg.validate_component_set(trans_set.view_of()) catch {
+        InvariantError.RequirementConflict { component, required, conflicts_with } => {
+            got_trans = component == npc && required == dynamic_body && conflicts_with == static_body
+        },
+        InvariantError.MutuallyExclusive { .. } => {
+            assert false
+        },
+    }
+    assert got_trans
+
+    // Cross-component transitive conflict: Player -> Solid, Ghost forbids Solid, Physics -> Ghost.
+    reg.forbid_pair(ghost, solid)
+    assert reg.require(player, solid)
+    assert reg.require(physics, ghost)
+    let cross_set = Vec.new<u32>()
+    cross_set.push(player)
+    cross_set.push(physics)
+    let got_cross = false
+    reg.validate_component_set(cross_set.view_of()) catch {
+        InvariantError.RequirementConflict { component, required, conflicts_with } => {
+            got_cross = (component == player && required == solid && conflicts_with == ghost)
+                || (component == physics && required == ghost && conflicts_with == solid)
+        },
+        InvariantError.MutuallyExclusive { .. } => {
+            assert false
+        },
+    }
+    assert got_cross
+}
+
+test "world checkpoint rollback restores entities hierarchy preserves monotonic ticks and clears buffers" {
+    let w = World.new()
+    let root = w.spawn()
+    let .Some(child_a) = w.spawn_child(root) else {
+        assert false
+        return
+    }
+    let .Some(child_b) = w.spawn_child(root) else {
+        assert false
+        return
+    }
+    assert w.set_parent(child_b, child_a)
+    let _ = w.increment_tick()
+    let _ = w.observers.observe_despawn(noop_observer)
+
+    let cp = w.checkpoint()
+    assert cp.change_tick == 2
+    assert cp.last_tick == 1
+    assert cp.alive_raws.len() == 3
+    assert cp.parent_edges.len() == 2
+    assert cp.state_hash == w.state_hash()
+
+    // Mutate ticks (hash stays structural), spawn extra entities, invert hierarchy (child_a under child_b), queue commands/events.
+    let _ = w.increment_tick()
+    let _ = w.increment_tick()
+    assert w.state_hash() == cp.state_hash
+    let extra1 = w.spawn()
+    let .Some(extra2) = w.spawn_child(extra1) else {
+        assert false
+        return
+    }
+    assert w.remove_parent(child_b) is .Some(_)
+    assert w.set_parent(child_a, child_b)
+    assert w.set_parent(child_b, root)
+    w.commands.spawn()
+    w.commands.remove_parent(child_a)
+    w.events.push(.OnReady { entity: root })
+    assert w.state_hash() != cp.state_hash
+    assert w.observers.log_view().len() == 0
+
+    // Roll back and assert exact structural restoration, monotonic ticks, and cleared buffers.
+    let restored_ok = w.rollback_to(cp)
+    assert restored_ok
+    assert w.change_tick() == 4
+    assert w.last_tick() == 3
+    assert w.entity_count() == 3
+    assert !w.is_alive(extra1)
+    assert !w.is_alive(extra2)
+    assert w.hierarchy.parent_of(root) is .None
+    assert w.hierarchy.parent_of(child_a) == .Some(root)
+    assert w.hierarchy.parent_of(child_b) == .Some(child_a)
+    assert w.commands.is_empty()
+    assert w.events.is_empty()
+    assert w.observers.log_view().len() == 0 // silent rollback avoids spurious OnDespawn triggers
+    assert w.state_hash() == cp.state_hash
+}
+
+test "world rollback returns false and skips edges for entities despawned after checkpoint" {
+    let w = World.new()
+    let root = w.spawn()
+    let .Some(child) = w.spawn_child(root) else {
+        assert false
+        return
+    }
+    let cp = w.checkpoint()
+    assert w.despawn(child)
+    let extra = w.spawn()
+
+    let restored_ok = w.rollback_to(cp)
+    assert !restored_ok
+    assert !w.is_alive(extra)
+    assert !w.is_alive(child) // SlotMap does not resurrect despawned generations
+    assert w.is_alive(root)
+    assert w.hierarchy.parent_of(child) is .None
+    assert w.hierarchy.children_of(root).is_empty()
+    assert w.commands.is_empty()
+    assert w.events.is_empty()
+    assert w.state_hash() != cp.state_hash
+}
+
+test "replay tape recording verify_hash and first_mismatch" {
+    let tape = ReplayTape.new(9001u64)
+    assert tape.seed == 9001u64
+    assert tape.is_empty()
+    assert tape.len() == 0
+    assert !tape.verify_hash(0, 0)
+
+    let w = World.new()
+    let e1 = w.spawn()
+    let h0 = w.state_hash()
+    tape.record(w.change_tick(), 1u32, e1.raw(), h0)
+
+    let _ = w.increment_tick()
+    let .Some(e2) = w.spawn_child(e1) else {
+        assert false
+        return
+    }
+    let h1 = w.state_hash()
+    tape.record(w.change_tick(), 2u32, e2.raw(), h1)
+
+    let _ = w.increment_tick()
+    let e3 = w.spawn()
+    let h2 = w.state_hash()
+    assert h0 != h1 && h1 != h2
+    tape.record(w.change_tick(), 3u32, e3.raw(), h2)
+
+    assert !tape.is_empty()
+    assert tape.len() == 3
+    assert tape.entries_view().len() == 3
+    assert tape.entries_view()[1].input_tag == 2u32
+    assert tape.verify_hash(0, h0)
+    assert tape.verify_hash(1, h1)
+    assert tape.verify_hash(2, h2)
+    assert !tape.verify_hash(1, h1 ^ 1u64)
+    assert !tape.verify_hash(3, h2)
+
+    let ok_hashes = Vec.new<u64>()
+    ok_hashes.push(h0)
+    ok_hashes.push(h1)
+    ok_hashes.push(h2)
+    assert tape.first_mismatch(ok_hashes.view_of()) is .None
+
+    let bad_hashes = Vec.new<u64>()
+    bad_hashes.push(h0)
+    bad_hashes.push(h1 ^ 0xffu64)
+    bad_hashes.push(h2)
+    assert tape.first_mismatch(bad_hashes.view_of()) == .Some(1)
+
+    let short_hashes = Vec.new<u64>()
+    short_hashes.push(h0)
+    short_hashes.push(h1)
+    assert tape.first_mismatch(short_hashes.view_of()) == .Some(2)
+}
+
+test "prop world checkpoint rollback roundtrip invariant" (seed: u64, mut random: std.Tape) {
+    let w = World.new()
+    let initial = Vec.new<Entity>()
+    let init_count = random.uint_span(2, 10)
+    for _ in 0..init_count {
+        initial.push(w.spawn())
+    }
+    let init_edges = random.uint_span(1, 12)
+    for _ in 0..init_edges {
+        let ci = random.pick(initial.len())
+        let pi = random.pick(initial.len())
+        let _ = w.set_parent(initial[ci], initial[pi])
+    }
+    let ticks = random.uint_span(0, 5)
+    for _ in 0..ticks {
+        let _ = w.increment_tick()
+    }
+
+    let cp = w.checkpoint()
+    let saved_parents = Vec.new<Option<Entity>>()
+    for e in initial {
+        saved_parents.push(w.hierarchy.parent_of(e))
+    }
+
+    // Perform random spawns, reparenting, removals, tick bumps, commands, and events.
+    let all_entities = Vec.new<Entity>()
+    for e in initial {
+        all_entities.push(e)
+    }
+    let ops = random.uint_span(5, 35)
+    for _ in 0..ops {
+        let op = random.pick(5)
+        if op == 0 {
+            let e = w.spawn()
+            all_entities.push(e)
+        } else if op == 1 {
+            let ci = random.pick(all_entities.len())
+            let pi = random.pick(all_entities.len())
+            let _ = w.set_parent(all_entities[ci], all_entities[pi])
+        } else if op == 2 {
+            let ci = random.pick(all_entities.len())
+            let _ = w.remove_parent(all_entities[ci])
+        } else if op == 3 {
+            let _ = w.increment_tick()
+        } else {
+            w.commands.spawn()
+            w.events.push(.OnReady { entity: all_entities[0] })
+        }
+    }
+
+    let pre_rollback_change_tick = w.change_tick()
+    let pre_rollback_last_tick = w.last_tick()
+    let restored_ok = w.rollback_to(cp)
+    assert restored_ok
+    assert w.change_tick() == pre_rollback_change_tick
+    assert w.last_tick() == pre_rollback_last_tick
+    assert w.change_tick() >= cp.change_tick
+    assert w.entity_count() == cp.alive_raws.len()
+    assert w.commands.is_empty()
+    assert w.events.is_empty()
+    assert !w.hierarchy.has_cycles()
+    assert w.hierarchy.parent_link_count() == w.hierarchy.child_link_count()
+    for i in 0..initial.len() {
+        assert w.is_alive(initial[i])
+        assert w.hierarchy.parent_of(initial[i]) == saved_parents[i]
+    }
+    assert w.state_hash() == cp.state_hash
+    let _ = seed
+}
+

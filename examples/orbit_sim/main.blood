@@ -33,11 +33,35 @@ pub const COMPONENT_ASTEROIDS: u32 = 10
 pub const COMPONENT_ORBIT: u32 = 11
 pub const COMPONENT_RENDER: u32 = 12
 
+/// Mutually exclusive body-dynamics component IDs for the invariant validation demo.
+pub const COMPONENT_STATIC_BODY: u32 = 20
+pub const COMPONENT_DYNAMIC_BODY: u32 = 21
+
 /// Scene node tags.
 pub const TAG_SUN: u32 = 1
 pub const TAG_EARTH: u32 = 2
 pub const TAG_MOON: u32 = 3
 pub const TAG_MARS: u32 = 4
+
+/// Summary of the `WorldCheckpoint` + `rollback_to` speculative mutation demo.
+@derive(Copy)
+pub struct RollbackDemoReport {
+    pub before_entities: u32,
+    pub before_hash: u64,
+    pub during_entities: u32,
+    pub during_hash: u64,
+    pub during_commands: u32,
+    pub after_entities: u32,
+    pub after_hash: u64,
+    pub after_commands: u32,
+    pub restored_complete: bool,
+}
+
+/// Pair of live `vein_inspect` JSON responses for the world and `FixedUpdate` schedule.
+pub struct InspectDemoReport {
+    pub world_summary_json: str,
+    pub inspect_schedule_json: str,
+}
 
 /// Application lifecycle phase demonstrating `AppState` and `DespawnOnExit`.
 @derive(Copy, Eq, Show)
@@ -359,8 +383,7 @@ pub fn step_sim(mut sim: OrbitSim, steps: u64) {
     let dt = sim.app.fixed_time.fixed_delta_secs
     for _ in 0..steps {
         let fixed_due = sim.app.update_with_delta_ns(FIXED_DT_NS)
-        let ticks = if fixed_due == 0 { 1u32 } else { fixed_due }
-        for _ in 0..ticks {
+        for _ in 0..fixed_due {
             sim.app.world.increment_tick()
             sim.earth_angle = sim.earth_angle + (EARTH_ANGULAR_VEL * dt)
             sim.moon_angle = sim.moon_angle + (MOON_ANGULAR_VEL * dt)
@@ -472,6 +495,85 @@ priv fn emit_snapshot(label: str, sim: OrbitSim, frame_num: u64) needs { vein_ap
     vein_app.Renderer.submit_frame(frame_num, payload)
 }
 
+/// Registers `StaticBody` and `DynamicBody` as mutually exclusive and validates
+/// the forbidden pair, returning the caught `InvariantError` if rejected.
+pub fn check_body_mode_invariants() -> Option<vein_ecs.InvariantError> {
+    let reg = vein_ecs.ComponentRegistry.new()
+    let _ = reg.register_with_id(COMPONENT_STATIC_BODY, "StaticBody")
+    let _ = reg.register_with_id(COMPONENT_DYNAMIC_BODY, "DynamicBody")
+    reg.forbid_pair(COMPONENT_STATIC_BODY, COMPONENT_DYNAMIC_BODY)
+
+    let invalid = Vec.new<u32>()
+    invalid.push(COMPONENT_STATIC_BODY)
+    invalid.push(COMPONENT_DYNAMIC_BODY)
+
+    try {
+        reg.validate_component_set(invalid.view_of())?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+/// Captures a `WorldCheckpoint`, spawns a speculative child body under `sim.sun`,
+/// queues a deferred `Spawn` command, and rolls back structural state (alive entities,
+/// hierarchy links, and pending command buffer) without rewinding monotonic ticks.
+pub fn run_rollback_demo(mut sim: OrbitSim) -> RollbackDemoReport {
+    let before_entities = sim.app.world.entity_count().to_u32()
+    let cp = sim.app.world.checkpoint()
+    let before_hash = cp.state_hash
+
+    let _ = sim.app.world.spawn_child(sim.sun)
+    sim.app.world.commands.spawn()
+    let during_entities = sim.app.world.entity_count().to_u32()
+    let during_hash = sim.app.world.state_hash()
+    let during_commands = sim.app.world.commands.len().to_u32()
+
+    let complete = sim.app.world.rollback_to(cp)
+    let after_entities = sim.app.world.entity_count().to_u32()
+    let after_hash = sim.app.world.state_hash()
+    let after_commands = sim.app.world.commands.len().to_u32()
+    let restored_complete = complete && after_hash == before_hash
+
+    RollbackDemoReport {
+        before_entities,
+        before_hash,
+        during_entities,
+        during_hash,
+        during_commands,
+        after_entities,
+        after_hash,
+        after_commands,
+        restored_complete,
+    }
+}
+
+/// Dispatches `vein/world_summary` and `vein/inspect_schedule` against `sim`'s
+/// live world and `FixedUpdate` schedule via `vein_inspect`.
+pub fn run_inspect_demo(sim: OrbitSim) -> InspectDemoReport {
+    let label = vein_ecs.ScheduleLabel.FixedUpdate
+    let world_summary_json = ""
+    let inspect_schedule_json = ""
+    for i in 0..sim.app.schedules.len() {
+        if sim.app.schedules[i].label() == label {
+            let sched = sim.app.schedules[i]
+            world_summary_json = vein_inspect.dispatch_json("{\"method\":\"vein/world_summary\"}", sim.app.world, sched)
+            inspect_schedule_json = vein_inspect.dispatch_json("{\"method\":\"vein/inspect_schedule\"}", sim.app.world, sched)
+        }
+    }
+    InspectDemoReport {
+        world_summary_json,
+        inspect_schedule_json,
+    }
+}
+
+priv fn fmt_hex64(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(18u64)
+    out.push_str("0x")
+    out.push_hex(v, 16u64, .Lower)
+    out.into_str_lossy()
+}
+
 priv fn run_showcase() needs { vein_app.Renderer } {
     let sim = init_sim()
     let ready_list = join_str(sim.on_ready_order.view_of(), " -> ")
@@ -494,6 +596,26 @@ priv fn run_showcase() needs { vein_app.Renderer } {
     let ast_count = sim.asteroids.len()
     let footer = "=== Final Summary ===\nPhase transitions: ${transitions}\nFinal phase: ${final_phase} (transitions=${sim.phase.transition_count})\nEntities remaining: ${remaining} (intro_despawned=${sim.intro_despawned}, running_despawned=${sim.running_despawned})\nSoA asteroid count invariant: ${ast_count}/${ASTEROID_COUNT}"
     vein_app.Renderer.submit_frame(TOTAL_STEPS + 1, footer)
+
+    let inv_line = match check_body_mode_invariants() {
+        .Some(vein_ecs.InvariantError.MutuallyExclusive { a, b }) => "No Impossible States: caught MutuallyExclusive(StaticBody=${a}, DynamicBody=${b}) before entering world",
+        .Some(err) => {
+            let err_s = std.text.show(err)
+            "No Impossible States: caught ${err_s}"
+        },
+        .None => "No Impossible States: UNEXPECTED pass",
+    }
+
+    let rb = run_rollback_demo(mut sim)
+    let h_before = fmt_hex64(rb.before_hash)
+    let h_during = fmt_hex64(rb.during_hash)
+    let h_after = fmt_hex64(rb.after_hash)
+    let rb_match = rb.restored_complete && rb.before_entities == rb.after_entities && rb.after_commands == 0
+    let rb_line = "Safe Undo (checkpoint/rollback_to): before=(entities=${rb.before_entities}, hash=${h_before}) -> speculative=(entities=${rb.during_entities}, cmds=${rb.during_commands}, hash=${h_during}) -> restored=(entities=${rb.after_entities}, cmds=${rb.after_commands}, hash=${h_after}, structural_complete=${rb_match})"
+
+    let inspect = run_inspect_demo(sim)
+    let demo = "\n=== Live Safety & Inspection Demo ===\n${inv_line}\n${rb_line}\nvein/world_summary: ${inspect.world_summary_json}\nvein/inspect_schedule: ${inspect.inspect_schedule_json}"
+    vein_app.Renderer.submit_frame(TOTAL_STEPS + 2, demo)
 }
 
 /// Entry point running the deterministic solar system showcase over `StdioRenderer`.

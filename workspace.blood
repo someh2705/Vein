@@ -5,6 +5,7 @@ Workspace {
         "pkg/vein_ecs",
         "pkg/vein_app",
         "pkg/vein_scene",
+        "pkg/vein_inspect",
         "examples/orbit_sim",
     ]
     toolchain: "0.0.28"

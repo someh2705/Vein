@@ -10,5 +10,6 @@ Package {
         Dep { name: "vein_ecs" }
         Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "vein_scene" }
+        Dep { name: "vein_inspect" }
     ]
 }

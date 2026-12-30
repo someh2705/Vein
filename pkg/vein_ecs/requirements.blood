@@ -1,12 +1,22 @@
 namespace vein_ecs
 
+/// Errors reported when validating component mutual-exclusion and transitive requirement invariants.
+@derive(Copy, Eq, Show)
+pub enum InvariantError {
+    /// Two directly provided components are mutually exclusive.
+    MutuallyExclusive { a: u32, b: u32 },
+    /// A component transitively requires another component that conflicts with a component in the set.
+    RequirementConflict { component: u32, required: u32, conflicts_with: u32 },
+}
+
 /// Metadata describing a registered component type.
 pub struct ComponentMeta {
     pub id: u32,
     pub name: str,
 }
 
-/// Declarative registry mapping component names/IDs and Bevy 0.15–0.20 required-component edges.
+/// Declarative registry mapping component names/IDs, Bevy 0.15–0.20 required-component edges,
+/// and Bevy 0.20+ symmetric mutual-exclusion rules.
 ///
 /// Replaces legacy `Bundle` definitions with composable dependency edges resolved transitively
 /// in dependency order (deepest requirement first) with cycle protection.
@@ -15,6 +25,7 @@ pub struct ComponentRegistry {
     priv by_name: std.Map<str, u32>,
     priv metas: std.Map<u32, ComponentMeta>,
     priv edges: std.Map<u32, Vec<u32>>,
+    priv exclusions: std.Map<u32, Vec<u32>>,
     priv empty: Vec<u32>,
 }
 
@@ -25,6 +36,7 @@ pub fn ComponentRegistry.new() -> ComponentRegistry {
         by_name: std.Map.new<str, u32>(),
         metas: std.Map.new<u32, ComponentMeta>(),
         edges: std.Map.new<u32, Vec<u32>>(),
+        exclusions: std.Map.new<u32, Vec<u32>>(),
         empty: Vec.new<u32>(),
     }
 }
@@ -166,3 +178,100 @@ pub fn ComponentRegistry.has_cycle_from(r: ComponentRegistry, component_id: u32)
     dfs_resolve(r.edges, component_id, component_id, mut state, mut out, mut saw_cycle)
     saw_cycle
 }
+
+priv fn add_directed_exclusion(mut exclusions: std.Map<u32, Vec<u32>>, src: u32, dst: u32) {
+    let existed = exclusions.modify(src) { mut list =>
+        for existing in list {
+            if existing == dst {
+                return
+            }
+        }
+        list.push(dst)
+    }
+    if !existed {
+        let list = Vec.new<u32>()
+        list.push(dst)
+        exclusions.insert(src, move list)
+    }
+}
+
+/// Declares that components `a` and `b` are mutually exclusive (symmetric, deduplicated).
+///
+/// Self-exclusion (`a == b`) is ignored to avoid impossible component states.
+pub fn ComponentRegistry.forbid_pair(mut reg: ComponentRegistry, a: u32, b: u32) {
+    if a == b {
+        return
+    }
+    add_directed_exclusion(mut reg.exclusions, a, b)
+    add_directed_exclusion(mut reg.exclusions, b, a)
+}
+
+/// Returns `true` if `a` and `b` have been marked mutually exclusive.
+pub fn ComponentRegistry.are_mutually_exclusive(reg: ComponentRegistry, a: u32, b: u32) -> bool {
+    if a == b {
+        return false
+    }
+    if reg.exclusions.get_view(a) is .Some(list) {
+        for existing in list {
+            if existing == b {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Returns a cloned list of all component IDs declared mutually exclusive with `id`.
+pub fn ComponentRegistry.exclusions_of(reg: ComponentRegistry, id: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    if reg.exclusions.get_view(id) is .Some(list) {
+        for existing in list {
+            out.push(existing)
+        }
+    }
+    out
+}
+
+/// Validates that `ids` contains no direct mutual exclusions and no conflicts induced
+/// by transitively required components.
+///
+/// Checks direct pairs in `ids` first (reporting `MutuallyExclusive`), then expands each
+/// component's transitive requirements via `resolve_required` and checks every required
+/// component against every other explicit or transitively required component in the set
+/// (reporting `RequirementConflict`).
+pub fn ComponentRegistry.validate_component_set(reg: ComponentRegistry, ids: [u32]) fails { InvariantError } {
+    for i in 0..ids.len() {
+        for j in (i + 1)..ids.len() {
+            if reg.are_mutually_exclusive(ids[i], ids[j]) {
+                fail .MutuallyExclusive { a: ids[i], b: ids[j] }
+            }
+        }
+    }
+
+    let req_owners = Vec.new<u32>()
+    let req_ids = Vec.new<u32>()
+    for id in ids {
+        let resolved = reg.resolve_required(id)
+        for req in resolved {
+            req_owners.push(id)
+            req_ids.push(req)
+        }
+    }
+
+    for i in 0..req_ids.len() {
+        let owner = req_owners[i]
+        let req = req_ids[i]
+        for other in ids {
+            if reg.are_mutually_exclusive(req, other) {
+                fail .RequirementConflict { component: owner, required: req, conflicts_with: other }
+            }
+        }
+        for j in 0..req_ids.len() {
+            let other_req = req_ids[j]
+            if reg.are_mutually_exclusive(req, other_req) {
+                fail .RequirementConflict { component: owner, required: req, conflicts_with: other_req }
+            }
+        }
+    }
+}
+

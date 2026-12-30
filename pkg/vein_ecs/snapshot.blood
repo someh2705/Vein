@@ -1,0 +1,274 @@
+namespace vein_ecs
+
+/// Mixes a single byte into a 64-bit FNV-1a hash state.
+@overflow(wrap)
+priv fn fnv1a_byte(h: u64, b: u64) -> u64 {
+    (h ^ (b & 0xffu64)) * 0x0100_0000_01b3u64
+}
+
+/// Mixes an 8-byte little-endian `u64` into a 64-bit FNV-1a hash state.
+@overflow(wrap)
+priv fn fnv1a_u64(h: u64, v: u64) -> u64 {
+    let acc = h
+    for i in 0..8 {
+        acc = fnv1a_byte(acc, v >> (i * 8))
+    }
+    acc
+}
+
+/// Computes a deterministic 64-bit FNV-1a structural hash over sorted alive entity raws
+/// and sorted `(child_raw, parent_raw)` hierarchy edges.
+///
+/// Monotonic world ticks are intentionally excluded so `rollback_to` can leave ticks
+/// monotonic while restoring the exact structural hash.
+priv fn compute_world_hash(
+    alive_raws: [u64],
+    parent_edges: [(u64, u64)],
+) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    h = fnv1a_u64(h, alive_raws.len())
+    for raw in alive_raws {
+        h = fnv1a_u64(h, raw)
+    }
+    h = fnv1a_u64(h, parent_edges.len())
+    for edge in parent_edges {
+        let (child_raw, parent_raw) = edge
+        h = fnv1a_u64(h, child_raw)
+        h = fnv1a_u64(h, parent_raw)
+    }
+    h
+}
+
+/// Lexicographical comparator for `(child_raw, parent_raw)` hierarchy edge tuples.
+priv fn cmp_edge(a: (u64, u64), b: (u64, u64)) -> std.Ordering {
+    let (ac, ap) = a
+    let (bc, bp) = b
+    if ac < bc {
+        return .Less
+    }
+    if ac > bc {
+        return .Greater
+    }
+    if ap < bp {
+        return .Less
+    }
+    if ap > bp {
+        return .Greater
+    }
+    .Equal
+}
+
+/// Collects sorted alive entity raw IDs and sorted `(child_raw, parent_raw)` edges.
+priv fn collect_sorted_alive_and_edges(w: World) -> (Vec<u64>, Vec<(u64, u64)>) {
+    let alive = w.entities.iter_alive()
+    let alive_raws = Vec.with_capacity<u64>(alive.len())
+    let parent_edges = Vec.new<(u64, u64)>()
+    for e in alive {
+        let raw = e.raw()
+        alive_raws.push(raw)
+        if w.hierarchy.parent_of(e) is .Some(p) {
+            parent_edges.push((raw, p.raw()))
+        }
+    }
+    alive_raws.sort_u64()
+    parent_edges.sort_by { a, b => cmp_edge(a, b) }
+    (alive_raws, parent_edges)
+}
+
+/// Deterministic *structural* snapshot of a `World` for rollback and replay checks.
+///
+/// Captures sorted alive entity raw IDs, sorted `(child_raw, parent_raw)` hierarchy edges,
+/// and the canonical 64-bit FNV-1a structural `state_hash`. `change_tick` and `last_tick`
+/// are recorded as metadata only and are NOT rewound by `rollback_to`.
+///
+/// External `ComponentColumn` storages and already-fired observer side effects are outside
+/// `World` and are not captured or reverted by this checkpoint.
+pub struct WorldCheckpoint {
+    pub change_tick: u64,
+    pub last_tick: u64,
+    pub alive_raws: Vec<u64>,
+    pub parent_edges: Vec<(u64, u64)>,
+    pub state_hash: u64,
+}
+
+/// Computes the deterministic 64-bit FNV-1a structural state hash for `w`.
+///
+/// Hashes sorted alive entity raw IDs and sorted `(child_raw, parent_raw)` hierarchy edges,
+/// independent of internal hash-map iteration order. Excludes monotonic world ticks so
+/// `World.rollback_to` can preserve tick monotonicity and still match `cp.state_hash`.
+/// Does not hash child sibling order, external `ComponentColumn`s, or observer logs.
+pub fn World.state_hash(w: World) -> u64 {
+    let (alive_raws, parent_edges) = collect_sorted_alive_and_edges(w)
+    compute_world_hash(
+        alive_raws.view_of(),
+        parent_edges.view_of(),
+    )
+}
+
+/// Captures a deterministic structural `WorldCheckpoint` of `w`'s live entities and hierarchy
+/// (plus `change_tick` and `last_tick` as recorded metadata).
+pub fn World.checkpoint(w: World) -> WorldCheckpoint {
+    let change_tick = w.change_tick()
+    let last_tick = w.last_tick()
+    let (alive_raws, parent_edges) = collect_sorted_alive_and_edges(w)
+    let state_hash = compute_world_hash(
+        alive_raws.view_of(),
+        parent_edges.view_of(),
+    )
+    WorldCheckpoint {
+        change_tick,
+        last_tick,
+        alive_raws,
+        parent_edges,
+        state_hash,
+    }
+}
+
+/// Rolls `w`'s structural state back to `cp`, returning `true` iff the resulting structural
+/// `state_hash()` matches `cp.state_hash` (complete structural restore).
+///
+/// What is restored:
+/// - Despawns any entity spawned after `cp` silently (detaches hierarchy and batch-despawns
+///   without triggering spurious `OnDespawn` observer callbacks)
+/// - Reconciles `ChildOf`/`Children` links to match `cp.parent_edges` (clearing changed/extra
+///   links first so inverted parent-child swaps never trigger cycle rejection)
+/// - Clears pending `commands` and `events` buffers
+///
+/// Important limits and invariants:
+/// - **Ticks stay monotonic:** `change_tick` and `last_tick` are NOT rewound, preventing
+///   summary-tick change-detection misfires on external `ComponentColumn`s.
+/// - **Structural scope only:** External `ComponentColumn` entries and already-fired observer
+///   side effects are not rolled back and must be managed separately if needed.
+/// - **Generational handles (`ReplayTape`):** `EntityAllocator` wraps `std.SlotMap`, which
+///   bumps slot generations on despawn and does not resurrect despawned handles. Entities
+///   despawned after `cp` stay dead (edges referencing them are skipped, and `rollback_to`
+///   returns `false`), and entities spawned after a rollback receive fresh generations.
+/// - **Child order:** Re-applied hierarchy edges are appended, so sibling order is not
+///   guaranteed to match `cp` and is not included in `state_hash`.
+pub fn World.rollback_to(mut w: World, cp: WorldCheckpoint) -> bool {
+    let keep = std.Set.new<u64>()
+    for raw in cp.alive_raws {
+        keep.insert(raw)
+    }
+
+    let cur_alive = w.entities.iter_alive()
+    let to_despawn = Vec.new<Entity>()
+    for e in cur_alive {
+        if !keep.contains(e.raw()) {
+            w.hierarchy.detach_entity(e)
+            to_despawn.push(e)
+        }
+    }
+    if !to_despawn.is_empty() {
+        let _ = w.entities.despawn_batch(to_despawn.view_of())
+    }
+
+    let desired_parent = std.Map.new<u64, u64>()
+    for edge in cp.parent_edges {
+        let (child_raw, parent_raw) = edge
+        desired_parent.insert(child_raw, parent_raw)
+    }
+
+    // Clear removed or changed parent links first to allow parent/child inversions without cycles.
+    let surviving = w.entities.iter_alive()
+    for e in surviving {
+        if w.hierarchy.parent_of(e) is .Some(cur_parent) {
+            let keep_link = match desired_parent.get_view(e.raw()) {
+                .Some(want_parent_raw) => want_parent_raw == cur_parent.raw(),
+                .None => false,
+            }
+            if !keep_link {
+                let _ = w.hierarchy.remove_parent(e)
+            }
+        }
+    }
+
+    for edge in cp.parent_edges {
+        let (child_raw, parent_raw) = edge
+        if Entity.from_raw(child_raw) is .Some(child) && Entity.from_raw(parent_raw) is .Some(parent) {
+            if w.entities.is_alive(child) && w.entities.is_alive(parent) {
+                let _ = w.hierarchy.set_parent(child, parent, w.entities)
+            }
+        }
+    }
+
+    w.commands.clear()
+    w.events.clear()
+    w.state_hash() == cp.state_hash
+}
+
+/// A single deterministic input step paired with its expected post-step world state hash.
+@derive(Copy, Eq, Show)
+pub struct ReplayEntry {
+    pub tick: u64,
+    pub input_tag: u32,
+    pub payload: u64,
+    pub expected_hash: u64,
+}
+
+/// Deterministic input and state-hash tape for reproducible simulation replay and divergence checks.
+pub struct ReplayTape {
+    pub seed: u64,
+    priv entries: Vec<ReplayEntry>,
+}
+
+/// Creates a new empty `ReplayTape` tagged with `seed`.
+pub fn ReplayTape.new(seed: u64) -> ReplayTape {
+    ReplayTape {
+        seed,
+        entries: Vec.new<ReplayEntry>(),
+    }
+}
+
+/// Appends a deterministic input record and its expected state hash to the tape.
+pub fn ReplayTape.record(
+    mut tape: ReplayTape,
+    tick: u64,
+    input_tag: u32,
+    payload: u64,
+    expected_hash: u64,
+) {
+    tape.entries.push(ReplayEntry { tick, input_tag, payload, expected_hash })
+}
+
+/// Returns the number of recorded entries.
+pub fn ReplayTape.len(tape: ReplayTape) -> u64 {
+    tape.entries.len()
+}
+
+/// Returns `true` if no entries have been recorded.
+pub fn ReplayTape.is_empty(tape: ReplayTape) -> bool {
+    tape.entries.is_empty()
+}
+
+/// Returns a read-only view of all recorded entries in chronological order.
+pub fn ReplayTape.entries_view(tape: ReplayTape) -> [ReplayEntry] {
+    tape.entries.view_of()
+}
+
+/// Checks whether `actual_hash` matches the recorded `expected_hash` at `step`.
+/// Returns `false` if `step` is out of bounds.
+pub fn ReplayTape.verify_hash(tape: ReplayTape, step: u64, actual_hash: u64) -> bool {
+    if step >= tape.entries.len() {
+        return false
+    }
+    tape.entries[step].expected_hash == actual_hash
+}
+
+/// Returns the index of the first step where `actual_hashes` diverges from the tape,
+/// including length mismatches (reporting the first missing/extra step index), or `None`
+/// if every step matches exactly.
+pub fn ReplayTape.first_mismatch(tape: ReplayTape, actual_hashes: [u64]) -> Option<u64> {
+    let expected_len = tape.entries.len()
+    let actual_len = actual_hashes.len()
+    let common = if expected_len < actual_len { expected_len } else { actual_len }
+    for i in 0..common {
+        if tape.entries[i].expected_hash != actual_hashes[i] {
+            return .Some(i)
+        }
+    }
+    if expected_len != actual_len {
+        return .Some(common)
+    }
+    .None
+}

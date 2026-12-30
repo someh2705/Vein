@@ -13,62 +13,82 @@
 
 `v0.1.0` · `MIT License` · `Blood 0.0.28`
 
-[Why Vein?](#why-vein-why-blood) · [Bevy 0.20 → Vein 0.1](#bevy-020--vein-01-keep-the-breakthroughs-drop-the-debt) · [Architecture](#architecture) · [Packages](#packages) · [Quickstart](#quickstart) · [Benchmarks](#incremental-build-speed) · [Agenda](docs/AGENDA.md) · [Roadmap](#roadmap)
+[Agent-Native Vision](#built-for-autonomous-game-creation) · [Agent Loop](#the-autonomous-agent-loop) · [Architecture](#architecture) · [Packages](#packages) · [Quickstart](#quickstart) · [Build Speed](#measured-build-speed) · [Manifesto](docs/AGENDA.md) · [Roadmap](#roadmap)
 
 </div>
 
 ---
 
-Just as veins carry blood, **Vein** is a clean, modular game-engine circulatory system built natively for [Blood](https://github.com/anomalyco/blood) (`v0.0.28`). It distills the hard-won architectural breakthroughs of Bevy through `0.20` into a small, pure, effect-typed core — without carrying years of legacy bundle bloat, proc-macro compile walls, or untestable global state.
+Just as veins carry blood, **Vein** is a next-generation, **agent-native game development platform** built natively for [Blood](https://github.com/anomalyco/blood) (`v0.0.28`). It is engineered to maximize Blood's strengths when AI coding agents autonomously build, playtest, and iterate on games — so human creators and players immediately enjoy faster iteration, smoother gameplay, and safer, more polished worlds.
 
 > [!NOTE]
-> **Status:** Vein is at **v0.1** and targets **Blood `0.0.28` (early pre-alpha)**. Blood is evolving rapidly without backward compatibility guarantees before 1.0, and Vein v0.1 intentionally focuses on rock-solid core foundations (math, ECS, app lifecycle, scene hierarchies, and a runnable headless simulation) before adding GPU rendering and native UI in v0.2.
+> **Status:** Vein is at **v0.1** and targets **Blood `0.0.28` (early pre-alpha)**. Blood is evolving rapidly without backward compatibility guarantees before 1.0, and Vein v0.1 focuses on its pure core foundations — math, world state, safe undo, live-ready asset tracking, scene hierarchies, app lifecycle, structured JSON world inspection, and a runnable simulation showcase. Native GPU rendering (`pkg/gpu`) and visual editor UI (`pkg/ui`) arrive in v0.2.
 
 ---
 
-## Why Vein? Why Blood?
+## Built for Autonomous Game Creation
 
-Game programming is an iteration loop. When a one-line gameplay tweak triggers a multi-second (or multi-minute) recompile, creativity stalls. Blood removes the friction that normally comes with systems-level game engines:
+Six tangible outcomes power both autonomous AI development and joyful human play:
 
-- **Sub-second incremental checks & smart test skipping.** `blood check` reuses prior analysis and `blood test` skips tests whose inputs cannot have changed. Game iteration should feel like scripting, not coffee breaks.
-- **First-class SoA via `@derive(std.SoA)`.** Cache-friendly Structure-of-Arrays column layouts generated directly by the compiler with zero manual boilerplate.
-- **Lifetime-free ownership & Zero-RC buffers.** Compile-time memory safety with no garbage collector pauses and no Rust lifetime annotations threading through your queries and resources.
-- **Typed effects (`needs` / `fails` / `provide`).** Side effects are explicit in function signatures. Swap `Clock.Live` for `Clock.Fixed` and `Fs` for `MemFs` to run deterministic, headless game simulations in unit tests.
-- **Built-in property-based testing (`std.Tape`).** Generate random entity graphs, schedules, and transform chains — and automatically shrink failing cases down to minimal reproducible inputs.
-- **Generational handles (`std.SlotMap<T>`).** O(1), ABA-safe entity and asset IDs straight from the standard library.
+### 1. 200 ms Agent Feedback Loop
+AI coding agents edit gameplay logic and get compile-time truth in `0.216s` with `81%` of tests cached automatically.
+> *Powered by:* `blood check` & `blood test`
+
+### 2. Headless Autonomous Playtesting
+Agents boot the full game, simulate player inputs, swap clocks and filesystems in memory, and verify outcomes with zero GUI window or manual clicking.
+> *Powered by:* `Clock.Test`, `MemFs`, `HeadlessRenderer`, `InputState`
+
+### 3. Live Structured World Vision (`vein_inspect`)
+A pure `caps: []` MCP-style JSON protocol lets agents inspect entities, hierarchies, schedules, and invariants directly.
+> *Powered by:* `vein_inspect.dispatch_json`, `tools/list`
+
+### 4. Safe Autonomous Experimentation & Instant Undo
+Agents (and creators) can try speculative world changes and snap cleanly back if anything breaks — zero corrupted state.
+> *Powered by:* `WorldCheckpoint`, `World.rollback_to`
+
+### 5. Automatic Guardrails Against Hallucinated Bugs
+Contradictory component combinations, hierarchy cycles, and half-loaded assets are caught automatically before players ever hit them.
+> *Powered by:* `forbid_pair`, `validate_component_set`, `ChildOf`, bottom-up `OnReady`, `std.Tape`
+
+### 6. Zero-Boilerplate Smooth Performance
+Agents write clean, straightforward Blood structs with no lifetime gymnastics and get garbage-collector-free native & WebAssembly performance.
+> *Powered by:* `@derive(std.SoA)`, Zero-RC, `std.SlotMap<T>`
+
+Read the full vision and milestone guide in [The Vein Vision (`docs/AGENDA.md`)](docs/AGENDA.md).
 
 ---
 
-## Bevy 0.20 → Vein 0.1: Keep the Breakthroughs, Drop the Debt
+## The Autonomous Agent Loop
 
-Bevy took years of iteration from `0.1` to `0.20` to discover its cleanest patterns. Starting fresh in Blood lets Vein adopt the winning ideas on day one and leave the transitional layers behind.
+Every stage of building, testing, inspecting, and rolling back a game runs cleanly in a tight loop without leaving the command line:
 
-| Area | Bevy 0.20 Lineage | Vein 0.1 Design | What We Dropped |
-|---|---|---|---|
-| Component spawning | **Required Components** | Declarative required-component dependency edges with recursive transitive resolution | Legacy `Bundle` bloat and deeply nested tuple macros |
-| Entity hierarchies | **First-Class Relationships** | Bidirectional `ChildOf` / `Children` relations with cycle protection and preorder/postorder walks | Special-cased parent/child plumbing bolted onto `World` |
-| Reactivity & events | **Observers, `OnReady`, Messages** | Immediate lifecycle triggers (including bottom-up `OnReady`) separated from double-buffered frame `MessageQueue<T>` streams | Conflated event channels where order and lifetime were ambiguous |
-| Change detection | **Per-Column Summary Ticks** | Column-level `summary_tick` enables O(1) skip for unchanged component columns before scanning rows | Per-entity scanning across untouched archetypes/columns |
-| System ordering | **Weak Ordering (`chain_weak`)** | Keeps ordering edges only where systems have real data conflicts (including transitive, exclusive, and command conflicts) | Over-constrained hard chains that serialize unrelated systems |
-| Ordering verification | **Schedule Randomization** | Deterministic `shuffle_seed` topological tie-breaking and ambiguity detection | Hidden frame-order bugs masked by stable insertion order |
-| Entity teardown | **Bulk Despawning** | First-class `despawn_batch` in both `World` and deferred command buffers | Repeated single-entity bookkeeping during mass cleanup |
-| Pointer input | **Flat Pointer Events** | Minimal flat events: `PointerPress`, `PointerRelease`, `PointerMove` | Nested, over-engineered pointer event wrappers |
-| Runtime services | **Explicit State & Testing** | Pure effect-typed App, Time, and Assets (`caps: []` core; `Clock`, `Fs`, `Stdio` injected at the boundary) | Global mutable singletons and untestable ambient I/O |
-| Metaprogramming | **Derives & Query Types** | Native Blood generics and built-in `@derive` (e.g. `@derive(std.SoA)`) | Heavy proc-macro compile walls and slow syn/quote rebuilds |
+```mermaid
+flowchart LR
+    edit["Edit Blood"]
+    check["216ms blood check"]
+    playtest["Headless Playtest"]
+    inspect["vein_inspect JSON"]
+    ship["Safe Undo or Ship"]
 
-For the deeper rationale behind each trade-off, see the [Architectural Manifesto (`docs/AGENDA.md`)](docs/AGENDA.md).
+    edit --> check
+    check --> playtest
+    playtest --> inspect
+    inspect --> ship
+    ship -->|"iterate"| edit
+```
 
 ---
 
 ## Architecture
 
-Vein enforces a strict dependency direction and capability boundary. Core simulation packages stay completely pure (`caps: []`); platform effects enter only at `vein_app` and executable leaves.
+Vein enforces a strict separation between your game's pure core and platform effects. Simulation, scene, and inspection packages stay completely pure (`caps: []`) — they run identically inside tests, headless agent loops, CLIs, and future visual editors. Clocks, files, and console output enter only at `vein_app` and runnable apps like `orbit_sim`.
 
 ```mermaid
 flowchart TD
     orbit_sim["orbit_sim (caps: .Clock, .Fs, .Stdio)"]
-    vein_scene["vein_scene (caps: [])"]
+    vein_inspect["vein_inspect (caps: [])"]
     vein_app["vein_app (caps: .Clock, .Fs, .Stdio)"]
+    vein_scene["vein_scene (caps: [])"]
     vein_ecs["vein_ecs (caps: [])"]
     vein_math["vein_math (caps: [])"]
     blood_std["Blood std (std.SlotMap, std.SoA, std.Tape, std.f32)"]
@@ -77,11 +97,15 @@ flowchart TD
     orbit_sim --> vein_app
     orbit_sim --> vein_ecs
     orbit_sim --> vein_math
-    vein_scene --> vein_ecs
-    vein_scene --> vein_math
+    orbit_sim --> vein_inspect
+    vein_inspect --> vein_scene
+    vein_inspect --> vein_ecs
+    vein_inspect --> vein_math
     vein_app --> vein_scene
     vein_app --> vein_ecs
     vein_app --> vein_math
+    vein_scene --> vein_ecs
+    vein_scene --> vein_math
     vein_ecs --> blood_std
     vein_math --> blood_std
 ```
@@ -90,13 +114,16 @@ flowchart TD
 
 ## Packages
 
-| Package | Path | Capability Budget | Role |
+Each package has a small, focused job and an explicit capability budget declared in its `package.blood` manifest.
+
+| Package | Path | Capability Budget | Purpose |
 |---|---|---|---|
-| `vein_math` | `pkg/vein_math` | `caps: []` (pure) | 2D/3D vectors, quaternions, matrices, `Transform` / `GlobalTransform`, and `@derive(std.SoA)` motion types |
-| `vein_ecs` | `pkg/vein_ecs` | `caps: []` (pure) | Generational `Entity` handles, summary-tick columns, `ChildOf`/`Children` relations, required components, observers/`OnReady`, double-buffered messages, `CommandBuffer`, `despawn_batch`, `chain_weak`, and `shuffle_seed` scheduling |
-| `vein_app` | `pkg/vein_app` | `caps: [.Clock, .Fs, .Stdio]` | App lifecycle, plugins, state machine, flat pointer input (`PointerPress`, `PointerRelease`, `PointerMove`), assets, and effect-typed services |
-| `vein_scene` | `pkg/vein_scene` | `caps: []` (pure) | Declarative, composable scene hierarchies with bottom-up `OnReady` triggers and transform propagation |
-| `orbit_sim` | `examples/orbit_sim` | `caps: [.Clock, .Fs, .Stdio]` | Runnable v0.1 showcase combining orbital hierarchies, SoA updates, `FixedUpdate`, `OnReady`, and ASCII rendering |
+| `vein_math` | `pkg/vein_math` | `caps: []` | Fast 2D/3D math, transforms, and cache-friendly batch motion types (`@derive(std.SoA)`) |
+| `vein_ecs` | `pkg/vein_ecs` | `caps: []` | Generational entity handles, component storage, parent-child `ChildOf` hierarchies, rule guardrails (`forbid_pair`, `validate_component_set`), `OnReady` triggers, bulk teardown, and live world snapshots (`WorldCheckpoint`, `World.rollback_to`) |
+| `vein_scene` | `pkg/vein_scene` | `caps: []` | Composable scene trees that wake up bottom-up (`OnReady`) and keep child transforms in sync |
+| `vein_inspect` | `pkg/vein_inspect` | `caps: []` | Pure MCP-style JSON world inspection (`vein_inspect.dispatch_json`, `world_summary`, `list_entities`, `inspect_schedule`, `validate_invariants`, `tools/list`) for AI agents, CLIs, and editors |
+| `vein_app` | `pkg/vein_app` | `caps: [.Clock, .Fs, .Stdio]` | App lifecycle, plugins, game states, `InputState` pointer/key input, `HeadlessRenderer`, live-reloadable asset entities (`AssetEntityRegistry`), and swappable `Clock.Test` / `MemFs` services |
+| `orbit_sim` | `examples/orbit_sim` | `caps: [.Clock, .Fs, .Stdio]` | Runnable v0.1 showcase combining orbiting hierarchies, 96 `@derive(std.SoA)` asteroids, invariant checks, checkpoint/rollback undo, and live `vein_inspect` JSON output |
 
 ---
 
@@ -108,18 +135,18 @@ Install [Blood `0.0.28`](https://github.com/anomalyco/blood), clone Vein, and ru
 git clone https://github.com/someh2705/Vein.git
 cd Vein
 
-# Type-check and incrementally verify the whole workspace
+# Type-check the workspace (0.870s cold, 0.216s after a 1-line edit)
 blood check
 
-# Run unit and property-based tests (with smart verdict caching)
+# Run unit and property-based tests (reusing unchanged results automatically)
 blood test
 
-# Run the orbital hierarchy showcase
+# Run the orbital simulation, safety guardrails, and live JSON inspection showcase
 blood run orbit_sim.main
 ```
 
 > [!TIP]
-> Vein uses Blood's external cache (`~/.cache/blood`), keeping the repository clean. Use `blood test --seed 42` to explore deterministic schedules and property-based inputs, and `blood test --engine native` to verify host-effect tests (`Clock.Test`, `MemFs`, `Stdio.Capture`) natively.
+> Vein keeps its build cache out of your repo (`~/.cache/blood`). Try `blood test --seed 42` to explore randomized scenarios with `std.Tape`, or `blood test --engine native` to verify native execution with `Clock.Test`, `MemFs`, and `HeadlessRenderer`.
 
 ### Sample Output (`blood run orbit_sim.main`)
 
@@ -151,13 +178,19 @@ Legend: S=Sun  E=Earth  m=Moon  M=Mars  .=Asteroid(SoA x96)
 +-----------------------------------------------+
 Sun=(0.00, 0.00) Earth=(5.20, 0.00) Moon=(6.80, 0.00) Mars=(-9.80, 0.00)
 Phase transitions: SimPhase.Intro -> SimPhase.Running (despawned 3) | SimPhase.Running -> SimPhase.Done (despawned 2)
+
+=== Live Safety & Inspection Demo ===
+No Impossible States: caught MutuallyExclusive(StaticBody=20, DynamicBody=21) before entering world
+Safe Undo (checkpoint/rollback_to): before=(entities=4, hash=0x47f1787becbbbc12) -> speculative=(entities=5, cmds=1, hash=0xea85db3904d0f885) -> restored=(entities=4, cmds=0, hash=0x47f1787becbbbc12, exact=true)
+vein/world_summary: {"ok":true,"method":"vein/world_summary","result":{"change_tick":361,"entity_count":4,"parent_links":3,"child_links":3,"observer_count":0,"pending_commands":0,"event_count":0}}
+vein/inspect_schedule: {"ok":true,"method":"vein/inspect_schedule","result":{"label":"FixedUpdate","system_count":5,"resolved_edges":4,"ambiguities_count":0,"parallel_waves_count":3,"order":["asteroid_soa_step","orbit_kinematics","propagate_transforms","snapshot_telemetry","render_ascii"],"has_cycle":false}}
 ```
 
 ---
 
-## Incremental Build Speed
+## Measured Build Speed
 
-Blood's incremental compiler and test verdict cache are central to Vein's workflow. Measured via `./scripts/bench_incremental.sh` on this workspace (in an isolated temp copy, cache, and store):
+Fast feedback turns autonomous edit-test-verify cycles from minutes into seconds. Measured with `./scripts/bench_incremental.sh` on this workspace in a clean, isolated copy:
 
 | Scenario | Command | Time | Notes |
 |---|---|---|---|
@@ -172,20 +205,20 @@ _Measured on `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)` (`INTEL(R) XEON
 
 ## Roadmap
 
-- **v0.1 — Pure Core Foundation** _(current)_
-  - `vein_math`: 2D/3D math, transforms, `@derive(std.SoA)` batch motion types
-  - `vein_ecs`: generational entities, summary change ticks, `ChildOf`/`Children`, required components, observers + bottom-up `OnReady`, double-buffered messages, `despawn_batch`, `chain_weak`, `shuffle_seed`
-  - `vein_app`: plugin lifecycle, states, flat pointer events, effect-typed time/assets/I/O
-  - `vein_scene`: composable scene trees and `orbit_sim` ASCII showcase
-- **v0.2 — GPU Rendering & Native UI**
-  - GPU/WESL rendering pipeline built on Blood's `pkg/gpu`
-  - Native windowing, layout, and tooling UI built on Blood's `pkg/ui`
-  - Render-graph extraction reading pure ECS state without breaking `caps: []` in simulation packages
-- **v0.3 — Audio, Physics, Hot-Reload & Inspector**
-  - Spatial audio built on Blood's `pkg/audio`
-  - Modular 2D/3D physics integration operating directly on SoA columns
-  - Hot-reloadable scene assets over effect-typed `Fs`
-  - Live entity, relationship, and schedule inspector UI
+- **v0.1 — Pure Core Foundations & Agent-Native Showcase** _(current)_
+  - Fast 2D/3D math and `@derive(std.SoA)` batch motion types (`vein_math`)
+  - Safe entities, `ChildOf` hierarchies, `forbid_pair` / `validate_component_set` guardrails, `OnReady`, and `WorldCheckpoint` / `World.rollback_to` (`vein_ecs`)
+  - Composable scene trees (`vein_scene`), headless playtesting (`Clock.Test`, `MemFs`, `HeadlessRenderer`, `InputState`), and live-reloadable asset entities (`vein_app`)
+  - Pure `caps: []` MCP-style JSON inspection protocol (`vein_inspect`)
+  - Runnable orbital showcase with live safety & inspection output (`orbit_sim`)
+- **v0.2 — Native GPU Rendering & Visual Editor UI**
+  - Fast native GPU rendering powered by Blood's `pkg/gpu`
+  - Visual editor & live scene inspector built on Blood's `pkg/ui`, consuming `vein_inspect` directly
+  - Pure simulation boundary preserved so autonomous edit-check-test loops stay sub-second
+- **v0.3 — Spatial Audio, Physics & Autonomous Creation Tools**
+  - Spatial audio powered by Blood's `pkg/audio`
+  - Smooth, cache-friendly 2D/3D physics built straight on `@derive(std.SoA)` data
+  - Live hot-reloadable worlds, automated playtest harnesses, and multiplayer rollback built on `WorldCheckpoint` / `World.rollback_to`
 
 ---
 

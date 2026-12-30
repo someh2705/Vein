@@ -167,3 +167,288 @@ pub fn AssetServer.remove(mut s: AssetServer, handle: AssetHandle<str>) -> Optio
     }
     removed
 }
+
+/// Core component ID registered for asset entities stored in `vein_ecs.World`.
+pub const COMPONENT_ASSET: u32 = 3u32
+
+priv const FNV1A_OFFSET_BASIS: u64 = 14695981039346656037u64
+priv const FNV1A_PRIME: u64 = 1099511628211u64
+
+priv fn fnv1a_hash_bytes(bytes: [u8]) -> u64 {
+    let h = FNV1A_OFFSET_BASIS
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u64()
+        h = std.u64.wrapping_mul(h ^ b, FNV1A_PRIME)
+    }
+    h
+}
+
+/// Lifecycle load state of an asset entity.
+@derive(Copy, Eq, Show)
+pub enum AssetLoadState {
+    Loading,
+    Ready,
+    Failed,
+}
+
+/// Classification of an asset entity managed by `AssetEntityRegistry`.
+@derive(Copy, Eq, Show)
+pub enum AssetKind {
+    Text,
+    Scene,
+    Shader,
+    Texture,
+    Audio,
+    Custom(u32),
+}
+
+/// Metadata component stored for every asset entity in `AssetEntityRegistry`.
+pub struct AssetEntityMeta {
+    pub path: str,
+    pub kind: AssetKind,
+    pub state: AssetLoadState,
+    pub version: u64,
+    pub content_hash: u64,
+}
+
+/// Registry backing Assets as Entities and Smart Assets on top of `vein_ecs.World`.
+///
+/// Every asset is a real `vein_ecs.Entity` in `World`, inheriting generational IDs,
+/// `ChildOf`/`Children` dependency graphs with cycle rejection, bottom-up `OnReady`
+/// triggers, and FNV-1a content-hash change detection for hot-reload.
+pub struct AssetEntityRegistry {
+    pub meta: vein_ecs.ComponentColumn<AssetEntityMeta>,
+    pub payloads: std.Map<u64, str>,
+    priv ready_fired: std.Map<u64, bool>,
+}
+
+/// Creates an empty `AssetEntityRegistry`.
+pub fn AssetEntityRegistry.new() -> AssetEntityRegistry {
+    AssetEntityRegistry {
+        meta: vein_ecs.ComponentColumn.new<AssetEntityMeta>(),
+        payloads: std.Map.new<u64, str>(),
+        ready_fired: std.Map.new<u64, bool>(),
+    }
+}
+
+/// Spawns a new asset entity in `world`, inserts initial `.Loading` metadata,
+/// and triggers `OnAdd { entity, component: COMPONENT_ASSET }`.
+pub fn AssetEntityRegistry.spawn_asset(
+    mut reg: AssetEntityRegistry,
+    mut world: vein_ecs.World,
+    path: str,
+    kind: AssetKind,
+) -> vein_ecs.Entity {
+    let entity = world.spawn()
+    let tick = world.change_tick()
+    let entry = AssetEntityMeta {
+        path: path.clone(),
+        kind,
+        state: .Loading,
+        version: 0,
+        content_hash: 0,
+    }
+    reg.meta.insert(entity, move entry, tick)
+    world.trigger(.OnAdd { entity, component: COMPONENT_ASSET })
+    entity
+}
+
+/// Records that `asset` owns dependency `dep` via a real `ChildOf` hierarchy relation
+/// (`world.set_parent(dep, asset)`), automatically rejecting dead entities and cycles.
+///
+/// Because `ChildOf` models a single-parent ownership tree, returns `false` if `dep`
+/// is already owned by a different parent asset (it will never silently steal a shared
+/// dependency from another asset).
+pub fn AssetEntityRegistry.add_asset_dependency(
+    mut world: vein_ecs.World,
+    asset: vein_ecs.Entity,
+    dep: vein_ecs.Entity,
+) -> bool {
+    if world.hierarchy.parent_of(dep) is .Some(existing) && existing != asset {
+        return false
+    }
+    world.set_parent(dep, asset)
+}
+
+/// Returns `true` iff `root` is alive and both `root` and every descendant dependency
+/// exist in `reg.meta` with `state is .Ready`.
+pub fn AssetEntityRegistry.is_tree_ready(
+    reg: AssetEntityRegistry,
+    world: vein_ecs.World,
+    root: vein_ecs.Entity,
+) -> bool {
+    if !world.is_alive(root) {
+        return false
+    }
+    let order = world.hierarchy.descendants_postorder(root)
+    for node in order {
+        let ready = match reg.meta.get_view(node) {
+            .Some(m) => m.state is .Ready,
+            .None => false,
+        }
+        if !ready {
+            return false
+        }
+    }
+    true
+}
+
+priv fn AssetEntityRegistry.propagate_ready(
+    mut reg: AssetEntityRegistry,
+    mut world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+) {
+    if !reg.is_tree_ready(world, entity) {
+        return
+    }
+    let ready_root = entity
+    let guard: u64 = 0
+    let limit = world.hierarchy.parent_link_count() + 1
+    while world.hierarchy.parent_of(ready_root) is .Some(parent) {
+        if guard > limit {
+            break
+        }
+        guard = guard + 1
+        if reg.is_tree_ready(world, parent) {
+            ready_root = parent
+        } else {
+            break
+        }
+    }
+    let order = world.hierarchy.descendants_postorder(ready_root)
+    for node in order {
+        if world.is_alive(node) && !reg.ready_fired.contains(node.raw()) {
+            reg.ready_fired.insert(node.raw(), true)
+            world.trigger(.OnReady { entity: node })
+        }
+    }
+}
+
+/// Loads text content for `entity` from `std.sys.Fs`, computes its FNV-1a content hash,
+/// transitions metadata to `.Ready` (version >= 1), and triggers bottom-up `OnReady`
+/// for any subtree rooted at `entity` or its ancestors whose dependencies are all ready.
+///
+/// Missing entities (absent from `reg.meta`) are ignored without panicking.
+/// I/O errors propagate without automatically calling `mark_failed`; callers that want
+/// explicit failure state should invoke `mark_failed` when catching `IoError`.
+pub fn AssetEntityRegistry.load_asset_text(
+    mut reg: AssetEntityRegistry,
+    mut world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = match reg.meta.get_view(entity) {
+        .Some(m) => m.path.clone(),
+        .None => {
+            return
+        },
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, DEFAULT_MAX_ASSET_BYTES)?
+    let hash = fnv1a_hash_bytes(bytes.view_of())
+    let text = bytes.into_str_lossy()
+    let tick = world.change_tick()
+    let _ = reg.meta.update(entity, tick) { mut m =>
+        m.state = .Ready
+        m.content_hash = hash
+        m.version = m.version + 1
+    }
+    reg.payloads.insert(entity.raw(), move text)
+    reg.propagate_ready(mut world, entity)
+}
+
+/// Hot-reloads text content for `entity` with FNV-1a content-hash change detection.
+///
+/// Returns `false` without bumping `version` or change ticks if the entity is missing
+/// or if it was already `.Ready` with an identical content hash.
+/// Returns `true`, updates payload and hash, sets `.Ready`, bumps `version += 1`, and
+/// advances the world tick when content actually changed. If the asset was not previously
+/// `.Ready` (`.Loading` or `.Failed`), also propagates bottom-up `OnReady` to `entity`
+/// and any waiting ancestors.
+pub fn AssetEntityRegistry.reload_asset_text(
+    mut reg: AssetEntityRegistry,
+    mut world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = ""
+    let old_hash: u64 = 0
+    let was_ready = false
+    match reg.meta.get_view(entity) {
+        .Some(m) => {
+            path = m.path.clone()
+            old_hash = m.content_hash
+            was_ready = m.state is .Ready
+        },
+        .None => {
+            return false
+        },
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, DEFAULT_MAX_ASSET_BYTES)?
+    let fresh_hash = fnv1a_hash_bytes(bytes.view_of())
+    if was_ready && fresh_hash == old_hash {
+        return false
+    }
+    let fresh_text = bytes.into_str_lossy()
+    let tick = world.increment_tick()
+    let _ = reg.meta.update(entity, tick) { mut m =>
+        m.state = .Ready
+        m.content_hash = fresh_hash
+        m.version = m.version + 1
+    }
+    reg.payloads.insert(entity.raw(), move fresh_text)
+    if !was_ready {
+        reg.propagate_ready(mut world, entity)
+    }
+    true
+}
+
+/// Marks `entity`'s asset metadata state as `.Failed` at the current world tick
+/// and clears its `ready_fired` flag so a later `.Failed` -> `.Ready` recovery can
+/// emit `OnReady` again.
+pub fn AssetEntityRegistry.mark_failed(
+    mut reg: AssetEntityRegistry,
+    mut world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+) {
+    let tick = world.change_tick()
+    let _ = reg.meta.update(entity, tick) { mut m =>
+        m.state = .Failed
+    }
+    let _ = reg.ready_fired.remove(entity.raw())
+}
+
+/// Borrows the `AssetEntityMeta` for `entity`, if registered.
+pub fn AssetEntityRegistry.meta_of(
+    reg: AssetEntityRegistry,
+    entity: vein_ecs.Entity,
+) -> Option<view AssetEntityMeta> {
+    reg.meta.get_view(entity)
+}
+
+/// Borrows the loaded text payload for `entity`, if present.
+pub fn AssetEntityRegistry.payload_of(
+    reg: AssetEntityRegistry,
+    entity: vein_ecs.Entity,
+) -> Option<view str> {
+    reg.payloads.get_view(entity.raw())
+}
+
+/// Returns the number of registered asset entities.
+pub fn AssetEntityRegistry.len(reg: AssetEntityRegistry) -> u64 {
+    reg.meta.len()
+}
+
+/// Returns `true` if no asset entities are registered.
+pub fn AssetEntityRegistry.is_empty(reg: AssetEntityRegistry) -> bool {
+    reg.meta.is_empty()
+}
+
+/// Removes metadata, payload, and readiness tracking for `entity`.
+/// Returns `true` if `entity` existed in `reg.meta`.
+pub fn AssetEntityRegistry.remove_asset(
+    mut reg: AssetEntityRegistry,
+    entity: vein_ecs.Entity,
+) -> bool {
+    let raw = entity.raw()
+    let _ = reg.payloads.remove(raw)
+    let _ = reg.ready_fired.remove(raw)
+    reg.meta.remove(entity) is .Some(_)
+}
