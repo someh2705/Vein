@@ -1,0 +1,150 @@
+namespace vein_voxel
+
+test "vein_voxel version matches 1.31.0" {
+    assert version() == "1.31.0"
+}
+
+test "empty chunk has zero solid blocks, zero exposed faces, and connected air" {
+    let c = VoxelChunk.new()
+    assert CHUNK_SIZE == 16u32
+    assert CHUNK_VOLUME == 4096u64
+    assert c.solid_count() == 0u64
+    assert c.count_exposed_faces() == 0u64
+    assert c.is_air_connected()
+}
+
+test "bounds checks, get, and set respect chunk extents" {
+    let c = VoxelChunk.new()
+    assert VoxelChunk.in_bounds(0, 0, 0)
+    assert VoxelChunk.in_bounds(15, 15, 15)
+    assert !VoxelChunk.in_bounds(-1, 0, 0)
+    assert !VoxelChunk.in_bounds(0, -1, 0)
+    assert !VoxelChunk.in_bounds(0, 0, -1)
+    assert !VoxelChunk.in_bounds(16, 0, 0)
+    assert !VoxelChunk.in_bounds(0, 16, 0)
+    assert !VoxelChunk.in_bounds(0, 0, 16)
+
+    assert c.get(-1, 0, 0) == 0u16
+    assert c.get(16, 15, 15) == 0u16
+    assert !c.set(-1, 0, 0, 5u16)
+    assert !c.set(0, 16, 0, 5u16)
+
+    assert c.set(3, 4, 5, 7u16)
+    assert c.get(3, 4, 5) == 7u16
+    assert c.solid_count() == 1u64
+    assert c.set(3, 4, 5, 0u16)
+    assert c.get(3, 4, 5) == 0u16
+    assert c.solid_count() == 0u64
+}
+
+test "single block exposes 6 faces" {
+    let c = VoxelChunk.new()
+    assert c.set(8, 8, 8, 1u16)
+    assert c.solid_count() == 1u64
+    assert c.count_exposed_faces() == 6u64
+    assert c.is_air_connected()
+
+    // Corner block also counts out-of-bounds neighbors as exposed.
+    let corner = VoxelChunk.new()
+    assert corner.set(0, 0, 0, 2u16)
+    assert corner.count_exposed_faces() == 6u64
+}
+
+test "two adjacent blocks expose 10 faces" {
+    let c = VoxelChunk.new()
+    assert c.set(4, 4, 4, 1u16)
+    assert c.set(5, 4, 4, 1u16)
+    assert c.solid_count() == 2u64
+    assert c.count_exposed_faces() == 10u64
+    assert c.is_air_connected()
+}
+
+test "2x2x2 cube has 8 solid blocks and 24 exposed faces" {
+    let c = VoxelChunk.new()
+    c.fill_box(2, 3, 4, 3, 4, 5, 9u16)
+    assert c.solid_count() == 8u64
+    assert c.count_exposed_faces() == 24u64
+    assert c.is_air_connected()
+}
+
+test "fill_box clamps to chunk bounds and ignores empty ranges" {
+    let c = VoxelChunk.new()
+    c.fill_box(5, 5, 5, 4, 5, 5, 1u16)
+    c.fill_box(-10, -10, -10, -1, 5, 5, 1u16)
+    c.fill_box(16, 0, 0, 20, 5, 5, 1u16)
+    assert c.solid_count() == 0u64
+
+    // Clamps to [0..=1] x [0..=1] x [0..=1] = 8 voxels.
+    c.fill_box(-3, -2, -1, 1, 1, 1, 3u16)
+    assert c.solid_count() == 8u64
+    assert c.count_exposed_faces() == 24u64
+    assert c.get(0, 0, 0) == 3u16
+    assert c.get(1, 1, 1) == 3u16
+    assert c.get(2, 1, 1) == 0u16
+
+    // Full chunk fill leaves 0 air voxels (vacuously connected) and 6 * 256 outer faces.
+    c.fill_box(-5, -5, -5, 25, 25, 25, 1u16)
+    assert c.solid_count() == CHUNK_VOLUME
+    assert c.count_exposed_faces() == 1536u64
+    assert c.is_air_connected()
+}
+
+test "hollow shell traps inner air pocket until tunnel breaks it" {
+    let c = VoxelChunk.new()
+    c.fill_box(4, 4, 4, 8, 8, 8, 1u16)
+    c.fill_box(5, 5, 5, 7, 7, 7, 0u16)
+    // Outer 5x5x5 = 125 minus inner 3x3x3 = 27 leaves 98 solid blocks.
+    assert c.solid_count() == 98u64
+    // Outer surface: 6 * 25 = 150; inner cavity surface: 6 * 9 = 54 -> 204.
+    assert c.count_exposed_faces() == 204u64
+    assert !c.is_air_connected()
+
+    // Carve a 1-voxel tunnel through the +x wall connecting the pocket to outside air.
+    assert c.set(8, 6, 6, 0u16)
+    assert c.solid_count() == 97u64
+    assert c.is_air_connected()
+}
+
+test "edge-diagonal air voxels are not 6-connected" {
+    let c = VoxelChunk.new()
+    c.fill_box(0, 0, 0, 15, 15, 15, 1u16)
+    assert c.set(5, 5, 5, 0u16)
+    assert c.set(6, 6, 5, 0u16)
+    assert !c.is_air_connected()
+
+    // Bridge with one orthogonal neighbor.
+    assert c.set(6, 5, 5, 0u16)
+    assert c.is_air_connected()
+}
+
+test "prop count_exposed_faces bounded by solid_count * 6" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let _ = seed
+    let c = VoxelChunk.new()
+    let ops = random.uint_span(0u64, 16u64)
+    for _ in 0..ops {
+        let use_box = random.uint_span(0u64, 2u64) == 0u64
+        let block = random.uint_span(0u64, 5u64).to_u16()
+        if use_box {
+            let x0 = random.int_span(-2, 18).to_i32()
+            let y0 = random.int_span(-2, 18).to_i32()
+            let z0 = random.int_span(-2, 18).to_i32()
+            let x1 = random.int_span(-2, 18).to_i32()
+            let y1 = random.int_span(-2, 18).to_i32()
+            let z1 = random.int_span(-2, 18).to_i32()
+            c.fill_box(x0, y0, z0, x1, y1, z1, block)
+        } else {
+            let x = random.int_span(-1, 17).to_i32()
+            let y = random.int_span(-1, 17).to_i32()
+            let z = random.int_span(-1, 17).to_i32()
+            let _ = c.set(x, y, z, block)
+        }
+    }
+    let solid = c.solid_count()
+    let exposed = c.count_exposed_faces()
+    assert solid <= CHUNK_VOLUME
+    assert exposed <= solid * 6u64
+    assert exposed % 2u64 == 0u64
+}

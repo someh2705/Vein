@@ -1,0 +1,199 @@
+namespace vein_voxel
+
+/// Edge length of a cubic voxel chunk in voxels.
+pub const CHUNK_SIZE: u32 = 16u32
+
+/// Total number of voxels in a 16x16x16 chunk.
+pub const CHUNK_VOLUME: u64 = 4096u64
+
+priv const SIZE_I32: i32 = 16
+priv const SIZE_U64: u64 = 16u64
+priv const STRIDE_Z: u64 = 256u64
+
+/// Dense 16x16x16 voxel chunk storing block IDs (`0` = air, nonzero = solid).
+pub struct VoxelChunk {
+    priv blocks: Vec<u16>,
+}
+
+priv fn voxel_index(x: i32, y: i32, z: i32) -> u64 {
+    z.to_u64() * STRIDE_Z + y.to_u64() * SIZE_U64 + x.to_u64()
+}
+
+priv fn try_enqueue_air(
+    c: VoxelChunk,
+    nx: i32,
+    ny: i32,
+    nz: i32,
+    mut visited: Vec<u8>,
+    mut queue: Vec<u64>,
+) {
+    if !VoxelChunk.in_bounds(nx, ny, nz) {
+        return
+    }
+    let idx = voxel_index(nx, ny, nz)
+    if c.blocks[idx] != 0u16 || visited[idx] != 0u8 {
+        return
+    }
+    visited[idx] = 1u8
+    queue.push(idx)
+}
+
+/// Allocates a 16x16x16 chunk filled with air (`0u16`).
+pub fn VoxelChunk.new() -> VoxelChunk {
+    let blocks = Vec.with_capacity<u16>(CHUNK_VOLUME)
+    for _ in 0..CHUNK_VOLUME {
+        blocks.push(0u16)
+    }
+    VoxelChunk {
+        blocks: move blocks,
+    }
+}
+
+/// Returns `true` when `(x, y, z)` lies inside `[0, 16)^3`.
+pub fn VoxelChunk.in_bounds(x: i32, y: i32, z: i32) -> bool {
+    x >= 0 && x < SIZE_I32 && y >= 0 && y < SIZE_I32 && z >= 0 && z < SIZE_I32
+}
+
+/// Returns the block ID at `(x, y, z)`, or `0u16` (air) when out of bounds.
+pub fn VoxelChunk.get(c: VoxelChunk, x: i32, y: i32, z: i32) -> u16 {
+    if !VoxelChunk.in_bounds(x, y, z) {
+        return 0u16
+    }
+    let idx = voxel_index(x, y, z)
+    c.blocks[idx]
+}
+
+/// Sets the block ID at `(x, y, z)`; returns `false` when out of bounds.
+pub fn VoxelChunk.set(mut c: VoxelChunk, x: i32, y: i32, z: i32, block: u16) -> bool {
+    if !VoxelChunk.in_bounds(x, y, z) {
+        return false
+    }
+    let idx = voxel_index(x, y, z)
+    c.blocks[idx] = block
+    true
+}
+
+/// Fills the inclusive box `[min_x..=max_x] x [min_y..=max_y] x [min_z..=max_z]`,
+/// clamped to chunk bounds `[0, 15]^3`.
+pub fn VoxelChunk.fill_box(
+    mut c: VoxelChunk,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    max_x: i32,
+    max_y: i32,
+    max_z: i32,
+    block: u16,
+) {
+    if min_x > max_x || min_y > max_y || min_z > max_z {
+        return
+    }
+    let x0 = if min_x < 0 { 0 } else { min_x }
+    let y0 = if min_y < 0 { 0 } else { min_y }
+    let z0 = if min_z < 0 { 0 } else { min_z }
+    let last = SIZE_I32 - 1
+    let x1 = if max_x > last { last } else { max_x }
+    let y1 = if max_y > last { last } else { max_y }
+    let z1 = if max_z > last { last } else { max_z }
+    if x0 > x1 || y0 > y1 || z0 > z1 {
+        return
+    }
+    for z in z0..(z1 + 1) {
+        let z_off = z.to_u64() * STRIDE_Z
+        for y in y0..(y1 + 1) {
+            let yz_off = z_off + y.to_u64() * SIZE_U64
+            for x in x0..(x1 + 1) {
+                let idx = yz_off + x.to_u64()
+                c.blocks[idx] = block
+            }
+        }
+    }
+}
+
+/// Counts nonzero (solid) voxels in the chunk.
+pub fn VoxelChunk.solid_count(c: VoxelChunk) -> u64 {
+    let count: u64 = 0u64
+    for i in 0..CHUNK_VOLUME {
+        if c.blocks[i] != 0u16 {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+/// Counts each of the 6 faces of every solid block whose neighbor is air or out of bounds.
+pub fn VoxelChunk.count_exposed_faces(c: VoxelChunk) -> u64 {
+    let faces: u64 = 0u64
+    for z in 0..SIZE_I32 {
+        let z_off = z.to_u64() * STRIDE_Z
+        for y in 0..SIZE_I32 {
+            let yz_off = z_off + y.to_u64() * SIZE_U64
+            for x in 0..SIZE_I32 {
+                let idx = yz_off + x.to_u64()
+                if c.blocks[idx] != 0u16 {
+                    if c.get(x - 1, y, z) == 0u16 {
+                        faces = faces + 1u64
+                    }
+                    if c.get(x + 1, y, z) == 0u16 {
+                        faces = faces + 1u64
+                    }
+                    if c.get(x, y - 1, z) == 0u16 {
+                        faces = faces + 1u64
+                    }
+                    if c.get(x, y + 1, z) == 0u16 {
+                        faces = faces + 1u64
+                    }
+                    if c.get(x, y, z - 1) == 0u16 {
+                        faces = faces + 1u64
+                    }
+                    if c.get(x, y, z + 1) == 0u16 {
+                        faces = faces + 1u64
+                    }
+                }
+            }
+        }
+    }
+    faces
+}
+
+/// Returns `true` iff there are no air voxels or all air voxels are 6-connected
+/// to the first air voxel (detects trapped underground air pockets).
+pub fn VoxelChunk.is_air_connected(c: VoxelChunk) -> bool {
+    let air_total: u64 = 0u64
+    let found = false
+    let start_idx: u64 = 0u64
+    for i in 0..CHUNK_VOLUME {
+        if c.blocks[i] == 0u16 {
+            if !found {
+                start_idx = i
+                found = true
+            }
+            air_total = air_total + 1u64
+        }
+    }
+    if !found {
+        return true
+    }
+    let visited = Vec.with_capacity<u8>(CHUNK_VOLUME)
+    for _ in 0..CHUNK_VOLUME {
+        visited.push(0u8)
+    }
+    let queue = Vec.with_capacity<u64>(air_total)
+    visited[start_idx] = 1u8
+    queue.push(start_idx)
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur = queue[head]
+        head = head + 1u64
+        let cx = (cur % SIZE_U64).to_i32()
+        let cy = ((cur / SIZE_U64) % SIZE_U64).to_i32()
+        let cz = (cur / STRIDE_Z).to_i32()
+        try_enqueue_air(c, cx - 1, cy, cz, mut visited, mut queue)
+        try_enqueue_air(c, cx + 1, cy, cz, mut visited, mut queue)
+        try_enqueue_air(c, cx, cy - 1, cz, mut visited, mut queue)
+        try_enqueue_air(c, cx, cy + 1, cz, mut visited, mut queue)
+        try_enqueue_air(c, cx, cy, cz - 1, mut visited, mut queue)
+        try_enqueue_air(c, cx, cy, cz + 1, mut visited, mut queue)
+    }
+    queue.len() == air_total
+}

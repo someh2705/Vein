@@ -1,0 +1,4 @@
+namespace vein_voxel
+
+/// Version string for vein_voxel.
+pub fn version() -> str { "1.31.0" }
