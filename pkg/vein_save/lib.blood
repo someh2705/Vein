@@ -1,0 +1,4 @@
+namespace vein_save
+
+/// Version string for vein_save.
+pub fn version() -> str { "1.18.0" }

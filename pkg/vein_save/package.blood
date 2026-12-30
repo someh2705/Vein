@@ -1,0 +1,10 @@
+/// vein_save: Pure versioned save slots, checksum verification, JSON serde, and forward migrations.
+Package {
+    name: "vein_save"
+    version: "1.18.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_inspect" }
+    ]
+}

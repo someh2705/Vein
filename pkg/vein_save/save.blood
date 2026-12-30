@@ -1,0 +1,318 @@
+namespace vein_save
+
+/// Latest save format schema version supported by `vein_save`.
+pub const CURRENT_SCHEMA_VERSION: u32 = 2u32
+
+priv const FNV_OFFSET_BASIS: u64 = 14695981039346656037u64
+priv const FNV_PRIME: u64 = 1099511628211u64
+
+/// Errors returned when decoding or migrating save slots.
+@derive(Copy, Eq, Show)
+pub enum SaveError {
+    ChecksumMismatch,
+    UnsupportedVersion,
+    CorruptJson,
+}
+
+/// A single key-value entry stored in a `SaveSlot`.
+pub struct SaveEntry {
+    pub key: str,
+    pub value: str,
+}
+
+/// Deterministic, versioned key-value save slot.
+///
+/// Entries are kept sorted by UTF-8 byte order of `key` so `checksum()`
+/// and `encode_save_json()` are independent of insertion order.
+pub struct SaveSlot {
+    pub schema_version: u32,
+    priv entries: Vec<SaveEntry>,
+}
+
+priv fn find_key_pos(entries: Vec<SaveEntry>, key: str) -> (bool, u64) {
+    let lo = 0u64
+    let hi = entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        match std.text.cmp(entries[mid].key, key) {
+            .Less => {
+                lo = mid + 1u64
+            },
+            .Greater => {
+                hi = mid
+            },
+            .Equal => return (true, mid),
+        }
+    }
+    (false, lo)
+}
+
+priv fn fnv1a_byte(h: u64, b: u8) -> u64 {
+    std.u64.wrapping_mul(h ^ b.to_u64(), FNV_PRIME)
+}
+
+priv fn fnv1a_u32_le(h: u64, v: u32) -> u64 {
+    let acc = fnv1a_byte(h, (v & 0xffu32).to_u8())
+    acc = fnv1a_byte(acc, ((v >> 8u32) & 0xffu32).to_u8())
+    acc = fnv1a_byte(acc, ((v >> 16u32) & 0xffu32).to_u8())
+    fnv1a_byte(acc, ((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn fnv1a_u64_le(h: u64, v: u64) -> u64 {
+    let acc = h
+    for shift in 0u64..8u64 {
+        let b = ((v >> (shift * 8u64)) & 0xffu64).to_u8()
+        acc = fnv1a_byte(acc, b)
+    }
+    acc
+}
+
+priv fn fnv1a_str(h: u64, s: str) -> u64 {
+    let n = std.text.len(s)
+    let acc = fnv1a_u64_le(h, n)
+    for i in 0..n {
+        acc = fnv1a_byte(acc, std.text.byte(s, i))
+    }
+    acc
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    out.push_str(vein_inspect.escape_json_string(s))
+    out.push_byte(34u8)
+}
+
+/// Creates an empty `SaveSlot` tagged with `schema_version`.
+pub fn SaveSlot.new(schema_version: u32) -> SaveSlot {
+    SaveSlot {
+        schema_version,
+        entries: Vec.new<SaveEntry>(),
+    }
+}
+
+/// Inserts or updates `(key, value)`, maintaining sorted key order.
+pub fn SaveSlot.set(mut slot: SaveSlot, key: str, value: str) {
+    let (found, idx) = find_key_pos(slot.entries, key)
+    if found {
+        slot.entries[idx].value = value.clone()
+        return
+    }
+    slot.entries.push(SaveEntry { key: key.clone(), value: value.clone() })
+    let cur = slot.entries.len() - 1u64
+    while cur > idx {
+        let prev = cur - 1u64
+        let pk = slot.entries[prev].key.clone()
+        let pv = slot.entries[prev].value.clone()
+        slot.entries[cur] = SaveEntry { key: pk, value: pv }
+        cur = prev
+    }
+    slot.entries[idx] = SaveEntry { key: key.clone(), value: value.clone() }
+}
+
+/// Returns a borrowed view of the value stored under `key`, if present.
+pub fn SaveSlot.get(slot: SaveSlot, key: str) -> Option<view str> {
+    let (found, idx) = find_key_pos(slot.entries, key)
+    if !found {
+        return .None
+    }
+    .Some(slot.entries[idx].value)
+}
+
+/// Removes `key` from `slot` while preserving sorted order.
+/// Returns `true` if the key existed and was removed.
+pub fn SaveSlot.remove(mut slot: SaveSlot, key: str) -> bool {
+    let (found, idx) = find_key_pos(slot.entries, key)
+    if !found {
+        return false
+    }
+    let last = slot.entries.len() - 1u64
+    let cur = idx
+    while cur < last {
+        let next = cur + 1u64
+        let nk = slot.entries[next].key.clone()
+        let nv = slot.entries[next].value.clone()
+        slot.entries[cur] = SaveEntry { key: nk, value: nv }
+        cur = next
+    }
+    let _ = try { slot.entries.pop()? } catch { std.NotFound { .. } => return false }
+    true
+}
+
+/// Returns the number of entries in `slot`.
+pub fn SaveSlot.len(slot: SaveSlot) -> u64 {
+    slot.entries.len()
+}
+
+/// Returns `true` if `slot` contains no entries.
+pub fn SaveSlot.is_empty(slot: SaveSlot) -> bool {
+    slot.entries.len() == 0u64
+}
+
+/// Computes a deterministic 64-bit FNV-1a checksum over `schema_version`
+/// and all sorted `key=value` entries (length-prefixed to avoid delimiter ambiguity).
+pub fn SaveSlot.checksum(slot: SaveSlot) -> u64 {
+    let h = FNV_OFFSET_BASIS
+    h = fnv1a_u32_le(h, slot.schema_version)
+    let count = slot.entries.len()
+    h = fnv1a_u64_le(h, count)
+    for i in 0..count {
+        h = fnv1a_str(h, slot.entries[i].key)
+        h = fnv1a_byte(h, 61u8)
+        h = fnv1a_str(h, slot.entries[i].value)
+        h = fnv1a_byte(h, 10u8)
+    }
+    h
+}
+
+/// Encodes `slot` to compact JSON containing `schema_version`, `checksum`, and sorted `entries`.
+///
+/// Format: `{"schema_version":...,"checksum":...,"entries":[{"k":"...","v":"..."}]}`.
+pub fn encode_save_json(slot: SaveSlot) -> str {
+    let sum = slot.checksum()
+    let out = std.bytes.Bytes.with_capacity(96u64)
+    out.push_str("{\"schema_version\":")
+    out.push_u64(slot.schema_version.to_u64())
+    out.push_str(",\"checksum\":")
+    out.push_u64(sum)
+    out.push_str(",\"entries\":[")
+    for i in 0..slot.entries.len() {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        out.push_str("{\"k\":")
+        push_json_str(mut out, slot.entries[i].key)
+        out.push_str(",\"v\":")
+        push_json_str(mut out, slot.entries[i].value)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}")
+    out.into_str_lossy()
+}
+
+priv fn cursor_kind(cur: std.json.Cursor) -> std.json.Kind fails { SaveError } {
+    try { cur.kind()? } catch { std.json.Bad { .. } => fail .CorruptJson }
+}
+
+priv fn opt_field_save(cur: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { SaveError } {
+    try { cur.opt_field(key)? } catch { std.json.Bad { .. } => fail .CorruptJson }
+}
+
+priv fn parse_str_field(cur: std.json.Cursor) -> str fails { SaveError } {
+    let kind = cursor_kind(cur)?
+    if kind != .Str {
+        fail .CorruptJson
+    }
+    try { cur.as_str()? } catch { std.json.Bad { .. } => fail .CorruptJson }
+}
+
+priv fn parse_u64_field(cur: std.json.Cursor) -> u64 fails { SaveError } {
+    let kind = cursor_kind(cur)?
+    if kind != .Number {
+        fail .CorruptJson
+    }
+    try { cur.as_u64()? } catch { std.json.Bad { .. } => fail .CorruptJson }
+}
+
+priv fn parse_schema_version(cur: std.json.Cursor) -> u32 fails { SaveError } {
+    let raw = parse_u64_field(cur)?
+    if raw > 0xffff_ffffu64 {
+        fail .CorruptJson
+    }
+    let ver = raw.to_u32()
+    if ver == 0u32 || ver > CURRENT_SCHEMA_VERSION {
+        fail .UnsupportedVersion
+    }
+    ver
+}
+
+/// Decodes and validates a `SaveSlot` from JSON using `std.json.Cursor`.
+///
+/// Rejects malformed JSON and trailing tokens with `CorruptJson`,
+/// `schema_version == 0 || schema_version > CURRENT_SCHEMA_VERSION` with `UnsupportedVersion`,
+/// and any payload/checksum mismatch with `ChecksumMismatch`.
+pub fn decode_save_json(json_text: str) -> SaveSlot fails { SaveError } {
+    let src = std.bytes.Bytes.new()
+    src.push_str(json_text)
+    let checker = std.json.Cursor.new(src.view_of())
+    try { checker.skip_value()? } catch { std.json.Bad { .. } => fail .CorruptJson }
+    if !checker.at_end() {
+        fail .CorruptJson
+    }
+    let cur = std.json.Cursor.new(src.view_of())
+    let root_kind = cursor_kind(cur)?
+    if root_kind != .Object {
+        fail .CorruptJson
+    }
+    let .Some(ver_cur) = opt_field_save(cur, "schema_version")? else {
+        fail .CorruptJson
+    }
+    let schema_version = parse_schema_version(ver_cur)?
+    let .Some(sum_cur) = opt_field_save(cur, "checksum")? else {
+        fail .CorruptJson
+    }
+    let expected_checksum = parse_u64_field(sum_cur)?
+    let .Some(entries_cur) = opt_field_save(cur, "entries")? else {
+        fail .CorruptJson
+    }
+    let entries_kind = cursor_kind(entries_cur)?
+    if entries_kind != .Array {
+        fail .CorruptJson
+    }
+    let slot = SaveSlot.new(schema_version)
+    let iter = entries_cur
+    loop {
+        let next = try { iter.next_elem()? } catch { std.json.Bad { .. } => fail .CorruptJson }
+        match next {
+            .None => break,
+            .Some(elem) => {
+                let elem_kind = cursor_kind(elem)?
+                if elem_kind != .Object {
+                    fail .CorruptJson
+                }
+                let .Some(k_cur) = opt_field_save(elem, "k")? else {
+                    fail .CorruptJson
+                }
+                let .Some(v_cur) = opt_field_save(elem, "v")? else {
+                    fail .CorruptJson
+                }
+                let k = parse_str_field(k_cur)?
+                let v = parse_str_field(v_cur)?
+                slot.set(k, v)
+            },
+        }
+    }
+    if slot.checksum() != expected_checksum {
+        fail .ChecksumMismatch
+    }
+    slot
+}
+
+/// Migrates a supported `SaveSlot` forward to `CURRENT_SCHEMA_VERSION`.
+///
+/// Rejects `schema_version == 0` or `> CURRENT_SCHEMA_VERSION` with `UnsupportedVersion`.
+/// For `v1 -> v2`: renames legacy `"hp"` to `"player_hp"` if `"player_hp"` is absent,
+/// bumps `schema_version` to `2`, and sets `"migrated_from"` to `"1"`.
+pub fn migrate_to_latest(mut slot: SaveSlot) -> SaveSlot fails { SaveError } {
+    if slot.schema_version == 0u32 || slot.schema_version > CURRENT_SCHEMA_VERSION {
+        fail .UnsupportedVersion
+    }
+    if slot.schema_version == 1u32 {
+        let (has_hp, hp_idx) = find_key_pos(slot.entries, "hp")
+        let (has_player_hp, _) = find_key_pos(slot.entries, "player_hp")
+        if has_hp && !has_player_hp {
+            let hp_val = slot.entries[hp_idx].value.clone()
+            let _ = slot.remove("hp")
+            slot.set("player_hp", hp_val)
+        }
+        slot.set("migrated_from", "1")
+        slot.schema_version = CURRENT_SCHEMA_VERSION
+    }
+    let out = SaveSlot.new(slot.schema_version)
+    for i in 0..slot.entries.len() {
+        out.entries.push(SaveEntry {
+            key: slot.entries[i].key.clone(),
+            value: slot.entries[i].value.clone(),
+        })
+    }
+    out
+}
