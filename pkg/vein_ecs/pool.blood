@@ -1,0 +1,267 @@
+namespace vein_ecs
+
+// Sentinel stored in `SparseSet.sparse` to mark an unoccupied ID slot.
+// Occupied slots store `dense_index + 1` so `dense_index == 0` is distinct from empty.
+priv const SPARSE_EMPTY: u64 = 0u64
+
+// Maximum `u32` ID stored in the direct-indexed sparse array.
+// Larger sparse IDs transparently fall back to the `overflow` map to avoid huge allocations.
+priv const MAX_DIRECT_SPARSE_ID: u64 = 65536u64
+
+/// Dense sparse-set container keyed by `u32` ID with O(1) insert, lookup, update,
+/// membership test, and swap-remove over contiguous values.
+///
+/// IDs below `65536` use a flat direct-indexed sparse table; larger IDs transparently
+/// fall back to an internal hash map so sparse high IDs never trigger giant allocations.
+pub struct SparseSet<T> {
+    priv sparse: Vec<u64>,
+    priv overflow: std.Map<u32, u64>,
+    priv ids: Vec<u32>,
+    priv values: Vec<T>,
+}
+
+/// Creates an empty `SparseSet`.
+pub fn SparseSet.new<T>() -> SparseSet<T> {
+    SparseSet {
+        sparse: Vec.new<u64>(),
+        overflow: std.Map.new<u32, u64>(),
+        ids: Vec.new<u32>(),
+        values: Vec.new<T>(),
+    }
+}
+
+priv fn SparseSet.lookup_dense_idx<T>(s: SparseSet<T>, id: u32) -> Option<u64> {
+    let id_u64 = id.to_u64()
+    if id_u64 < MAX_DIRECT_SPARSE_ID {
+        if id_u64 >= s.sparse.len() {
+            return .None
+        }
+        let raw = s.sparse[id_u64]
+        if raw == SPARSE_EMPTY {
+            return .None
+        }
+        return .Some(raw - 1)
+    }
+    match s.overflow.get_view(id) {
+        .Some(idx_view) => .Some(idx_view),
+        .None => .None,
+    }
+}
+
+priv fn SparseSet.store_dense_idx<T>(mut s: SparseSet<T>, id: u32, idx: u64) {
+    let id_u64 = id.to_u64()
+    if id_u64 < MAX_DIRECT_SPARSE_ID {
+        let needed = id_u64 + 1
+        if s.sparse.len() < needed {
+            let cur = s.sparse.len()
+            for _ in cur..needed {
+                s.sparse.push(SPARSE_EMPTY)
+            }
+        }
+        let slots = s.sparse.view_of_mut()
+        slots[id_u64] = idx + 1
+        return
+    }
+    s.overflow.insert(id, idx)
+}
+
+priv fn SparseSet.take_dense_idx<T>(mut s: SparseSet<T>, id: u32) -> Option<u64> {
+    let id_u64 = id.to_u64()
+    if id_u64 < MAX_DIRECT_SPARSE_ID {
+        if id_u64 >= s.sparse.len() {
+            return .None
+        }
+        let slots = s.sparse.view_of_mut()
+        let raw = slots[id_u64]
+        if raw == SPARSE_EMPTY {
+            return .None
+        }
+        slots[id_u64] = SPARSE_EMPTY
+        return .Some(raw - 1)
+    }
+    s.overflow.remove(id)
+}
+
+/// Inserts `value` for `id`, overwriting the existing value in place if `id` is already present.
+pub fn SparseSet.insert<T>(mut s: SparseSet<T>, id: u32, move value: T) {
+    if s.lookup_dense_idx(id) is .Some(idx) {
+        if idx < s.values.len() {
+            let vals = s.values.view_of_mut()
+            vals[idx] = move value
+            return
+        }
+    }
+    let idx = s.ids.len()
+    s.ids.push(id)
+    s.values.push(move value)
+    s.store_dense_idx(id, idx)
+}
+
+/// Replaces the stored value for `id` in place if present.
+/// Returns `true` if `id` existed and was updated.
+pub fn SparseSet.set<T>(mut s: SparseSet<T>, id: u32, move value: T) -> bool {
+    let .Some(idx) = s.lookup_dense_idx(id) else { return false }
+    if idx >= s.values.len() {
+        return false
+    }
+    let vals = s.values.view_of_mut()
+    vals[idx] = move value
+    true
+}
+
+/// Borrows the value stored for `id`, or returns `.None` if absent.
+pub fn SparseSet.get_view<T>(s: SparseSet<T>, id: u32) -> Option<view T> {
+    let .Some(idx) = s.lookup_dense_idx(id) else { return .None }
+    s.values.get_view(idx)
+}
+
+/// Returns `true` if `id` is currently stored in the set.
+pub fn SparseSet.contains<T>(s: SparseSet<T>, id: u32) -> bool {
+    if s.lookup_dense_idx(id) is .Some(idx) {
+        return idx < s.values.len()
+    }
+    false
+}
+
+/// Removes `id` using O(1) swap-remove, returning the removed value if present.
+pub fn SparseSet.remove<T>(mut s: SparseSet<T>, id: u32) -> Option<T> {
+    let .Some(idx) = s.take_dense_idx(id) else { return .None }
+    if idx >= s.ids.len() || idx >= s.values.len() {
+        return .None
+    }
+    let last = s.ids.len() - 1
+    let removed = s.values.swap_remove(idx) catch { std.NotFound => return .None }
+    let _ = s.ids.swap_remove(idx) catch { std.NotFound => 0u32 }
+    if idx < last {
+        let moved_id = s.ids[idx]
+        s.store_dense_idx(moved_id, idx)
+    }
+    .Some(removed)
+}
+
+/// Returns the number of stored entries.
+pub fn SparseSet.len<T>(s: SparseSet<T>) -> u64 {
+    s.ids.len()
+}
+
+/// Returns `true` if the set holds no entries.
+pub fn SparseSet.is_empty<T>(s: SparseSet<T>) -> bool {
+    s.ids.is_empty()
+}
+
+/// Removes all entries from the set while retaining allocated dense capacity.
+pub fn SparseSet.clear<T>(mut s: SparseSet<T>) {
+    s.sparse.clear()
+    s.overflow.clear()
+    s.ids.clear()
+    s.values.clear()
+}
+
+/// Returns a contiguous read-only view of all IDs in dense order.
+pub fn SparseSet.ids_view<T>(s: SparseSet<T>) -> [u32] {
+    s.ids.view_of()
+}
+
+/// Returns a contiguous read-only view of all values in dense order.
+pub fn SparseSet.values_view<T>(s: SparseSet<T>) -> [T] {
+    s.values.view_of()
+}
+
+/// Fixed-capacity FIFO ring buffer for bounded input and telemetry history.
+///
+/// When full, `push` overwrites the oldest entry in O(1) time. A capacity of `0`
+/// is accepted and behaves as a zero-accepting ring that drops pushed values.
+pub struct RingBuffer<T> {
+    priv slots: Vec<T>,
+    priv cap: u64,
+    priv head: u64,
+}
+
+/// Creates an empty `RingBuffer` with the given fixed `capacity`.
+/// Passing `0` yields a safe zero-accepting ring buffer.
+pub fn RingBuffer.new<T>(capacity: u64) -> RingBuffer<T> {
+    let slots = if capacity == 0 {
+        Vec.new<T>()
+    } else {
+        Vec.with_capacity<T>(capacity)
+    }
+    RingBuffer {
+        slots: slots,
+        cap: capacity,
+        head: 0,
+    }
+}
+
+/// Appends `value` to the ring buffer, overwriting the oldest entry when full.
+/// Does nothing when `capacity == 0`.
+pub fn RingBuffer.push<T>(mut r: RingBuffer<T>, move value: T) {
+    if r.cap == 0 {
+        return
+    }
+    if r.slots.len() < r.cap {
+        r.slots.push(move value)
+        return
+    }
+    let write_idx = r.head
+    let view_mut = r.slots.view_of_mut()
+    view_mut[write_idx] = move value
+    if r.head + 1 >= r.cap {
+        r.head = 0
+    } else {
+        r.head = r.head + 1
+    }
+}
+
+/// Returns the number of live entries currently stored in the ring buffer.
+pub fn RingBuffer.len<T>(r: RingBuffer<T>) -> u64 {
+    r.slots.len()
+}
+
+/// Returns the fixed maximum capacity of the ring buffer.
+pub fn RingBuffer.capacity<T>(r: RingBuffer<T>) -> u64 {
+    r.cap
+}
+
+/// Returns `true` if the ring buffer holds no entries.
+pub fn RingBuffer.is_empty<T>(r: RingBuffer<T>) -> bool {
+    r.slots.is_empty()
+}
+
+/// Returns `true` if the ring buffer has reached its fixed capacity.
+pub fn RingBuffer.is_full<T>(r: RingBuffer<T>) -> bool {
+    r.slots.len() >= r.cap
+}
+
+/// Borrows the entry at `offset` steps forward from the oldest entry, or `.None` if out of range.
+pub fn RingBuffer.get_from_oldest<T>(r: RingBuffer<T>, offset: u64) -> Option<view T> {
+    let count = r.slots.len()
+    if offset >= count || r.cap == 0 {
+        return .None
+    }
+    let idx = if r.cap - r.head > offset {
+        r.head + offset
+    } else {
+        offset - (r.cap - r.head)
+    }
+    r.slots.get_view(idx)
+}
+
+/// Borrows the oldest live entry in the ring buffer, or `.None` if empty.
+pub fn RingBuffer.oldest_view<T>(r: RingBuffer<T>) -> Option<view T> {
+    r.get_from_oldest(0)
+}
+
+/// Borrows the most recently pushed entry in the ring buffer, or `.None` if empty.
+pub fn RingBuffer.latest_view<T>(r: RingBuffer<T>) -> Option<view T> {
+    let count = r.slots.len()
+    if count == 0 {
+        return .None
+    }
+    r.get_from_oldest(count - 1)
+}
+
+/// Drops all live entries and resets the ring buffer to empty without changing `capacity`.
+pub fn RingBuffer.clear<T>(mut r: RingBuffer<T>) {
+    r.slots.clear()
+    r.head = 0
+}
