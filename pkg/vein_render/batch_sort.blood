@@ -1,0 +1,326 @@
+namespace vein_render
+
+/// Bit shift of the 8-bit `layer` field in a 64-bit draw sort key (bits 63..56).
+pub const DRAW_LAYER_SHIFT: u64 = 56u64
+/// Bit shift of the 2-bit `BlendMode` field in a 64-bit draw sort key (bits 55..54).
+pub const DRAW_BLEND_SHIFT: u64 = 54u64
+/// Bit shift of the 24-bit `material_id` field for batch-first modes (`Opaque`, `AlphaTest`, `Additive`).
+pub const DRAW_MATERIAL_SHIFT: u64 = 30u64
+/// Bit shift of the 30-bit inverted depth field for `Transparent` mode (bits 53..24).
+pub const DRAW_TRANS_DEPTH_SHIFT: u64 = 24u64
+/// Mask covering the 24-bit `material_id` payload.
+pub const DRAW_MATERIAL_MASK: u64 = 0x00ff_ffffu64
+/// Mask covering the 30-bit `depth_bits` payload.
+pub const DRAW_DEPTH_MASK: u64 = 0x3fff_ffffu64
+
+/// Draw blend pipeline ordering bucket encoded in bits 55..54 of a 64-bit sort key.
+///
+/// - `Opaque`, `AlphaTest`, and commutative `Additive` pack `[layer:8 | blend:2 | material:24 | depth:30]`
+///   to maximize batching and preserve ascending (front-to-back) depth order within each material.
+/// - Non-commutative `Transparent` packs `[layer:8 | blend:2 | inv_depth:30 | material:24]` so
+///   overlapping alpha-blended draws on the same layer always composite strictly back-to-front
+///   across materials.
+@derive(Copy, Eq, Show)
+pub enum BlendMode {
+    Opaque,
+    AlphaTest,
+    Transparent,
+    Additive,
+}
+
+priv fn blend_to_bits(mode: BlendMode) -> u64 {
+    match mode {
+        .Opaque => 0u64,
+        .AlphaTest => 1u64,
+        .Transparent => 2u64,
+        .Additive => 3u64,
+    }
+}
+
+priv fn blend_from_bits(bits: u64) -> BlendMode {
+    match bits & 3u64 {
+        0u64 => .Opaque,
+        1u64 => .AlphaTest,
+        2u64 => .Transparent,
+        _ => .Additive,
+    }
+}
+
+/// Encodes `(layer, blend, material_id, depth_bits)` into a 64-bit sort key.
+///
+/// `material_id` is masked to 24 bits (`0..=0x00ff_ffff`) and `depth_bits` to 30 bits
+/// (`0..=0x3fff_ffff`). Non-`Transparent` modes place `material_id` above ascending `depth_bits`
+/// for maximal batching; `Transparent` places inverted `depth_bits` above `material_id` for
+/// correct cross-material back-to-front alpha compositing on the same layer.
+pub fn pack_draw_key(layer: u8, blend: BlendMode, material_id: u32, depth_bits: u32) -> u64 {
+    let l = layer.to_u64() << DRAW_LAYER_SHIFT
+    let b = blend_to_bits(blend) << DRAW_BLEND_SHIFT
+    let m = material_id.to_u64() & DRAW_MATERIAL_MASK
+    let d = depth_bits.to_u64() & DRAW_DEPTH_MASK
+    if blend == .Transparent {
+        let inv_d = (DRAW_DEPTH_MASK ^ d) << DRAW_TRANS_DEPTH_SHIFT
+        return l | b | inv_d | m
+    }
+    l | b | (m << DRAW_MATERIAL_SHIFT) | d
+}
+
+/// Extracts the 8-bit `layer` field from a packed draw sort key.
+pub fn unpack_draw_layer(key: u64) -> u8 {
+    ((key >> DRAW_LAYER_SHIFT) & 0xffu64).to_u8()
+}
+
+/// Extracts the `BlendMode` field from a packed draw sort key.
+pub fn unpack_draw_blend(key: u64) -> BlendMode {
+    blend_from_bits((key >> DRAW_BLEND_SHIFT) & 3u64)
+}
+
+/// Extracts the 24-bit `material_id` field from a packed draw sort key.
+pub fn unpack_draw_material(key: u64) -> u32 {
+    if unpack_draw_blend(key) == .Transparent {
+        return (key & DRAW_MATERIAL_MASK).to_u32()
+    }
+    ((key >> DRAW_MATERIAL_SHIFT) & DRAW_MATERIAL_MASK).to_u32()
+}
+
+/// Extracts the original un-inverted 30-bit `depth_bits` field from a packed draw sort key.
+pub fn unpack_draw_depth(key: u64) -> u32 {
+    if unpack_draw_blend(key) == .Transparent {
+        let raw_inv = (key >> DRAW_TRANS_DEPTH_SHIFT) & DRAW_DEPTH_MASK
+        return (DRAW_DEPTH_MASK ^ raw_inv).to_u32()
+    }
+    (key & DRAW_DEPTH_MASK).to_u32()
+}
+
+/// Quantizes a view depth in `[near, far]` linearly into the 30-bit range `[0, DRAW_DEPTH_MASK]`.
+///
+/// Uses `f64` intermediates so wide finite spans (such as `[-2e38, 2e38]`) do not overflow.
+/// Returns `0` for non-finite inputs or when `far <= near`.
+pub fn quantize_depth(depth: f32, near: f32, far: f32) -> u32 {
+    if !std.f32.is_finite(depth) || !std.f32.is_finite(near) || !std.f32.is_finite(far) {
+        return 0u32
+    }
+    let n64 = near.to_f64()
+    let f64_far = far.to_f64()
+    if f64_far <= n64 {
+        return 0u32
+    }
+    let span = f64_far - n64
+    let t = std.f64.clamp((depth.to_f64() - n64) / span, 0.0f64, 1.0f64)
+    let scaled = t * DRAW_DEPTH_MASK.to_f64()
+    std.f64.clamp(scaled + 0.5f64, 0.0f64, DRAW_DEPTH_MASK.to_f64()).to_u32()
+}
+
+/// Single sortable draw submission carrying a precomputed 64-bit sort key.
+@derive(Copy, Eq, Show)
+pub struct DrawItem {
+    pub entity_raw: u64,
+    pub layer: u8,
+    pub blend: BlendMode,
+    pub material_id: u32,
+    pub depth_bits: u32,
+    pub sort_key: u64,
+}
+
+/// Creates a `DrawItem` with `sort_key` computed from `(layer, blend, material_id, depth_bits)`.
+pub fn DrawItem.new(
+    entity_raw: u64,
+    layer: u8,
+    blend: BlendMode,
+    material_id: u32,
+    depth_bits: u32,
+) -> DrawItem {
+    DrawItem {
+        entity_raw,
+        layer,
+        blend,
+        material_id,
+        depth_bits,
+        sort_key: pack_draw_key(layer, blend, material_id, depth_bits),
+    }
+}
+
+/// Run-length merged batch of draw items sharing identical `(layer, blend, material_id)`.
+pub struct DrawBatch {
+    pub layer: u8,
+    pub blend: BlendMode,
+    pub material_id: u32,
+    pub first_key: u64,
+    pub items: Vec<DrawItem>,
+}
+
+/// Flat range descriptor `[offset, offset + count)` into `BatchedDraws.items`.
+@derive(Copy, Show)
+pub struct DrawBatchRange {
+    pub layer: u8,
+    pub blend: BlendMode,
+    pub material_id: u32,
+    pub first_key: u64,
+    pub offset: u64,
+    pub count: u64,
+}
+
+/// Compression summary returned by `sort_and_batch` and `sort_and_batch_flat`.
+@derive(Copy, Show)
+pub struct BatchStats {
+    pub input_items: u64,
+    pub output_batches: u64,
+    pub reduction_pct: f32,
+}
+
+/// Flat, zero-per-batch-allocation sorted draw stream with contiguous batch ranges.
+pub struct BatchedDraws {
+    pub items: Vec<DrawItem>,
+    pub batches: Vec<DrawBatchRange>,
+    pub stats: BatchStats,
+}
+
+/// Compact 16-byte sort entry keeping comparison sorting cache-line dense (4 entries / 64 B line).
+@derive(Copy)
+priv struct SortKeyEntry {
+    sort_key: u64,
+    orig_idx: u64,
+}
+
+priv fn cmp_sort_key_entry(a: SortKeyEntry, b: SortKeyEntry) -> std.Ordering {
+    if a.sort_key < b.sort_key {
+        return .Less
+    }
+    if a.sort_key > b.sort_key {
+        return .Greater
+    }
+    if a.orig_idx < b.orig_idx {
+        return .Less
+    }
+    if a.orig_idx > b.orig_idx {
+        return .Greater
+    }
+    .Equal
+}
+
+priv fn same_batch_state(a: DrawItem, b: DrawItem) -> bool {
+    a.layer == b.layer && a.blend == b.blend && a.material_id == b.material_id
+}
+
+/// Sorts `items` into a single flat `Vec<DrawItem>` and emits contiguous `DrawBatchRange` slices
+/// with zero per-batch heap allocations.
+///
+/// Sorts compact 16-byte `(sort_key, orig_idx)` entries in deterministic `O(n log n)` order
+/// (recomputing canonical keys from item fields so stale `sort_key` values cannot corrupt ordering).
+pub fn sort_and_batch_flat(items: [DrawItem]) -> BatchedDraws {
+    let n = items.len()
+    if n == 0u64 {
+        return BatchedDraws {
+            items: Vec.new<DrawItem>(),
+            batches: Vec.new<DrawBatchRange>(),
+            stats: BatchStats { input_items: 0u64, output_batches: 0u64, reduction_pct: 0.0f32 },
+        }
+    }
+
+    let entries = Vec.with_capacity<SortKeyEntry>(n)
+    for i in 0u64..n {
+        let raw = items[i]
+        let key = pack_draw_key(raw.layer, raw.blend, raw.material_id, raw.depth_bits)
+        entries.push(SortKeyEntry { sort_key: key, orig_idx: i })
+    }
+
+    entries.sort_by { a, b => cmp_sort_key_entry(a, b) }
+
+    let sorted_items = Vec.with_capacity<DrawItem>(n)
+    let ranges = Vec.new<DrawBatchRange>()
+    let mat_mask = DRAW_MATERIAL_MASK.to_u32()
+    let depth_mask = DRAW_DEPTH_MASK.to_u32()
+
+    let e0 = entries[0u64]
+    let r0 = items[e0.orig_idx]
+    let cur_item = DrawItem {
+        entity_raw: r0.entity_raw,
+        layer: r0.layer,
+        blend: r0.blend,
+        material_id: r0.material_id & mat_mask,
+        depth_bits: r0.depth_bits & depth_mask,
+        sort_key: e0.sort_key,
+    }
+    sorted_items.push(cur_item)
+    let cur_offset = 0u64
+    let cur_count = 1u64
+
+    let i = 1u64
+    while i < n {
+        let e = entries[i]
+        let r = items[e.orig_idx]
+        let norm = DrawItem {
+            entity_raw: r.entity_raw,
+            layer: r.layer,
+            blend: r.blend,
+            material_id: r.material_id & mat_mask,
+            depth_bits: r.depth_bits & depth_mask,
+            sort_key: e.sort_key,
+        }
+        sorted_items.push(norm)
+        if same_batch_state(cur_item, norm) {
+            cur_count = cur_count + 1u64
+        } else {
+            ranges.push(DrawBatchRange {
+                layer: cur_item.layer,
+                blend: cur_item.blend,
+                material_id: cur_item.material_id,
+                first_key: cur_item.sort_key,
+                offset: cur_offset,
+                count: cur_count,
+            })
+            cur_item = norm
+            cur_offset = i
+            cur_count = 1u64
+        }
+        i = i + 1u64
+    }
+    ranges.push(DrawBatchRange {
+        layer: cur_item.layer,
+        blend: cur_item.blend,
+        material_id: cur_item.material_id,
+        first_key: cur_item.sort_key,
+        offset: cur_offset,
+        count: cur_count,
+    })
+
+    let out_count = ranges.len()
+    let reduction = (((n - out_count).to_f64() / n.to_f64()) * 100.0f64).to_f32()
+    BatchedDraws {
+        items: move sorted_items,
+        batches: move ranges,
+        stats: BatchStats {
+            input_items: n,
+            output_batches: out_count,
+            reduction_pct: reduction,
+        },
+    }
+}
+
+/// Sorts `items` deterministically by 64-bit sort key and groups contiguous compatible items
+/// into owned `DrawBatch` vectors.
+///
+/// Built on `sort_and_batch_flat` so sorting uses compact 16-byte entries. Callers that want
+/// zero per-batch allocations should call `sort_and_batch_flat` directly.
+pub fn sort_and_batch(items: [DrawItem]) -> (Vec<DrawBatch>, BatchStats) {
+    let flat = sort_and_batch_flat(items)
+    let out_count = flat.batches.len()
+    let batches = Vec.with_capacity<DrawBatch>(out_count)
+    for bi in 0u64..out_count {
+        let range = flat.batches[bi]
+        let group = Vec.with_capacity<DrawItem>(range.count)
+        let end = range.offset + range.count
+        let idx = range.offset
+        while idx < end {
+            group.push(flat.items[idx])
+            idx = idx + 1u64
+        }
+        batches.push(DrawBatch {
+            layer: range.layer,
+            blend: range.blend,
+            material_id: range.material_id,
+            first_key: range.first_key,
+            items: move group,
+        })
+    }
+    (batches, flat.stats)
+}
