@@ -1,0 +1,280 @@
+namespace vein_console
+
+priv fn cursor_bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+priv fn must_field(c: std.json.Cursor, key: str) -> std.json.Cursor {
+    try { c.field(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        c
+    } }
+}
+
+priv fn must_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    try { c.opt_u64(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn must_opt_str(c: std.json.Cursor, key: str) -> Option<str> {
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn must_next_elem(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    try { c.next_elem()? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn assert_valid_json_object(json: str) {
+    let buf = cursor_bytes(json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    let kind = try { cur.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Null
+    } }
+    assert kind == .Object
+    try { cur.skip_value()? } catch { std.json.Bad { .. } => {
+        assert false
+    } }
+    assert cur.at_end()
+}
+
+priv fn must_tokenize(line: str) -> Vec<str> {
+    try { tokenize_command(line)? } catch { e => {
+        let _ = e
+        assert false
+        Vec.new<str>()
+    } }
+}
+
+priv fn expect_tokenize_err(line: str, expected: ConsoleError) {
+    let got: Option<ConsoleError> = try {
+        let _ = tokenize_command(line)?
+        .None
+    } catch { e => .Some(e) }
+    assert got == .Some(expected)
+}
+
+priv fn must_validate(r: ConsoleRegistry, line: str) -> ParsedInvocation {
+    try { r.validate_invocation(line)? } catch { e => {
+        let _ = e
+        assert false
+        ParsedInvocation {
+            command: "",
+            args: Vec.new<str>(),
+        }
+    } }
+}
+
+priv fn expect_validate_err(r: ConsoleRegistry, line: str, expected: ConsoleError) {
+    let got: Option<ConsoleError> = try {
+        let _ = r.validate_invocation(line)?
+        .None
+    } catch { e => .Some(e) }
+    assert got == .Some(expected)
+}
+
+priv fn draw_ident(mut t: std.Tape, max_len: u64) -> str {
+    let n = t.uint_span(0u64, max_len)
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i = 0u64
+    while i < n {
+        let ch = t.uint_span(97u64, 100u64)
+        out.push_byte(ch.to_u8())
+        i = i + 1u64
+    }
+    out.into_str_lossy()
+}
+
+test "version string" {
+    assert version() == "1.39.0"
+}
+
+test "tokenize_command handles plain, whitespace, quoted, and escaped input" {
+    assert must_tokenize("").len() == 0u64
+    assert must_tokenize("   \t\r\n  ").len() == 0u64
+
+    let plain = must_tokenize("spawn goblin 12 34")
+    assert plain.len() == 4u64
+    assert plain[0u64] == "spawn"
+    assert plain[1u64] == "goblin"
+    assert plain[2u64] == "12"
+    assert plain[3u64] == "34"
+
+    let quoted = must_tokenize("  say   \"hello world\"  \"\"  ")
+    assert quoted.len() == 3u64
+    assert quoted[0u64] == "say"
+    assert quoted[1u64] == "hello world"
+    assert quoted[2u64] == ""
+
+    let escaped = must_tokenize("echo \"a \\\"quoted\\\" \\\\path\" x\\\\y \\\"z\\\"")
+    assert escaped.len() == 4u64
+    assert escaped[0u64] == "echo"
+    assert escaped[1u64] == "a \"quoted\" \\path"
+    assert escaped[2u64] == "x\\y"
+    assert escaped[3u64] == "\"z\""
+
+    let joined = must_tokenize("pre\"mid space\"post")
+    assert joined.len() == 1u64
+    assert joined[0u64] == "premid spacepost"
+}
+
+test "tokenize_command rejects unclosed quotes" {
+    expect_tokenize_err("\"", .UnclosedQuote)
+    expect_tokenize_err("say \"hello", .UnclosedQuote)
+    expect_tokenize_err("say \"trailing\\\"", .UnclosedQuote)
+    expect_tokenize_err("say \"backslash\\", .UnclosedQuote)
+}
+
+test "ConsoleRegistry register, upsert, find, and sorted complete_prefix" {
+    let r = ConsoleRegistry.new()
+    assert r.len() == 0u64
+    assert r.find("help") is .None
+    assert r.complete_prefix("").len() == 0u64
+
+    r.register("spawn", "Spawn entity", 1u32)
+    r.register("set_time", "Set clock", 1u32)
+    r.register("stat", "Show stats", 0u32)
+    r.register("help", "List commands", 0u32)
+    assert r.len() == 4u64
+
+    // Upsert overwrites metadata without changing command count.
+    r.register("stat", "Show frame stats", 1u32)
+    assert r.len() == 4u64
+    match r.find("stat") {
+        .Some(meta) => {
+            assert meta.name == "stat"
+            assert meta.help == "Show frame stats"
+            assert meta.min_args == 1u32
+        },
+        .None => assert false,
+    }
+    assert r.find("missing") is .None
+
+    let s_matches = r.complete_prefix("s")
+    assert s_matches.len() == 3u64
+    assert s_matches[0u64] == "set_time"
+    assert s_matches[1u64] == "spawn"
+    assert s_matches[2u64] == "stat"
+
+    let sp_matches = r.complete_prefix("sp")
+    assert sp_matches.len() == 1u64
+    assert sp_matches[0u64] == "spawn"
+
+    let all_matches = r.complete_prefix("")
+    assert all_matches.len() == 4u64
+    assert all_matches[0u64] == "help"
+    assert all_matches[1u64] == "set_time"
+    assert all_matches[2u64] == "spawn"
+    assert all_matches[3u64] == "stat"
+
+    assert r.complete_prefix("zzz").len() == 0u64
+}
+
+test "validate_invocation handles valid input and error variants" {
+    let r = ConsoleRegistry.new()
+    r.register("quit", "Exit app", 0u32)
+    r.register("say", "Print message", 1u32)
+    r.register("tp", "Teleport entity", 3u32)
+
+    let ok_zero = must_validate(r, "  quit  ")
+    assert ok_zero.command == "quit"
+    assert ok_zero.args.len() == 0u64
+
+    let ok_quoted = must_validate(r, "say \"hello \\\"world\\\"\"")
+    assert ok_quoted.command == "say"
+    assert ok_quoted.args.len() == 1u64
+    assert ok_quoted.args[0u64] == "hello \"world\""
+
+    let ok_many = must_validate(r, "tp player 1 2 extra")
+    assert ok_many.command == "tp"
+    assert ok_many.args.len() == 4u64
+    assert ok_many.args[0u64] == "player"
+    assert ok_many.args[3u64] == "extra"
+
+    expect_validate_err(r, "", .EmptyInput)
+    expect_validate_err(r, "   \t\n  ", .EmptyInput)
+    expect_validate_err(r, "say \"unclosed", .UnclosedQuote)
+    expect_validate_err(r, "unknown arg", .UnknownCommand)
+    expect_validate_err(r, "say", .TooFewArgs)
+    expect_validate_err(r, "tp player 1", .TooFewArgs)
+}
+
+test "help_to_json produces valid JSON verified via std.json.Cursor" {
+    let empty = ConsoleRegistry.new()
+    let empty_json = empty.help_to_json()
+    assert_valid_json_object(empty_json)
+    let empty_buf = cursor_bytes(empty_json)
+    let empty_root = std.json.Cursor.new(empty_buf.view_of())
+    assert must_opt_u64(empty_root, "command_count") == .Some(0u64)
+    let empty_arr = must_field(empty_root, "commands")
+    assert must_next_elem(mut empty_arr) is .None
+
+    let r = ConsoleRegistry.new()
+    r.register("say", "Print \"text\"\\line\n", 1u32)
+    r.register("help", "Show all commands", 0u32)
+
+    let json = r.help_to_json()
+    assert_valid_json_object(json)
+    let buf = cursor_bytes(json)
+    let root = std.json.Cursor.new(buf.view_of())
+    assert must_opt_u64(root, "command_count") == .Some(2u64)
+
+    let cmds_arr = must_field(root, "commands")
+    match must_next_elem(mut cmds_arr) {
+        .Some(c0) => {
+            assert must_opt_str(c0, "name") == .Some("help")
+            assert must_opt_str(c0, "help") == .Some("Show all commands")
+            assert must_opt_u64(c0, "min_args") == .Some(0u64)
+        },
+        .None => assert false,
+    }
+    match must_next_elem(mut cmds_arr) {
+        .Some(c1) => {
+            assert must_opt_str(c1, "name") == .Some("say")
+            assert must_opt_str(c1, "help") == .Some("Print \"text\"\\line\n")
+            assert must_opt_u64(c1, "min_args") == .Some(1u64)
+        },
+        .None => assert false,
+    }
+    assert must_next_elem(mut cmds_arr) is .None
+}
+
+test "prop complete_prefix returns strictly sorted names matching prefix" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let _ = seed
+    let r = ConsoleRegistry.new()
+    let count = random.uint_span(0u64, 24u64)
+    let i = 0u64
+    while i < count {
+        let name = draw_ident(mut random, 5u64)
+        let min_args = random.uint_span(0u64, 4u64).to_u32()
+        r.register(name, "cmd", min_args)
+        i = i + 1u64
+    }
+
+    let prefix = draw_ident(mut random, 3u64)
+    let matches = r.complete_prefix(prefix)
+    let mlen = matches.len()
+    assert mlen <= r.len()
+    assert r.complete_prefix("").len() == r.len()
+    let j = 0u64
+    while j < mlen {
+        assert std.text.starts_with(matches[j], prefix)
+        if j > 0u64 {
+            assert std.text.cmp(matches[j - 1u64], matches[j]) == .Less
+        }
+        j = j + 1u64
+    }
+}

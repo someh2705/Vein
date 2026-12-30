@@ -27,6 +27,7 @@ Workspace {
         "pkg/vein_voxel",
         "pkg/vein_combat",
         "pkg/vein_inventory",
+        "pkg/vein_console",
         "examples/orbit_sim",
         "examples/vein_arena",
         "examples/dungeon_crawler",
