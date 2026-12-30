@@ -1,0 +1,506 @@
+namespace vein_render3d
+
+priv fn nee_test_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+test "power_heuristic sums to 1.0 and handles boundaries and extreme scales" {
+    // Complementary MIS weights sum to 1.0: w(a, b) + w(b, a) == 1.0.
+    let w1 = power_heuristic(0.25f32, 0.75f32)
+    let w2 = power_heuristic(0.75f32, 0.25f32)
+    assert nee_test_approx(w1, 0.1f32, 1.0e-5f32)
+    assert nee_test_approx(w2, 0.9f32, 1.0e-5f32)
+    assert nee_test_approx(w1 + w2, 1.0f32, 1.0e-5f32)
+
+    // Equal PDFs give exact 0.5 even at extreme float magnitudes that would overflow/underflow pdf^2.
+    assert nee_test_approx(power_heuristic(1.0e30f32, 1.0e30f32), 0.5f32, 1.0e-5f32)
+    assert nee_test_approx(power_heuristic(1.0e-30f32, 1.0e-30f32), 0.5f32, 1.0e-5f32)
+
+    // Boundary & invalid-input guards.
+    assert power_heuristic(0.0f32, 1.0f32) == 0.0f32
+    assert power_heuristic(1.0f32, 0.0f32) == 1.0f32
+    assert power_heuristic(0.0f32, 0.0f32) == 0.0f32
+    assert power_heuristic(std.f32.NAN, 1.0f32) == 0.0f32
+    assert power_heuristic(1.0f32, std.f32.NAN) == 1.0f32
+    assert power_heuristic(-2.0f32, 1.0f32) == 0.0f32
+}
+
+test "sample_area_light places samples on outward emitting face with exact 1/area PDF" {
+    // Ceiling box light facing -Y: emitting face sits at y = min.y = 4.0, area = 4.0 * 2.0 = 8.0.
+    let ceil_light = RtAreaLight.new(
+        vein_math.Vec3.new(-2.0f32, 4.0f32, -1.0f32),
+        vein_math.Vec3.new(2.0f32, 4.2f32, 1.0f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.splat(10.0f32),
+        0u32,
+    )
+    assert nee_test_approx(area_light_area(ceil_light), 8.0f32, 1.0e-4f32)
+    let s = sample_area_light(ceil_light, 0.25f32, 0.75f32)
+    assert nee_test_approx(s.0.x, -1.0f32, 1.0e-4f32)
+    assert nee_test_approx(s.0.y, 4.0f32, 1.0e-4f32)
+    assert nee_test_approx(s.0.z, 0.5f32, 1.0e-4f32)
+    assert nee_test_approx(s.1, 0.125f32, 1.0e-5f32)
+
+    // Left wall light facing +X: emitting face sits at x = max.x = -3.0, area = 2.0 * 3.0 = 6.0.
+    let wall_light = RtAreaLight.new(
+        vein_math.Vec3.new(-3.2f32, 1.0f32, -2.0f32),
+        vein_math.Vec3.new(-3.0f32, 3.0f32, 1.0f32),
+        vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32),
+        vein_math.Vec3.splat(5.0f32),
+        1u32,
+    )
+    assert nee_test_approx(area_light_area(wall_light), 6.0f32, 1.0e-4f32)
+    let sw = sample_area_light(wall_light, 0.5f32, 0.5f32)
+    assert nee_test_approx(sw.0.x, -3.0f32, 1.0e-4f32)
+    assert nee_test_approx(sw.0.y, 2.0f32, 1.0e-4f32)
+    assert nee_test_approx(sw.0.z, -0.5f32, 1.0e-4f32)
+    assert nee_test_approx(sw.1, 1.0f32 / 6.0f32, 1.0e-5f32)
+}
+
+test "eval_direct_lighting respects shadow ray occlusion and skips delta materials" {
+    // Light box at y in [4.0, 4.2] (prim_id = 1); occluder box at y in [1.5, 2.0] (prim_id = 2);
+    // Floor at y in [-0.2, 0.0] (prim_id = 0).
+    let spheres = Vec.with_capacity<RtSphere>(0u64)
+    let boxes = Vec.with_capacity<RtBox>(3u64)
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-5.0f32, -0.2f32, -5.0f32),
+        vein_math.Vec3.new(5.0f32, 0.0f32, 5.0f32),
+        0u32,
+    ))
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-1.0f32, 4.0f32, -1.0f32),
+        vein_math.Vec3.new(1.0f32, 4.2f32, 1.0f32),
+        1u32,
+    ))
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-1.5f32, 1.5f32, -1.5f32),
+        vein_math.Vec3.new(1.5f32, 2.0f32, 1.5f32),
+        0u32,
+    ))
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+
+    let lights = Vec.with_capacity<RtAreaLight>(1u64)
+    lights.push(RtAreaLight.new(
+        vein_math.Vec3.new(-1.0f32, 4.0f32, -1.0f32),
+        vein_math.Vec3.new(1.0f32, 4.2f32, 1.0f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.splat(10.0f32),
+        1u32,
+    ))
+
+    let diffuse = RtMaterial.diffuse(vein_math.Vec3.splat(0.8f32))
+    let wo = vein_math.Vec3.unit_y()
+
+    // Point directly underneath the occluder slab must be 100% shadowed.
+    let shadowed_hit = RtHit {
+        t: 1.0f32,
+        point: vein_math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        normal: vein_math.Vec3.unit_y(),
+        front_face: true,
+        mat_id: 0u32,
+        prim_id: 0u32,
+    }
+    let rng_s = RtRng.from_pixel(11u64, 0u32, 0u32, 0u32)
+    let res_s = eval_direct_lighting(bvh, shadowed_hit, wo, diffuse, lights.view_of(), mut rng_s)
+    assert res_s.1 == 1u64
+    assert res_s.0.x == 0.0f32 && res_s.0.y == 0.0f32 && res_s.0.z == 0.0f32
+
+    // Point outside the occluder's shadow receives positive direct illumination.
+    let lit_hit = RtHit {
+        t: 1.0f32,
+        point: vein_math.Vec3.new(3.5f32, 0.0f32, 0.0f32),
+        normal: vein_math.Vec3.unit_y(),
+        front_face: true,
+        mat_id: 0u32,
+        prim_id: 0u32,
+    }
+    let rng_l = RtRng.from_pixel(11u64, 1u32, 0u32, 0u32)
+    let res_l = eval_direct_lighting(bvh, lit_hit, wo, diffuse, lights.view_of(), mut rng_l)
+    assert res_l.1 == 1u64
+    assert res_l.0.x > 0.0f32 && res_l.0.y > 0.0f32 && res_l.0.z > 0.0f32
+
+    // Delta materials (mirror chrome and dielectric glass) emit 0 shadow rays and 0 NEE radiance.
+    let mirror = RtMaterial.metal(vein_math.Vec3.one(), 0.0f32)
+    let glass = RtMaterial.dielectric(1.5f32, vein_math.Vec3.one(), 0.0f32)
+    let res_m = eval_direct_lighting(bvh, lit_hit, wo, mirror, lights.view_of(), mut rng_l)
+    let res_g = eval_direct_lighting(bvh, lit_hit, wo, glass, lights.view_of(), mut rng_l)
+    assert res_m.1 == 0u64 && res_m.0.x == 0.0f32
+    assert res_g.1 == 0u64 && res_g.0.x == 0.0f32
+}
+
+test "NEE + MIS has zero double-counting and matches brute-force path tracer energy" {
+    // Simple open box room: floor (prim 0) + large overhead area light (prim 1), zero sky.
+    // Compare Monte Carlo mean of brute-force trace_path_sample vs unclamped trace_path_sample_nee
+    // at max_depth = 2 (1-bounce direct illumination on diffuse floor AND rough metal floor).
+    let spheres = Vec.with_capacity<RtSphere>(0u64)
+    let boxes = Vec.with_capacity<RtBox>(2u64)
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-4.0f32, -0.2f32, -4.0f32),
+        vein_math.Vec3.new(4.0f32, 0.0f32, 4.0f32),
+        0u32,
+    ))
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-1.5f32, 2.0f32, -1.5f32),
+        vein_math.Vec3.new(1.5f32, 2.2f32, 1.5f32),
+        1u32,
+    ))
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+
+    let lights = Vec.with_capacity<RtAreaLight>(1u64)
+    lights.push(RtAreaLight.new(
+        vein_math.Vec3.new(-1.5f32, 2.0f32, -1.5f32),
+        vein_math.Vec3.new(1.5f32, 2.2f32, 1.5f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.splat(6.0f32),
+        1u32,
+    ))
+
+    // 1. Diffuse floor check.
+    let mats_diff = Vec.with_capacity<RtMaterial>(2u64)
+    mats_diff.push(RtMaterial.diffuse(vein_math.Vec3.splat(0.8f32)))
+    mats_diff.push(RtMaterial.emissive(vein_math.Vec3.splat(6.0f32)))
+
+    let cfg = RtConfig.new(4u32, 4u32, 1u32, 2u32, 55u64)
+        .with_sky(vein_math.Vec3.zero(), vein_math.Vec3.zero())
+    let ray = RtRay.new(
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        1.0e-5f32,
+        1.0e6f32,
+    )
+
+    let samples = 256u32
+    let sum_brute = 0.0f32
+    let sum_nee = 0.0f32
+    for s in 0..samples {
+        let r1 = RtRng.from_pixel(1001u64, 0u32, 0u32, s)
+        let r2 = RtRng.from_pixel(2002u64, 0u32, 0u32, s)
+        sum_brute = sum_brute + trace_path_sample(bvh, mats_diff.view_of(), ray, cfg, mut r1).0.x
+        sum_nee = sum_nee + trace_path_sample_nee(bvh, mats_diff.view_of(), lights.view_of(), ray, cfg, 0.0f32, mut r2).0.x
+    }
+    let mean_brute = sum_brute / samples.to_f32()
+    let mean_nee = sum_nee / samples.to_f32()
+    // Without MIS double-counting, mean_nee must agree with mean_brute within ~15% (not ~2x!).
+    assert mean_brute > 1.0f32
+    assert mean_nee > 1.0f32
+    let rel_err = std.f32.abs(mean_nee - mean_brute) / mean_brute
+    assert rel_err < 0.15f32
+
+    // 2. Rough GGX metal floor check (verifies exact GGX BRDF + VNDF PDF parity).
+    let mats_metal = Vec.with_capacity<RtMaterial>(2u64)
+    mats_metal.push(RtMaterial.metal(vein_math.Vec3.splat(0.85f32), 0.45f32))
+    mats_metal.push(RtMaterial.emissive(vein_math.Vec3.splat(6.0f32)))
+
+    let angled_ray = RtRay.new(
+        vein_math.Vec3.new(0.0f32, 1.0f32, 1.0f32),
+        vein_math.Vec3.normalize_or_zero(vein_math.Vec3.new(0.0f32, -1.0f32, -1.0f32)),
+        1.0e-5f32,
+        1.0e6f32,
+    )
+    let sum_m_brute = 0.0f32
+    let sum_m_nee = 0.0f32
+    for s in 0..samples {
+        let r1 = RtRng.from_pixel(3003u64, 0u32, 0u32, s)
+        let r2 = RtRng.from_pixel(4004u64, 0u32, 0u32, s)
+        sum_m_brute = sum_m_brute + trace_path_sample(bvh, mats_metal.view_of(), angled_ray, cfg, mut r1).0.x
+        sum_m_nee = sum_m_nee + trace_path_sample_nee(bvh, mats_metal.view_of(), lights.view_of(), angled_ray, cfg, 0.0f32, mut r2).0.x
+    }
+    let mean_m_brute = sum_m_brute / samples.to_f32()
+    let mean_m_nee = sum_m_nee / samples.to_f32()
+    assert mean_m_brute > 0.5f32
+    assert mean_m_nee > 0.5f32
+    let rel_m_err = std.f32.abs(mean_m_nee - mean_m_brute) / mean_m_brute
+    assert rel_m_err < 0.20f32
+}
+
+test "multi-light NEE parity, diagonal normal snapping, side-face MIS, and symmetric firefly clamp" {
+    // Two distinct overhead lights (prim 1 and prim 2) + floor (prim 0) + unlisted emitter (prim 3).
+    let spheres = Vec.with_capacity<RtSphere>(0u64)
+    let boxes = Vec.with_capacity<RtBox>(4u64)
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-5.0f32, -0.2f32, -5.0f32),
+        vein_math.Vec3.new(5.0f32, 0.0f32, 5.0f32),
+        0u32,
+    ))
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-2.5f32, 2.0f32, -1.2f32),
+        vein_math.Vec3.new(-0.3f32, 2.2f32, 1.2f32),
+        1u32,
+    ))
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(0.3f32, 2.0f32, -1.2f32),
+        vein_math.Vec3.new(2.5f32, 2.2f32, 1.2f32),
+        2u32,
+    ))
+    // Unlisted emitter box off to the side.
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-4.5f32, 0.2f32, -1.0f32),
+        vein_math.Vec3.new(-4.2f32, 1.8f32, 1.0f32),
+        1u32,
+    ))
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+
+    // Diagonal normal in RtAreaLight.new must snap to exact axis-aligned (0, -1, 0).
+    let l1 = RtAreaLight.new(
+        vein_math.Vec3.new(-2.5f32, 2.0f32, -1.2f32),
+        vein_math.Vec3.new(-0.3f32, 2.2f32, 1.2f32),
+        vein_math.Vec3.new(0.3f32, -0.95f32, 0.0f32),
+        vein_math.Vec3.splat(5.0f32),
+        1u32,
+    )
+    assert nee_test_approx(l1.normal.x, 0.0f32, 1.0e-5f32)
+    assert nee_test_approx(l1.normal.y, -1.0f32, 1.0e-5f32)
+    assert nee_test_approx(l1.normal.z, 0.0f32, 1.0e-5f32)
+
+    let l2 = RtAreaLight.new(
+        vein_math.Vec3.new(0.3f32, 2.0f32, -1.2f32),
+        vein_math.Vec3.new(2.5f32, 2.2f32, 1.2f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.splat(7.0f32),
+        2u32,
+    )
+    let lights = Vec.with_capacity<RtAreaLight>(2u64)
+    lights.push(l1)
+    lights.push(l2)
+
+    let mats = Vec.with_capacity<RtMaterial>(3u64)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.splat(0.8f32)))
+    mats.push(RtMaterial.emissive(vein_math.Vec3.splat(5.0f32)))
+    mats.push(RtMaterial.emissive(vein_math.Vec3.splat(7.0f32)))
+
+    let cfg = RtConfig.new(4u32, 4u32, 1u32, 2u32, 88u64)
+        .with_sky(vein_math.Vec3.zero(), vein_math.Vec3.zero())
+    let ray = RtRay.new(
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        1.0e-5f32,
+        1.0e6f32,
+    )
+    let samples = 256u32
+    let sum_brute = 0.0f32
+    let sum_nee = 0.0f32
+    for s in 0..samples {
+        let r1 = RtRng.from_pixel(5001u64, 0u32, 0u32, s)
+        let r2 = RtRng.from_pixel(6002u64, 0u32, 0u32, s)
+        sum_brute = sum_brute + trace_path_sample(bvh, mats.view_of(), ray, cfg, mut r1).0.x
+        sum_nee = sum_nee + trace_path_sample_nee(bvh, mats.view_of(), lights.view_of(), ray, cfg, 0.0f32, mut r2).0.x
+    }
+    let mean_brute = sum_brute / samples.to_f32()
+    let mean_nee = sum_nee / samples.to_f32()
+    assert mean_brute > 1.0f32 && mean_nee > 1.0f32
+    assert std.f32.abs(mean_nee - mean_brute) / mean_brute < 0.18f32
+
+    // Symmetric firefly_clamp: direct 1-bounce lighting (depth 0 NEE + depth 1 BSDF) is NOT
+    // clipped below its bright direct value when firefly_clamp = 1.0, while indirect bounces
+    // (depth >= 2) ARE clamped.
+    let bright_mats = Vec.with_capacity<RtMaterial>(2u64)
+    bright_mats.push(RtMaterial.diffuse(vein_math.Vec3.splat(0.9f32)))
+    bright_mats.push(RtMaterial.emissive(vein_math.Vec3.splat(40.0f32)))
+    let bright_lights = Vec.with_capacity<RtAreaLight>(1u64)
+    bright_lights.push(RtAreaLight.new(
+        vein_math.Vec3.new(-2.5f32, 2.0f32, -1.2f32),
+        vein_math.Vec3.new(-0.3f32, 2.2f32, 1.2f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.splat(40.0f32),
+        1u32,
+    ))
+    let r_dir = RtRng.from_pixel(7001u64, 0u32, 0u32, 0u32)
+    let direct_clamped = trace_path_sample_nee(
+        bvh,
+        bright_mats.view_of(),
+        bright_lights.view_of(),
+        RtRay.new(
+            vein_math.Vec3.new(-1.4f32, 1.0f32, 0.0f32),
+            vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+            1.0e-5f32,
+            1.0e6f32,
+        ),
+        cfg,
+        1.0f32,
+        mut r_dir,
+    )
+    // Bright direct illumination under a 40.0 light easily exceeds firefly_clamp = 1.0.
+    assert direct_clamped.0.x > 2.0f32
+
+    // Indirect bounce (mirror -> diffuse -> bright sky at depth == 2) MUST be clamped to <= 1.0.
+    let ind_spheres = Vec.with_capacity<RtSphere>(0u64)
+    let ind_boxes = Vec.with_capacity<RtBox>(2u64)
+    // Mirror floor (y in [-0.2, 0.0], mat 0) reflecting up to a diffuse ceiling (y in [2.0, 2.2], mat 1).
+    ind_boxes.push(RtBox.new(
+        vein_math.Vec3.new(-2.0f32, -0.2f32, -2.0f32),
+        vein_math.Vec3.new(2.0f32, 0.0f32, 2.0f32),
+        0u32,
+    ))
+    ind_boxes.push(RtBox.new(
+        vein_math.Vec3.new(-2.0f32, 2.0f32, -2.0f32),
+        vein_math.Vec3.new(2.0f32, 2.2f32, 2.0f32),
+        1u32,
+    ))
+    let ind_bvh = RtBvh.build(ind_spheres.view_of(), ind_boxes.view_of())
+    let ind_mats = Vec.with_capacity<RtMaterial>(2u64)
+    ind_mats.push(RtMaterial.metal(vein_math.Vec3.one(), 0.0f32))
+    ind_mats.push(RtMaterial.diffuse(vein_math.Vec3.splat(0.95f32)))
+    let no_lights = Vec.with_capacity<RtAreaLight>(0u64)
+    let ind_cfg = RtConfig.new(4u32, 4u32, 1u32, 4u32, 91u64)
+        .with_sky(vein_math.Vec3.splat(50.0f32), vein_math.Vec3.splat(50.0f32))
+    let ind_ray = RtRay.new(
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        1.0e-5f32,
+        1.0e6f32,
+    )
+    for s in 0..8u32 {
+        let r_ind = RtRng.from_pixel(8001u64, 0u32, 0u32, s)
+        let ind_res = trace_path_sample_nee(
+            ind_bvh,
+            ind_mats.view_of(),
+            no_lights.view_of(),
+            ind_ray,
+            ind_cfg,
+            1.0f32,
+            mut r_ind,
+        )
+        assert ind_res.0.x <= 1.0001f32
+    }
+}
+
+test "render_path_traced_nee renders deterministically with firefly clamp and valid stats" {
+    let mats = Vec.with_capacity<RtMaterial>(4u64)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.75f32, 0.72f32, 0.68f32)))
+    mats.push(RtMaterial.metal(vein_math.Vec3.new(0.92f32, 0.75f32, 0.35f32), 0.25f32))
+    mats.push(RtMaterial.dielectric(1.5f32, vein_math.Vec3.new(0.85f32, 0.96f32, 0.94f32), 0.2f32))
+    mats.push(RtMaterial.emissive(vein_math.Vec3.new(12.0f32, 11.5f32, 10.5f32)))
+
+    let spheres = Vec.with_capacity<RtSphere>(2u64)
+    spheres.push(RtSphere.new(vein_math.Vec3.new(-0.9f32, 0.5f32, -2.6f32), 0.5f32, 1u32))
+    spheres.push(RtSphere.new(vein_math.Vec3.new(0.9f32, 0.5f32, -2.6f32), 0.5f32, 2u32))
+
+    let boxes = Vec.with_capacity<RtBox>(2u64)
+    // prim_id = 2: floor
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-4.0f32, -0.2f32, -5.0f32),
+        vein_math.Vec3.new(4.0f32, 0.0f32, 1.0f32),
+        0u32,
+    ))
+    // prim_id = 3: overhead area light
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-1.5f32, 2.8f32, -3.5f32),
+        vein_math.Vec3.new(1.5f32, 3.0f32, -1.5f32),
+        3u32,
+    ))
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+
+    let lights = Vec.with_capacity<RtAreaLight>(1u64)
+    lights.push(RtAreaLight.new(
+        vein_math.Vec3.new(-1.5f32, 2.8f32, -3.5f32),
+        vein_math.Vec3.new(1.5f32, 3.0f32, -1.5f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.new(12.0f32, 11.5f32, 10.5f32),
+        3u32,
+    ))
+
+    let cam = Camera3D.new(
+        vein_math.Vec3.new(0.0f32, 1.1f32, 1.5f32),
+        vein_math.Vec3.new(0.0f32, 0.5f32, -2.6f32),
+        12.0f32,
+        8.0f32,
+    )
+    let cfg = RtConfig.new(12u32, 8u32, 4u32, 6u32, 777u64)
+    let img1 = render_path_traced_nee(bvh, mats.view_of(), lights.view_of(), cam, cfg, 10.0f32)
+    let img2 = render_path_traced_nee(bvh, mats.view_of(), lights.view_of(), cam, cfg, 10.0f32)
+
+    assert img1.rgb.len() == 12u64 * 8u64 * 3u64
+    assert img1.stats.primary_rays == 12u64 * 8u64 * 4u64
+    assert img1.stats.bounce_rays > img1.stats.primary_rays
+    assert img1.stats.total_rays == img1.stats.primary_rays + img1.stats.bounce_rays
+    assert img1.stats.total_rays == img2.stats.total_rays
+
+    let b1 = img1.rgb.view_of()
+    let b2 = img2.rgb.view_of()
+    let lit = 0u64
+    for i in 0..b1.len() {
+        assert b1[i] == b2[i]
+        if b1[i] > 0u8 {
+            lit = lit + 1u64
+        }
+    }
+    assert lit > 0u64
+}
+
+test "prop power_heuristic always sums to 1.0 and stays in [0, 1]" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let a = (random.uint_span(1u64, 10_000u64).to_f32()) * 0.001f32
+    let b = (random.uint_span(1u64, 10_000u64).to_f32()) * 0.001f32
+    let wa = power_heuristic(a, b)
+    let wb = power_heuristic(b, a)
+    assert std.f32.is_finite(wa) && wa >= 0.0f32 && wa <= 1.0f32
+    assert std.f32.is_finite(wb) && wb >= 0.0f32 && wb <= 1.0f32
+    assert nee_test_approx(wa + wb, 1.0f32, 1.0e-5f32)
+    if a > b {
+        assert wa > wb
+    } else if b > a {
+        assert wb > wa
+    } else {
+        assert nee_test_approx(wa, 0.5f32, 1.0e-5f32)
+    }
+}
+
+test "prop render_path_traced_nee produces finite RGB8 and exact ray stats across random scenes" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let w = random.uint_span(2u64, 5u64).to_u32()
+    let h = random.uint_span(2u64, 5u64).to_u32()
+    let spp = random.uint_span(1u64, 3u64).to_u32()
+    let depth = random.uint_span(1u64, 5u64).to_u32()
+    let clamp_lim = random.uint_span(0u64, 20u64).to_f32()
+
+    let mats = Vec.with_capacity<RtMaterial>(3u64)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.7f32, 0.6f32, 0.5f32)))
+    mats.push(RtMaterial.metal(vein_math.Vec3.new(0.9f32, 0.8f32, 0.6f32), 0.3f32))
+    mats.push(RtMaterial.emissive(vein_math.Vec3.splat(8.0f32)))
+
+    let spheres = Vec.with_capacity<RtSphere>(1u64)
+    let sx = random.int_span(-8, 8).to_f32() * 0.1f32
+    spheres.push(RtSphere.new(vein_math.Vec3.new(sx, 0.5f32, -2.5f32), 0.5f32, 1u32))
+
+    let boxes = Vec.with_capacity<RtBox>(2u64)
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-3.0f32, -0.2f32, -4.5f32),
+        vein_math.Vec3.new(3.0f32, 0.0f32, 0.5f32),
+        0u32,
+    ))
+    boxes.push(RtBox.new(
+        vein_math.Vec3.new(-1.2f32, 2.5f32, -3.5f32),
+        vein_math.Vec3.new(1.2f32, 2.7f32, -1.5f32),
+        2u32,
+    ))
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+
+    let lights = Vec.with_capacity<RtAreaLight>(1u64)
+    lights.push(RtAreaLight.new(
+        vein_math.Vec3.new(-1.2f32, 2.5f32, -3.5f32),
+        vein_math.Vec3.new(1.2f32, 2.7f32, -1.5f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.splat(8.0f32),
+        2u32,
+    ))
+
+    let cam = Camera3D.new(
+        vein_math.Vec3.new(0.0f32, 1.0f32, 1.5f32),
+        vein_math.Vec3.new(0.0f32, 0.4f32, -2.5f32),
+        w.to_f32(),
+        h.to_f32(),
+    )
+    let cfg = RtConfig.new(w, h, spp, depth, seed)
+    let img = render_path_traced_nee(bvh, mats.view_of(), lights.view_of(), cam, cfg, clamp_lim)
+
+    assert img.rgb.len() == w.to_u64() * h.to_u64() * 3u64
+    assert img.stats.primary_rays == w.to_u64() * h.to_u64() * spp.to_u64()
+    assert img.stats.total_rays == img.stats.primary_rays + img.stats.bounce_rays
+    if depth == 1u32 {
+        assert img.stats.bounce_rays == 0u64
+    }
+}
