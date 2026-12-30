@@ -1,0 +1,187 @@
+namespace vein_app
+
+priv fn vec_contains_binding(items: Vec<ActionBinding>, target: ActionBinding) -> bool {
+    for i in 0..items.len() {
+        if items[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+test "action map multi-binding WASD and arrow keys" {
+    let move_left: u32 = 1
+    let move_right: u32 = 2
+    let key_a: u32 = 65
+    let key_d: u32 = 68
+    let key_arrow_left: u32 = 37
+    let key_arrow_right: u32 = 39
+
+    let map = ActionMap.new()
+    assert map.binding_count() == 0
+
+    map.bind(move_left, .Key(key_a))
+    map.bind(move_left, .Key(key_arrow_left))
+    map.bind(move_right, .Key(key_d))
+    map.bind(move_right, .Key(key_arrow_right))
+    assert map.binding_count() == 4
+
+    let left_bindings = map.bindings_for(move_left)
+    assert left_bindings.len() == 2
+    assert vec_contains_binding(left_bindings, .Key(key_a))
+    assert vec_contains_binding(left_bindings, .Key(key_arrow_left))
+
+    let input = InputState.new()
+    assert !map.is_pressed(input, move_left)
+    assert !map.is_pressed(input, move_right)
+
+    // Primary binding (A) triggers move_left.
+    input.send_key(key_a, .Pressed)
+    assert map.is_pressed(input, move_left)
+    assert !map.is_pressed(input, move_right)
+
+    input.send_key(key_a, .Released)
+    assert !map.is_pressed(input, move_left)
+
+    // Alternate binding (ArrowLeft) also triggers move_left.
+    input.send_key(key_arrow_left, .Pressed)
+    assert map.is_pressed(input, move_left)
+
+    // Holding both keeps the action pressed until both are released.
+    input.send_key(key_a, .Pressed)
+    input.send_key(key_arrow_left, .Released)
+    assert map.is_pressed(input, move_left)
+
+    input.send_key(key_a, .Released)
+    assert !map.is_pressed(input, move_left)
+}
+
+test "action map deduplicates exact pairs and allows shared bindings across actions" {
+    let act_jump: u32 = 10
+    let act_confirm: u32 = 11
+    let key_space: u32 = 32
+
+    let map = ActionMap.new()
+    map.bind(act_jump, .Key(key_space))
+    map.bind(act_jump, .Key(key_space))
+    map.bind(act_jump, .Pointer(.Left))
+    map.bind(act_jump, .Pointer(.Left))
+    assert map.binding_count() == 2
+
+    // Same binding under a different action_id is distinct and allowed.
+    map.bind(act_confirm, .Key(key_space))
+    assert map.binding_count() == 3
+
+    let input = InputState.new()
+    input.send_key(key_space, .Pressed)
+    assert map.is_pressed(input, act_jump)
+    assert map.is_pressed(input, act_confirm)
+}
+
+test "action map unbind, unbind_action, and clear" {
+    let act_move: u32 = 1
+    let act_fire: u32 = 2
+    let key_w: u32 = 87
+    let key_up: u32 = 38
+
+    let map = ActionMap.new()
+    map.bind(act_move, .Key(key_w))
+    map.bind(act_move, .Key(key_up))
+    map.bind(act_move, .Pointer(.Middle))
+    map.bind(act_fire, .Pointer(.Left))
+    assert map.binding_count() == 4
+
+    assert !map.unbind(act_move, .Pointer(.Right))
+    assert !map.unbind(999, .Key(key_w))
+    assert map.unbind(act_move, .Key(key_w))
+    assert !map.unbind(act_move, .Key(key_w))
+    assert map.binding_count() == 3
+
+    let removed = map.unbind_action(act_move)
+    assert removed == 2
+    assert map.binding_count() == 1
+    assert map.bindings_for(act_move).len() == 0
+    assert map.unbind_action(act_move) == 0
+
+    let input = InputState.new()
+    input.send_press(.Left, 10.0, 20.0)
+    assert map.is_pressed(input, act_fire)
+
+    map.clear()
+    assert map.binding_count() == 0
+    assert !map.is_pressed(input, act_fire)
+}
+
+test "action map pointer button bindings" {
+    let act_fire: u32 = 20
+    let act_aim: u32 = 21
+
+    let map = ActionMap.new()
+    map.bind(act_fire, .Pointer(.Left))
+    map.bind(act_aim, .Pointer(.Right))
+
+    let input = InputState.new()
+    assert !map.is_pressed(input, act_fire)
+    assert !map.is_pressed(input, act_aim)
+
+    input.send_press(.Left, 12.0, 34.0)
+    assert map.is_pressed(input, act_fire)
+    assert !map.is_pressed(input, act_aim)
+
+    input.send_press(.Right, 12.0, 34.0)
+    assert map.is_pressed(input, act_fire)
+    assert map.is_pressed(input, act_aim)
+
+    input.send_release(.Left, 12.0, 34.0)
+    assert !map.is_pressed(input, act_fire)
+    assert map.is_pressed(input, act_aim)
+
+    input.send_release(.Right, 12.0, 34.0)
+    assert !map.is_pressed(input, act_aim)
+}
+
+test "action map axis_1d returns -1, 0, 1 and cancels when both pressed" {
+    let move_left: u32 = 1
+    let move_right: u32 = 2
+    let key_a: u32 = 65
+    let key_d: u32 = 68
+    let key_arrow_left: u32 = 37
+
+    let map = ActionMap.new()
+    map.bind(move_left, .Key(key_a))
+    map.bind(move_left, .Key(key_arrow_left))
+    map.bind(move_right, .Key(key_d))
+
+    let input = InputState.new()
+    assert map.axis_1d(input, move_left, move_right) == 0.0
+
+    input.send_key(key_a, .Pressed)
+    assert map.axis_1d(input, move_left, move_right) == -1.0
+
+    input.send_key(key_d, .Pressed)
+    assert map.axis_1d(input, move_left, move_right) == 0.0
+
+    input.send_key(key_a, .Released)
+    assert map.axis_1d(input, move_left, move_right) == 1.0
+
+    // Pressing alternate negative binding also cancels positive binding.
+    input.send_key(key_arrow_left, .Pressed)
+    assert map.axis_1d(input, move_left, move_right) == 0.0
+
+    input.send_key(key_d, .Released)
+    assert map.axis_1d(input, move_left, move_right) == -1.0
+
+    input.send_key(key_arrow_left, .Released)
+    assert map.axis_1d(input, move_left, move_right) == 0.0
+}
+
+test "action map unbound action returns false and empty bindings" {
+    let map = ActionMap.new()
+    let input = InputState.new()
+    input.send_key(65, .Pressed)
+    input.send_press(.Left, 0.0, 0.0)
+
+    assert !map.is_pressed(input, 42)
+    assert map.axis_1d(input, 42, 43) == 0.0
+    assert map.bindings_for(42).len() == 0
+}

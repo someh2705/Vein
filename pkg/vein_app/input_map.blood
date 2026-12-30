@@ -1,0 +1,131 @@
+namespace vein_app
+
+/// Physical input binding targeting either a numeric key code or a pointer button.
+@derive(Copy, Eq, Show)
+pub enum ActionBinding {
+    Key(u32),
+    Pointer(PointerButton),
+}
+
+/// Associates a logical numeric action ID with a single `ActionBinding`.
+@derive(Copy, Eq, Show)
+pub struct ActionEntry {
+    pub action_id: u32,
+    pub binding: ActionBinding,
+}
+
+/// Declarative mapping from logical action IDs to one or more keyboard or pointer bindings.
+pub struct ActionMap {
+    priv entries: Vec<ActionEntry>,
+}
+
+priv fn binding_is_pressed(input: InputState, binding: ActionBinding) -> bool {
+    match binding {
+        .Key(code) => input.is_key_pressed(code),
+        .Pointer(button) => input.is_button_pressed(button),
+    }
+}
+
+/// Creates an empty `ActionMap` with no bindings.
+pub fn ActionMap.new() -> ActionMap {
+    ActionMap {
+        entries: Vec.new<ActionEntry>(),
+    }
+}
+
+/// Registers `(action_id, binding)` if that exact pair is not already present.
+pub fn ActionMap.bind(mut m: ActionMap, action_id: u32, binding: ActionBinding) {
+    for i in 0..m.entries.len() {
+        let entry = m.entries[i]
+        if entry.action_id == action_id && entry.binding == binding {
+            return
+        }
+    }
+    m.entries.push(ActionEntry { action_id, binding })
+}
+
+/// Removes the exact `(action_id, binding)` pair, returning `true` if a binding was removed.
+pub fn ActionMap.unbind(mut m: ActionMap, action_id: u32, binding: ActionBinding) -> bool {
+    for i in 0..m.entries.len() {
+        let entry = m.entries[i]
+        if entry.action_id == action_id && entry.binding == binding {
+            return try {
+                let _ = m.entries.swap_remove(i)?
+                true
+            } catch {
+                std.NotFound => false,
+            }
+        }
+    }
+    false
+}
+
+/// Removes all bindings for `action_id` and returns the number of entries removed.
+pub fn ActionMap.unbind_action(mut m: ActionMap, action_id: u32) -> u64 {
+    let removed: u64 = 0
+    let i: u64 = 0
+    while i < m.entries.len() {
+        if m.entries[i].action_id == action_id {
+            let did_remove = try {
+                let _ = m.entries.swap_remove(i)?
+                true
+            } catch {
+                std.NotFound => false,
+            }
+            if did_remove {
+                removed = removed + 1
+            } else {
+                i = i + 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    removed
+}
+
+/// Removes all bindings from the action map.
+pub fn ActionMap.clear(mut m: ActionMap) {
+    m.entries.clear()
+}
+
+/// Returns the total number of `(action_id, binding)` entries registered.
+pub fn ActionMap.binding_count(m: ActionMap) -> u64 {
+    m.entries.len()
+}
+
+/// Returns `true` if any binding registered for `action_id` is currently pressed in `input`.
+pub fn ActionMap.is_pressed(m: ActionMap, input: InputState, action_id: u32) -> bool {
+    for i in 0..m.entries.len() {
+        let entry = m.entries[i]
+        if entry.action_id == action_id && binding_is_pressed(input, entry.binding) {
+            return true
+        }
+    }
+    false
+}
+
+/// Computes a digital 1D axis in `{-1.0, 0.0, 1.0}` from negative and positive actions.
+pub fn ActionMap.axis_1d(m: ActionMap, input: InputState, neg_action: u32, pos_action: u32) -> f32 {
+    let neg = m.is_pressed(input, neg_action)
+    let pos = m.is_pressed(input, pos_action)
+    if neg && !pos {
+        -1.0
+    } else if pos && !neg {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Returns all bindings currently registered for `action_id`.
+pub fn ActionMap.bindings_for(m: ActionMap, action_id: u32) -> Vec<ActionBinding> {
+    let out = Vec.new<ActionBinding>()
+    for i in 0..m.entries.len() {
+        let entry = m.entries[i]
+        if entry.action_id == action_id {
+            out.push(entry.binding)
+        }
+    }
+    out
+}
