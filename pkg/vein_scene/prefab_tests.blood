@@ -1,0 +1,312 @@
+namespace vein_scene
+
+priv fn prefab_pos_of_entity(items: [vein_ecs.Entity], target: vein_ecs.Entity) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn prefab_f32_bits_eq(a: f32, b: f32) -> bool {
+    std.f32.to_bits(a) == std.f32.to_bits(b)
+}
+
+priv fn assert_prefab_vec3_exact(a: vein_math.Vec3, b: vein_math.Vec3) {
+    assert prefab_f32_bits_eq(a.x, b.x)
+    assert prefab_f32_bits_eq(a.y, b.y)
+    assert prefab_f32_bits_eq(a.z, b.z)
+}
+
+priv fn assert_prefab_transform_exact(a: vein_math.Transform, b: vein_math.Transform) {
+    assert_prefab_vec3_exact(a.translation, b.translation)
+    assert prefab_f32_bits_eq(a.rotation.x, b.rotation.x)
+    assert prefab_f32_bits_eq(a.rotation.y, b.rotation.y)
+    assert prefab_f32_bits_eq(a.rotation.z, b.rotation.z)
+    assert prefab_f32_bits_eq(a.rotation.w, b.rotation.w)
+    assert_prefab_vec3_exact(a.scale, b.scale)
+}
+
+priv fn assert_prefab_node_eq(a: SceneNode, b: SceneNode) {
+    assert a.name == b.name
+    assert_prefab_transform_exact(a.transform, b.transform)
+    assert a.tag == b.tag
+    assert a.component_ids.len() == b.component_ids.len()
+    for i in 0..a.component_ids.len() {
+        assert a.component_ids[i] == b.component_ids[i]
+    }
+    assert a.children.len() == b.children.len()
+    for i in 0..a.children.len() {
+        assert_prefab_node_eq(a.children[i], b.children[i])
+    }
+}
+
+priv fn prefab_must_parse_scene(json_text: str) -> Scene {
+    try {
+        scene_from_json(json_text)?
+    } catch {
+        SceneParseError.InvalidJson => {
+            assert false
+            Scene.new("", SceneNode.new(""))
+        },
+        SceneParseError.MissingField => {
+            assert false
+            Scene.new("", SceneNode.new(""))
+        },
+        SceneParseError.InvalidType => {
+            assert false
+            Scene.new("", SceneNode.new(""))
+        },
+    }
+}
+
+test "prefab catalog register overwrite contains remove and sorted keys" {
+    let cat = PrefabCatalog.new()
+    assert cat.is_empty()
+    assert cat.len() == 0u64
+    assert !cat.contains("alpha")
+    assert !cat.remove("alpha")
+    assert cat.keys().len() == 0u64
+
+    cat.register("zeta", SceneNode.new("z_root").with_tag(1u32))
+    cat.register("alpha", SceneNode.new("a_root").with_tag(2u32))
+    cat.register("mid", SceneNode.new("m_old").with_tag(3u32))
+
+    assert !cat.is_empty()
+    assert cat.len() == 3u64
+    assert cat.contains("alpha")
+    assert cat.contains("mid")
+    assert cat.contains("zeta")
+    assert !cat.contains("missing")
+
+    let ks = cat.keys()
+    assert ks.len() == 3u64
+    assert ks[0] == "alpha"
+    assert ks[1] == "mid"
+    assert ks[2] == "zeta"
+
+    // Overwrite existing key in place without duplicating.
+    let mid_child = SceneNode.new("m_child")
+    let mid_new = SceneNode.new("m_new")
+        .with_tag(30u32)
+        .with_child(move mid_child)
+    cat.register("mid", move mid_new)
+    assert cat.len() == 3u64
+    let ks2 = cat.keys()
+    assert ks2.len() == 3u64
+    assert ks2[0] == "alpha"
+    assert ks2[1] == "mid"
+    assert ks2[2] == "zeta"
+
+    let inst = cat.instantiate("mid", vein_math.Vec3.zero(), .None)
+    let .Some(mid_node) = inst else {
+        assert false
+        return
+    }
+    assert mid_node.name == "m_new"
+    assert mid_node.tag == 30u32
+    assert mid_node.children.len() == 1u64
+
+    assert cat.remove("alpha")
+    assert !cat.contains("alpha")
+    assert !cat.remove("alpha")
+    assert cat.len() == 2u64
+    let ks3 = cat.keys()
+    assert ks3.len() == 2u64
+    assert ks3[0] == "mid"
+    assert ks3[1] == "zeta"
+
+    assert cat.remove("mid")
+    assert cat.remove("zeta")
+    assert cat.is_empty()
+    assert cat.len() == 0u64
+}
+
+test "prefab instantiate applies offset and tag override without mutating template" {
+    let cat = PrefabCatalog.new()
+    let barrel = SceneNode.new("barrel")
+        .with_xyz(0.0f32, 1.5f32, 0.0f32)
+        .with_tag(20u32)
+        .with_component(3u32)
+    let base_t = vein_math.Transform {
+        translation: vein_math.Vec3.new(1.0f32, 2.0f32, 3.0f32),
+        rotation: vein_math.Quat.from_rotation_y(0.5f32),
+        scale: vein_math.Vec3.new(2.0f32, 2.0f32, 2.0f32),
+    }
+    let turret = SceneNode.new("turret")
+        .with_transform(base_t)
+        .with_tag(10u32)
+        .with_component(1u32)
+        .with_component(2u32)
+        .with_child(move barrel)
+    cat.register("turret", move turret)
+
+    assert cat.instantiate("unknown", vein_math.Vec3.zero(), .None) is .None
+
+    let offset = vein_math.Vec3.new(10.0f32, -2.0f32, 5.0f32)
+    let .Some(mutated) = cat.instantiate("turret", offset, .Some(99u32)) else {
+        assert false
+        return
+    }
+    assert mutated.name == "turret"
+    assert mutated.tag == 99u32
+    assert vein_math.Vec3.approx_eq(
+        mutated.transform.translation,
+        vein_math.Vec3.new(11.0f32, 0.0f32, 8.0f32),
+        0.0001f32,
+    )
+    assert prefab_f32_bits_eq(mutated.transform.rotation.y, base_t.rotation.y)
+    assert_prefab_vec3_exact(mutated.transform.scale, base_t.scale)
+    assert mutated.component_ids.len() == 2u64
+    assert mutated.children.len() == 1u64
+    assert mutated.children[0].name == "barrel"
+    assert mutated.children[0].tag == 20u32
+    assert_prefab_vec3_exact(
+        mutated.children[0].transform.translation,
+        vein_math.Vec3.new(0.0f32, 1.5f32, 0.0f32),
+    )
+
+    // Mutate the instance heavily and verify stored template stays untouched.
+    mutated.name = "changed"
+    mutated.tag = 555u32
+    mutated.transform.translation = vein_math.Vec3.new(99.0f32, 99.0f32, 99.0f32)
+    mutated.component_ids.push(777u32)
+    mutated.children[0].tag = 888u32
+    mutated.children.push(SceneNode.new("extra"))
+
+    let .Some(fresh) = cat.instantiate("turret", vein_math.Vec3.zero(), .None) else {
+        assert false
+        return
+    }
+    assert fresh.name == "turret"
+    assert fresh.tag == 10u32
+    assert_prefab_transform_exact(fresh.transform, base_t)
+    assert fresh.component_ids.len() == 2u64
+    assert fresh.component_ids[0] == 1u32
+    assert fresh.component_ids[1] == 2u32
+    assert fresh.children.len() == 1u64
+    assert fresh.children[0].name == "barrel"
+    assert fresh.children[0].tag == 20u32
+    assert fresh.children[0].component_ids.len() == 1u64
+}
+
+test "prefab instantiate_into_world spawns tree and fires bottom_up OnReady" {
+    let cat = PrefabCatalog.new()
+    let weapon = SceneNode.new("weapon")
+        .with_xyz(0.5f32, 0.0f32, 0.0f32)
+        .with_component(102u32)
+    let body = SceneNode.new("body")
+        .with_xyz(0.0f32, 1.0f32, 0.0f32)
+        .with_component(101u32)
+        .with_child(move weapon)
+    let shield = SceneNode.new("shield")
+        .with_xyz(-0.5f32, 1.0f32, 0.0f32)
+        .with_component(103u32)
+    let enemy = SceneNode.new("enemy_root")
+        .with_xyz(1.0f32, 2.0f32, 3.0f32)
+        .with_tag(5u32)
+        .with_component(100u32)
+        .with_child(move body)
+        .with_child(move shield)
+    cat.register("enemy", move enemy)
+
+    let world = vein_ecs.World.new()
+    assert cat.instantiate_into_world("missing", mut world, vein_math.Vec3.zero(), .None) is .None
+    assert world.entity_count() == 0u64
+
+    let offset = vein_math.Vec3.new(4.0f32, 0.0f32, -2.0f32)
+    let .Some(s1) = cat.instantiate_into_world("enemy", mut world, offset, .Some(77u32)) else {
+        assert false
+        return
+    }
+    assert s1.node_count == 4u64
+    assert world.entity_count() == 4u64
+
+    let e_root = s1.find_by_name("enemy_root") ?? vein_ecs.Entity.invalid()
+    let e_body = s1.find_by_name("body") ?? vein_ecs.Entity.invalid()
+    let e_weapon = s1.find_by_name("weapon") ?? vein_ecs.Entity.invalid()
+    let e_shield = s1.find_by_name("shield") ?? vein_ecs.Entity.invalid()
+    assert e_root == s1.root
+    assert world.hierarchy.parent_of(e_body) == .Some(e_root)
+    assert world.hierarchy.parent_of(e_shield) == .Some(e_root)
+    assert world.hierarchy.parent_of(e_weapon) == .Some(e_body)
+    assert s1.tag_of(e_root) == .Some(77u32)
+    let t_root = s1.transform_of(e_root) ?? vein_math.Transform.identity()
+    assert vein_math.Vec3.approx_eq(
+        t_root.translation,
+        vein_math.Vec3.new(5.0f32, 2.0f32, 1.0f32),
+        0.0001f32,
+    )
+
+    let events = world.flush_events()
+    let on_add_count: u64 = 0u64
+    let ready_order = Vec.new<vein_ecs.Entity>()
+    for ev in events {
+        match ev {
+            .OnAdd { .. } => {
+                on_add_count = on_add_count + 1u64
+            },
+            .OnReady { entity } => {
+                ready_order.push(entity)
+            },
+            _ => {},
+        }
+    }
+    assert on_add_count == 4u64
+    assert ready_order.len() == 4u64
+    let r_view = ready_order.view_of()
+    let i_weapon = prefab_pos_of_entity(r_view, e_weapon) ?? 99u64
+    let i_body = prefab_pos_of_entity(r_view, e_body) ?? 99u64
+    let i_shield = prefab_pos_of_entity(r_view, e_shield) ?? 99u64
+    let i_root = prefab_pos_of_entity(r_view, e_root) ?? 99u64
+    assert i_weapon < i_body
+    assert i_body < i_root
+    assert i_shield < i_root
+    assert ready_order[3] == e_root
+
+    // Second instantiation keeps template tag and spawns distinct entities.
+    let .Some(s2) = cat.instantiate_into_world("enemy", mut world, vein_math.Vec3.zero(), .None) else {
+        assert false
+        return
+    }
+    assert world.entity_count() == 8u64
+    assert s2.root != s1.root
+    assert s2.tag_of(s2.root) == .Some(5u32)
+}
+
+test "prefab instantiate roundtrip through scene_to_json and scene_from_json" {
+    let cat = PrefabCatalog.new()
+    let leaf = SceneNode.new("lens")
+        .with_transform(vein_math.Transform {
+            translation: vein_math.Vec3.new(0.25f32, -0.5f32, 1.5f32),
+            rotation: vein_math.Quat.from_rotation_y(0.75f32),
+            scale: vein_math.Vec3.new(1.5f32, 1.5f32, 1.5f32),
+        })
+        .with_tag(12u32)
+        .with_component(7u32)
+        .with_component(8u32)
+    let lamp = SceneNode.new("lamp")
+        .with_xyz(2.0f32, 3.0f32, 4.0f32)
+        .with_tag(1u32)
+        .with_component(5u32)
+        .with_child(move leaf)
+    cat.register("lamp", move lamp)
+
+    let .Some(node) = cat.instantiate(
+        "lamp",
+        vein_math.Vec3.new(-1.0f32, 2.5f32, 0.5f32),
+        .Some(42u32),
+    ) else {
+        assert false
+        return
+    }
+    let scene = Scene.new("lamp_instance", move node)
+    let json = scene_to_json(scene)
+    let decoded = prefab_must_parse_scene(json)
+
+    assert decoded.name == scene.name
+    assert_prefab_node_eq(scene.root, decoded.root)
+    assert decoded.root.tag == 42u32
+    assert scene_to_json(decoded) == json
+}

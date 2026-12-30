@@ -1,0 +1,165 @@
+namespace vein_scene
+
+/// A named prefab template entry stored in a `PrefabCatalog`.
+pub struct PrefabEntry {
+    pub key: str,
+    pub root: SceneNode,
+}
+
+/// Catalog of reusable `SceneNode` prefab templates keyed by string name.
+pub struct PrefabCatalog {
+    priv entries: Vec<PrefabEntry>,
+}
+
+/// Deep-clones a `SceneNode` subtree so instances never share or mutate template storage.
+priv fn clone_scene_node(node: SceneNode) -> SceneNode {
+    let component_ids = Vec.new<u32>()
+    for i in 0..node.component_ids.len() {
+        component_ids.push(node.component_ids[i])
+    }
+    let children = Vec.new<SceneNode>()
+    for i in 0..node.children.len() {
+        let child_copy = clone_scene_node(node.children[i])
+        children.push(move child_copy)
+    }
+    SceneNode {
+        name: node.name.clone(),
+        transform: node.transform,
+        tag: node.tag,
+        component_ids,
+        children,
+    }
+}
+
+/// Byte-wise lexicographical comparator for ascending string sort.
+priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
+    let la = std.text.len(a)
+    let lb = std.text.len(b)
+    let n = if la < lb { la } else { lb }
+    for i in 0..n {
+        let ba = std.text.byte(a, i)
+        let bb = std.text.byte(b, i)
+        if ba < bb {
+            return .Less
+        }
+        if ba > bb {
+            return .Greater
+        }
+    }
+    if la < lb {
+        return .Less
+    }
+    if la > lb {
+        return .Greater
+    }
+    .Equal
+}
+
+/// Creates an empty `PrefabCatalog`.
+pub fn PrefabCatalog.new() -> PrefabCatalog {
+    PrefabCatalog {
+        entries: Vec.new<PrefabEntry>(),
+    }
+}
+
+priv fn PrefabCatalog.find_index(cat: PrefabCatalog, key: str) -> Option<u64> {
+    for i in 0..cat.entries.len() {
+        if cat.entries[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Registers a prefab template under `key`, replacing any existing template with the same key.
+pub fn PrefabCatalog.register(mut cat: PrefabCatalog, key: str, move root: SceneNode) {
+    match cat.find_index(key) {
+        .Some(idx) => {
+            cat.entries[idx].root = move root
+        },
+        .None => {
+            let entry = PrefabEntry {
+                key: key.clone(),
+                root: move root,
+            }
+            cat.entries.push(move entry)
+        },
+    }
+}
+
+/// Returns `true` if a prefab template is registered under `key`.
+pub fn PrefabCatalog.contains(cat: PrefabCatalog, key: str) -> bool {
+    cat.find_index(key) is .Some(_)
+}
+
+/// Removes the prefab template registered under `key`, returning `true` if one existed.
+pub fn PrefabCatalog.remove(mut cat: PrefabCatalog, key: str) -> bool {
+    match cat.find_index(key) {
+        .Some(idx) => {
+            let _ = cat.entries.swap_remove(idx) catch { std.NotFound => return false }
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Returns the number of registered prefab templates.
+pub fn PrefabCatalog.len(cat: PrefabCatalog) -> u64 {
+    cat.entries.len()
+}
+
+/// Returns `true` if no prefab templates are registered.
+pub fn PrefabCatalog.is_empty(cat: PrefabCatalog) -> bool {
+    cat.entries.len() == 0u64
+}
+
+/// Returns all registered prefab keys sorted in ascending lexicographical order.
+pub fn PrefabCatalog.keys(cat: PrefabCatalog) -> Vec<str> {
+    let out = Vec.new<str>()
+    for i in 0..cat.entries.len() {
+        out.push(cat.entries[i].key.clone())
+    }
+    out.sort_by { a, b => cmp_str_asc(a, b) }
+    out
+}
+
+/// Deep-clones the prefab registered under `key`, adds `pos_offset` to the root's
+/// `transform.translation`, and overrides the root `tag` when `tag_override` is `.Some(t)`.
+pub fn PrefabCatalog.instantiate(
+    cat: PrefabCatalog,
+    key: str,
+    pos_offset: vein_math.Vec3,
+    tag_override: Option<u32>,
+) -> Option<SceneNode> {
+    let idx = match cat.find_index(key) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let root = clone_scene_node(cat.entries[idx].root)
+    let shifted = vein_math.Vec3.add(root.transform.translation, pos_offset)
+    root.transform.translation = shifted
+    match tag_override {
+        .Some(t) => {
+            root.tag = t
+        },
+        .None => {},
+    }
+    .Some(move root)
+}
+
+/// Instantiates the prefab registered under `key` and spawns it into `world`, firing `OnAdd`
+/// for declared component IDs and bottom-up `OnReady` on the spawned subtree.
+pub fn PrefabCatalog.instantiate_into_world(
+    cat: PrefabCatalog,
+    key: str,
+    mut world: vein_ecs.World,
+    pos_offset: vein_math.Vec3,
+    tag_override: Option<u32>,
+) -> Option<SpawnedScene> {
+    let node = match cat.instantiate(key, pos_offset, tag_override) {
+        .Some(n) => n,
+        .None => return .None,
+    }
+    let scene = Scene.new(key, move node)
+    .Some(spawn_scene(mut world, scene))
+}
