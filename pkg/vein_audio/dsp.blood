@@ -1,0 +1,226 @@
+namespace vein_audio
+
+priv const MAX_DELAY_FEEDBACK: f32 = 0.95f32
+priv const SFX_ID_JUMP: u32 = 1001u32
+priv const SFX_ID_LASER: u32 = 1002u32
+priv const SFX_ID_HIT: u32 = 1003u32
+priv const SFX_ID_COIN: u32 = 1004u32
+
+/// Pure Attack-Decay-Sustain-Release amplitude envelope with durations in seconds.
+@derive(Copy, Show)
+pub struct AdsrEnvelope {
+    pub attack_s: f32,
+    pub decay_s: f32,
+    pub sustain_level: f32,
+    pub release_s: f32,
+}
+
+priv fn sanitize_non_neg(x: f32) -> f32 {
+    if !std.f32.is_finite(x) || x < 0.0f32 {
+        0.0f32
+    } else {
+        x
+    }
+}
+
+priv fn sanitize_unit(x: f32) -> f32 {
+    if std.f32.is_nan(x) {
+        0.0f32
+    } else {
+        std.f32.clamp(x, 0.0f32, 1.0f32)
+    }
+}
+
+priv fn sanitize_sample(x: f32) -> f32 {
+    if std.f32.is_finite(x) {
+        x
+    } else {
+        0.0f32
+    }
+}
+
+priv fn eval_gate_level(a: f32, d: f32, s: f32, t: f32) -> f32 {
+    if t < a {
+        t / a
+    } else if t < a + d {
+        let u = (t - a) / d
+        1.0f32 - u * (1.0f32 - s)
+    } else {
+        s
+    }
+}
+
+/// Creates a new `AdsrEnvelope`, clamping negative/non-finite durations to `0.0`
+/// and clamping `sustain_level` to `[0.0, 1.0]`.
+pub fn AdsrEnvelope.new(
+    attack_s: f32,
+    decay_s: f32,
+    sustain_level: f32,
+    release_s: f32,
+) -> AdsrEnvelope {
+    AdsrEnvelope {
+        attack_s: sanitize_non_neg(attack_s),
+        decay_s: sanitize_non_neg(decay_s),
+        sustain_level: sanitize_unit(sustain_level),
+        release_s: sanitize_non_neg(release_s),
+    }
+}
+
+/// Samples the envelope amplitude at time `t_s` for a note held for `hold_s` seconds.
+///
+/// Always returns a finite value in `[0.0, 1.0]`, and exact `0.0` for `t_s < 0.0`
+/// or `t_s >= hold_s + release_s`.
+pub fn AdsrEnvelope.sample(env: AdsrEnvelope, t_s: f32, hold_s: f32) -> f32 {
+    if !std.f32.is_finite(t_s) || !std.f32.is_finite(hold_s) {
+        return 0.0f32
+    }
+    if t_s < 0.0f32 || hold_s < 0.0f32 {
+        return 0.0f32
+    }
+    let a = sanitize_non_neg(env.attack_s)
+    let d = sanitize_non_neg(env.decay_s)
+    let s = sanitize_unit(env.sustain_level)
+    let r = sanitize_non_neg(env.release_s)
+    let end_s = hold_s + r
+    if std.f32.is_finite(end_s) && t_s >= end_s {
+        return 0.0f32
+    }
+    if t_s < hold_s {
+        return sanitize_unit(eval_gate_level(a, d, s, t_s))
+    }
+    if r <= 0.0f32 {
+        return 0.0f32
+    }
+    let release_start = sanitize_unit(eval_gate_level(a, d, s, hold_s))
+    let release_frac = (t_s - hold_s) / r
+    let level = release_start * (1.0f32 - release_frac)
+    sanitize_unit(level)
+}
+
+/// Applies a zero-state one-pole IIR low-pass filter:
+/// `y[i] = y[i - 1] + alpha * (x[i] - y[i - 1])`.
+///
+/// Clamps `alpha` to `[0.0, 1.0]` (`NaN` maps to `0.0`).
+pub fn apply_lowpass(samples: [f32], alpha: f32) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    let a = sanitize_unit(alpha)
+    let prev = 0.0f32
+    for i in 0..n {
+        let x = sanitize_sample(samples[i])
+        let y = prev + a * (x - prev)
+        prev = y
+        out.push(y)
+    }
+    out
+}
+
+/// Applies a feedback delay line with dry/wet mix.
+///
+/// Clamps `feedback` to `[0.0, 0.95]` to guarantee stability and `mix` to `[0.0, 1.0]`.
+pub fn apply_delay(
+    samples: [f32],
+    delay_samples: u64,
+    feedback: f32,
+    mix: f32,
+) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    let m = sanitize_unit(mix)
+    let dry_gain = 1.0f32 - m
+    if delay_samples == 0u64 {
+        for i in 0..n {
+            out.push(sanitize_sample(samples[i]))
+        }
+        return out
+    }
+    if delay_samples >= n {
+        for i in 0..n {
+            out.push(sanitize_sample(samples[i]) * dry_gain)
+        }
+        return out
+    }
+    let fb = if std.f32.is_nan(feedback) {
+        0.0f32
+    } else {
+        std.f32.clamp(feedback, 0.0f32, MAX_DELAY_FEEDBACK)
+    }
+    let buf = Vec.with_capacity<f32>(delay_samples)
+    for _ in 0..delay_samples {
+        buf.push(0.0f32)
+    }
+    let idx = 0u64
+    for i in 0..n {
+        let x = sanitize_sample(samples[i])
+        let delayed = buf[idx]
+        out.push(x * dry_gain + delayed * m)
+        buf[idx] = x + delayed * fb
+        idx = idx + 1u64
+        if idx >= delay_samples {
+            idx = 0u64
+        }
+    }
+    out
+}
+
+/// Applies a smooth algebraic soft limiter (`x / hypot(1, x)`) bounding every sample
+/// strictly within `[-1.0, 1.0]` without harsh digital wrap.
+pub fn soft_clip(samples: [f32]) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let x = samples[i]
+        let y = if std.f32.is_nan(x) {
+            0.0f32
+        } else if x == std.f32.INFINITY {
+            1.0f32
+        } else if x == std.f32.NEG_INFINITY {
+            -1.0f32
+        } else {
+            let scaled = x / std.f32.hypot(1.0f32, x)
+            std.f32.clamp(scaled, -1.0f32, 1.0f32)
+        }
+        out.push(y)
+    }
+    out
+}
+
+/// Procedural jump sound effect preset.
+pub fn sfx_jump() -> SoundClip {
+    SoundClip {
+        id: SFX_ID_JUMP,
+        freq_hz: 520.0f32,
+        duration_ms: 140u32,
+        waveform: .Triangle,
+    }
+}
+
+/// Procedural laser sound effect preset.
+pub fn sfx_laser() -> SoundClip {
+    SoundClip {
+        id: SFX_ID_LASER,
+        freq_hz: 880.0f32,
+        duration_ms: 110u32,
+        waveform: .Square,
+    }
+}
+
+/// Procedural impact hit sound effect preset.
+pub fn sfx_hit() -> SoundClip {
+    SoundClip {
+        id: SFX_ID_HIT,
+        freq_hz: 140.0f32,
+        duration_ms: 90u32,
+        waveform: .Square,
+    }
+}
+
+/// Procedural coin pickup sound effect preset.
+pub fn sfx_coin() -> SoundClip {
+    SoundClip {
+        id: SFX_ID_COIN,
+        freq_hz: 987.77f32,
+        duration_ms: 180u32,
+        waveform: .Sine,
+    }
+}
