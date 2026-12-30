@@ -1,0 +1,252 @@
+namespace vein_physics3d
+
+/// Epsilon used for resting ground-contact detection when vertical velocity is zero.
+priv const GROUND_EPS_3D: f32 = 1.0e-4f32
+
+/// Axis-aligned 3D solid obstacle used by `move_and_slide_3d`.
+@derive(Copy, Show)
+pub struct SolidAabb3D {
+    pub center: vein_math.Vec3,
+    pub half_extents: vein_math.Vec3,
+}
+
+/// Result returned by `move_and_slide_3d` (`+Y` is up).
+@derive(Copy, Show)
+pub struct MoveSlideResult3D {
+    pub pos: vein_math.Vec3,
+    pub vel: vein_math.Vec3,
+    pub grounded: bool,
+    pub hit_wall: bool,
+    pub hit_ceiling: bool,
+}
+
+priv fn c3d_vec3_finite(v: vein_math.Vec3) -> bool {
+    std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+}
+
+priv fn c3d_valid_solid(s: SolidAabb3D) -> bool {
+    c3d_vec3_finite(s.center)
+        && c3d_vec3_finite(s.half_extents)
+        && s.half_extents.x >= 0.0f32
+        && s.half_extents.y >= 0.0f32
+        && s.half_extents.z >= 0.0f32
+}
+
+priv fn c3d_strict_overlap(
+    px: f32,
+    py: f32,
+    pz: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    s: SolidAabb3D,
+) -> bool {
+    if !c3d_valid_solid(s) {
+        return false
+    }
+    std.f32.abs(px - s.center.x) < (hx + s.half_extents.x)
+        && std.f32.abs(py - s.center.y) < (hy + s.half_extents.y)
+        && std.f32.abs(pz - s.center.z) < (hz + s.half_extents.z)
+}
+
+priv fn c3d_overlaps_any(
+    px: f32,
+    py: f32,
+    pz: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    solids: Vec<SolidAabb3D>,
+) -> bool {
+    for i in 0..solids.len() {
+        if c3d_strict_overlap(px, py, pz, hx, hy, hz, solids[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Creates a `SolidAabb3D` centered at `center` with `half_extents`.
+pub fn SolidAabb3D.new(center: vein_math.Vec3, half_extents: vein_math.Vec3) -> SolidAabb3D {
+    SolidAabb3D { center, half_extents }
+}
+
+/// Moves an axis-aligned 3D character box by `vel * dt` with axis-separated X/Z/Y collision
+/// resolution against `solid_aabbs` (`+Y` is up).
+///
+/// When starting without strict overlap against any solid, the returned position is guaranteed not
+/// to strictly overlap any valid solid AABB (exact boundary touching counts as non-overlapping).
+/// Assumes per-step displacement is smaller than thin obstacles.
+pub fn move_and_slide_3d(
+    pos: vein_math.Vec3,
+    half_extents: vein_math.Vec3,
+    vel: vein_math.Vec3,
+    dt: f32,
+    solid_aabbs: Vec<SolidAabb3D>,
+) -> MoveSlideResult3D {
+    if !c3d_vec3_finite(pos)
+        || !c3d_vec3_finite(half_extents)
+        || !c3d_vec3_finite(vel)
+        || !std.f32.is_finite(dt)
+        || dt <= 0.0f32
+        || half_extents.x < 0.0f32
+        || half_extents.y < 0.0f32
+        || half_extents.z < 0.0f32
+    {
+        return MoveSlideResult3D {
+            pos,
+            vel,
+            grounded: false,
+            hit_wall: false,
+            hit_ceiling: false,
+        }
+    }
+
+    let hx = half_extents.x
+    let hy = half_extents.y
+    let hz = half_extents.z
+    let start_free = !c3d_overlaps_any(pos.x, pos.y, pos.z, hx, hy, hz, solid_aabbs)
+
+    // X-axis sweep and resolve.
+    let nx = pos.x + vel.x * dt
+    let out_vx = vel.x
+    let hit_wall = false
+    if std.f32.is_finite(nx) {
+        for i in 0..solid_aabbs.len() {
+            let s = solid_aabbs[i]
+            if !c3d_strict_overlap(nx, pos.y, pos.z, hx, hy, hz, s) {
+                continue
+            }
+            let sum_x = hx + s.half_extents.x
+            if vel.x > 0.0f32 && pos.x <= s.center.x {
+                let lim = s.center.x - sum_x
+                if lim < nx {
+                    nx = lim
+                }
+                out_vx = 0.0f32
+                hit_wall = true
+            } else if vel.x < 0.0f32 && pos.x >= s.center.x {
+                let lim = s.center.x + sum_x
+                if lim > nx {
+                    nx = lim
+                }
+                out_vx = 0.0f32
+                hit_wall = true
+            }
+        }
+        if start_free && c3d_overlaps_any(nx, pos.y, pos.z, hx, hy, hz, solid_aabbs) {
+            nx = pos.x
+            out_vx = 0.0f32
+            hit_wall = true
+        }
+    } else {
+        nx = pos.x
+        out_vx = 0.0f32
+    }
+
+    // Z-axis sweep and resolve.
+    let nz = pos.z + vel.z * dt
+    let out_vz = vel.z
+    if std.f32.is_finite(nz) {
+        for i in 0..solid_aabbs.len() {
+            let s = solid_aabbs[i]
+            if !c3d_strict_overlap(nx, pos.y, nz, hx, hy, hz, s) {
+                continue
+            }
+            let sum_z = hz + s.half_extents.z
+            if vel.z > 0.0f32 && pos.z <= s.center.z {
+                let lim = s.center.z - sum_z
+                if lim < nz {
+                    nz = lim
+                }
+                out_vz = 0.0f32
+                hit_wall = true
+            } else if vel.z < 0.0f32 && pos.z >= s.center.z {
+                let lim = s.center.z + sum_z
+                if lim > nz {
+                    nz = lim
+                }
+                out_vz = 0.0f32
+                hit_wall = true
+            }
+        }
+        if start_free && c3d_overlaps_any(nx, pos.y, nz, hx, hy, hz, solid_aabbs) {
+            nz = pos.z
+            out_vz = 0.0f32
+            hit_wall = true
+        }
+    } else {
+        nz = pos.z
+        out_vz = 0.0f32
+    }
+
+    // Y-axis sweep and resolve (`+Y` up: falling is `vel.y < 0`).
+    let ny = pos.y + vel.y * dt
+    let out_vy = vel.y
+    let grounded = false
+    let hit_ceiling = false
+    if std.f32.is_finite(ny) {
+        for i in 0..solid_aabbs.len() {
+            let s = solid_aabbs[i]
+            if !c3d_strict_overlap(nx, ny, nz, hx, hy, hz, s) {
+                continue
+            }
+            let sum_y = hy + s.half_extents.y
+            if vel.y < 0.0f32 && pos.y >= s.center.y {
+                let lim = s.center.y + sum_y
+                if lim > ny {
+                    ny = lim
+                }
+                out_vy = 0.0f32
+                grounded = true
+            } else if vel.y > 0.0f32 && pos.y <= s.center.y {
+                let lim = s.center.y - sum_y
+                if lim < ny {
+                    ny = lim
+                }
+                out_vy = 0.0f32
+                hit_ceiling = true
+            }
+        }
+        if start_free && c3d_overlaps_any(nx, ny, nz, hx, hy, hz, solid_aabbs) {
+            ny = pos.y
+            out_vy = 0.0f32
+            if vel.y < 0.0f32 {
+                grounded = true
+            } else if vel.y > 0.0f32 {
+                hit_ceiling = true
+            }
+        }
+    } else {
+        ny = pos.y
+        out_vy = 0.0f32
+    }
+
+    // Detect resting floor contact when vertical velocity is zero.
+    if !grounded && out_vy <= 0.0f32 {
+        for i in 0..solid_aabbs.len() {
+            let s = solid_aabbs[i]
+            if !c3d_valid_solid(s) {
+                continue
+            }
+            let ov_x = std.f32.abs(nx - s.center.x) < (hx + s.half_extents.x)
+            let ov_z = std.f32.abs(nz - s.center.z) < (hz + s.half_extents.z)
+            if ov_x && ov_z {
+                let floor_top = s.center.y + s.half_extents.y
+                let char_bottom = ny - hy
+                if std.f32.abs(char_bottom - floor_top) <= GROUND_EPS_3D {
+                    grounded = true
+                    break
+                }
+            }
+        }
+    }
+
+    MoveSlideResult3D {
+        pos: vein_math.vec3(nx, ny, nz),
+        vel: vein_math.vec3(out_vx, out_vy, out_vz),
+        grounded,
+        hit_wall,
+        hit_ceiling,
+    }
+}

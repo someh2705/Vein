@@ -1,0 +1,132 @@
+namespace vein_physics3d
+
+priv fn c3d_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "move_and_slide_3d lands on floor detects resting ground and hits ceiling" {
+    let solids = Vec.new<SolidAabb3D>()
+    // Floor top at y = 0; ceiling bottom at y = 5.
+    solids.push(SolidAabb3D.new(vein_math.vec3(0.0f32, -1.0f32, 0.0f32), vein_math.vec3(10.0f32, 1.0f32, 10.0f32)))
+    solids.push(SolidAabb3D.new(vein_math.vec3(0.0f32, 6.0f32, 0.0f32), vein_math.vec3(10.0f32, 1.0f32, 10.0f32)))
+
+    let half = vein_math.vec3(0.5f32, 1.0f32, 0.5f32)
+    let landed = move_and_slide_3d(
+        vein_math.vec3(0.0f32, 1.5f32, 0.0f32),
+        half,
+        vein_math.vec3(4.0f32, -10.0f32, -3.0f32),
+        0.1f32,
+        solids,
+    )
+    assert landed.grounded
+    assert !landed.hit_wall
+    assert !landed.hit_ceiling
+    assert c3d_approx(landed.pos.x, 0.4f32, 1.0e-5f32)
+    assert c3d_approx(landed.pos.y, 1.0f32, 1.0e-5f32)
+    assert c3d_approx(landed.pos.z, -0.3f32, 1.0e-5f32)
+    assert c3d_approx(landed.vel.x, 4.0f32, 1.0e-5f32)
+    assert c3d_approx(landed.vel.y, 0.0f32, 0.0f32)
+    assert c3d_approx(landed.vel.z, -3.0f32, 1.0e-5f32)
+
+    // Resting still on floor stays grounded.
+    let rest = move_and_slide_3d(
+        landed.pos,
+        half,
+        vein_math.vec3(0.0f32, 0.0f32, 0.0f32),
+        0.016f32,
+        solids,
+    )
+    assert rest.grounded
+
+    // Jump into ceiling stops at y = 4.0.
+    let bonk = move_and_slide_3d(
+        vein_math.vec3(0.0f32, 3.5f32, 0.0f32),
+        half,
+        vein_math.vec3(1.0f32, 10.0f32, 2.0f32),
+        0.1f32,
+        solids,
+    )
+    assert bonk.hit_ceiling
+    assert !bonk.grounded
+    assert c3d_approx(bonk.pos.y, 4.0f32, 1.0e-5f32)
+    assert c3d_approx(bonk.vel.y, 0.0f32, 0.0f32)
+}
+
+test "move_and_slide_3d slides along X and Z walls independently" {
+    let solids = Vec.new<SolidAabb3D>()
+    // Right wall at x = 2..4.
+    solids.push(SolidAabb3D.new(vein_math.vec3(3.0f32, 0.0f32, 0.0f32), vein_math.vec3(1.0f32, 5.0f32, 10.0f32)))
+    // Back wall at z = -4..-2.
+    solids.push(SolidAabb3D.new(vein_math.vec3(0.0f32, 0.0f32, -3.0f32), vein_math.vec3(10.0f32, 5.0f32, 1.0f32)))
+
+    let half = vein_math.vec3(0.5f32, 0.5f32, 0.5f32)
+    let res = move_and_slide_3d(
+        vein_math.vec3(1.0f32, 0.0f32, -1.0f32),
+        half,
+        vein_math.vec3(10.0f32, -5.0f32, -10.0f32),
+        0.1f32,
+        solids,
+    )
+    assert res.hit_wall
+    assert !res.grounded
+    assert c3d_approx(res.pos.x, 1.5f32, 1.0e-5f32)
+    assert c3d_approx(res.pos.y, -0.5f32, 1.0e-5f32)
+    assert c3d_approx(res.pos.z, -1.5f32, 1.0e-5f32)
+    assert c3d_approx(res.vel.x, 0.0f32, 0.0f32)
+    assert c3d_approx(res.vel.y, -5.0f32, 1.0e-5f32)
+    assert c3d_approx(res.vel.z, 0.0f32, 0.0f32)
+}
+
+test "prop move_and_slide_3d never ends overlapping solids when starting free" (seed: u64, mut random: std.Tape) {
+    let half = vein_math.vec3(
+        random.uint_span(1, 5).to_f32() * 0.25f32,
+        random.uint_span(1, 5).to_f32() * 0.25f32,
+        random.uint_span(1, 5).to_f32() * 0.25f32,
+    )
+    let pos = vein_math.vec3(
+        random.int_span(-16, 16).to_f32() * 0.5f32,
+        random.int_span(-16, 16).to_f32() * 0.5f32,
+        random.int_span(-16, 16).to_f32() * 0.5f32,
+    )
+
+    let solids = Vec.new<SolidAabb3D>()
+    let count = random.uint_span(1, 8)
+    for _ in 0..count {
+        let cand = SolidAabb3D.new(
+            vein_math.vec3(
+                random.int_span(-20, 20).to_f32() * 0.5f32,
+                random.int_span(-20, 20).to_f32() * 0.5f32,
+                random.int_span(-20, 20).to_f32() * 0.5f32,
+            ),
+            vein_math.vec3(
+                random.uint_span(1, 6).to_f32() * 0.5f32,
+                random.uint_span(1, 6).to_f32() * 0.5f32,
+                random.uint_span(1, 6).to_f32() * 0.5f32,
+            ),
+        )
+        let ov_x = std.f32.abs(pos.x - cand.center.x) < (half.x + cand.half_extents.x)
+        let ov_y = std.f32.abs(pos.y - cand.center.y) < (half.y + cand.half_extents.y)
+        let ov_z = std.f32.abs(pos.z - cand.center.z) < (half.z + cand.half_extents.z)
+        if !(ov_x && ov_y && ov_z) {
+            solids.push(cand)
+        }
+    }
+
+    let vel = vein_math.vec3(
+        random.int_span(-24, 24).to_f32() * 0.25f32,
+        random.int_span(-24, 24).to_f32() * 0.25f32,
+        random.int_span(-24, 24).to_f32() * 0.25f32,
+    )
+    let dt = random.uint_span(1, 5).to_f32() * 0.05f32
+    let res = move_and_slide_3d(pos, half, vel, dt, solids)
+
+    assert std.f32.is_finite(res.pos.x) && std.f32.is_finite(res.pos.y) && std.f32.is_finite(res.pos.z)
+    assert std.f32.is_finite(res.vel.x) && std.f32.is_finite(res.vel.y) && std.f32.is_finite(res.vel.z)
+    for i in 0..solids.len() {
+        let s = solids[i]
+        let ov_x = std.f32.abs(res.pos.x - s.center.x) < (half.x + s.half_extents.x)
+        let ov_y = std.f32.abs(res.pos.y - s.center.y) < (half.y + s.half_extents.y)
+        let ov_z = std.f32.abs(res.pos.z - s.center.z) < (half.z + s.half_extents.z)
+        assert !(ov_x && ov_y && ov_z)
+    }
+}
