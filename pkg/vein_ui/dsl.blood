@@ -1,0 +1,183 @@
+namespace vein_ui
+
+/// Completed UI tree paired with its guaranteed-live root node key.
+pub struct BuiltUi {
+    pub tree: UiTree,
+    pub root: std.SlotMap.Key<UiNode>,
+}
+
+/// Declarative, stack-based fluent builder for constructing `UiTree` hierarchies
+/// without manual parent-key or node-ID wiring.
+///
+/// Container methods (`column`, `row`, `panel`) push onto the internal parent stack;
+/// `end` pops back to the enclosing container. Leaf widgets (`label`, `button`, `bar`)
+/// attach to the current container using balanced `flex_grow` weights so computed
+/// layouts stay non-overlapping and clean under `audit_layout`.
+pub struct UiBuilder {
+    priv tree: UiTree,
+    priv root: Option<std.SlotMap.Key<UiNode>>,
+    priv stack: Vec<std.SlotMap.Key<UiNode>>,
+    priv next_id: u64,
+}
+
+/// Returns `v` when finite and positive, otherwise `0.0`.
+priv fn dsl_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 { v } else { 0.0f32 }
+}
+
+/// Clamps `v` into `[0.0, 1.0]`, treating `NaN` and negative values as `0.0`.
+priv fn dsl_clamp_unit(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || v <= 0.0f32 {
+        return 0.0f32
+    }
+    if v >= 1.0f32 {
+        return 1.0f32
+    }
+    v
+}
+
+/// Allocates the next unique node ID within `b`.
+priv fn dsl_alloc_id(mut b: UiBuilder) -> u64 {
+    let id = b.next_id
+    b.next_id = b.next_id + 1u64
+    id
+}
+
+/// Inserts a node under the current container (or as root if none exists yet) and returns its key.
+priv fn dsl_insert(
+    mut b: UiBuilder,
+    text: str,
+    dir: UiDirection,
+    padding: f32,
+    gap: f32,
+    flex_grow: f32,
+) -> std.SlotMap.Key<UiNode> {
+    let id = dsl_alloc_id(mut b)
+    let pad = dsl_nonneg(padding)
+    let g = dsl_nonneg(gap)
+    let n = b.stack.len()
+    let parent_opt: Option<std.SlotMap.Key<UiNode>> = if n > 0u64 {
+        .Some(b.stack[n - 1u64])
+    } else {
+        b.root
+    }
+    match parent_opt {
+        .Some(pk) => {
+            match b.tree.add_child(pk, id, text, dir, 0.0f32, 0.0f32, pad, g, flex_grow) {
+                .Some(ck) => ck,
+                .None => {
+                    let rk = b.tree.add_root(id, text, dir, 0.0f32, 0.0f32, pad, g, flex_grow)
+                    b.root = .Some(rk)
+                    rk
+                },
+            }
+        },
+        .None => {
+            let rk = b.tree.add_root(id, text, dir, 0.0f32, 0.0f32, pad, g, flex_grow)
+            b.root = .Some(rk)
+            rk
+        },
+    }
+}
+
+/// Creates an empty `UiBuilder`.
+pub fn UiBuilder.new() -> UiBuilder {
+    UiBuilder {
+        tree: UiTree.new(),
+        root: .None,
+        stack: Vec.new<std.SlotMap.Key<UiNode>>(),
+        next_id: 1u64,
+    }
+}
+
+/// Opens a container panel with explicit layout direction, padding, and child gap.
+pub fn UiBuilder.panel(
+    move b: UiBuilder,
+    label: str,
+    dir: UiDirection,
+    padding: f32,
+    gap: f32,
+) -> UiBuilder {
+    let key = dsl_insert(mut b, label, dir, padding, gap, 1.0f32)
+    b.stack.push(key)
+    b
+}
+
+/// Opens a vertical `Column` container with `padding` and child `gap`.
+pub fn UiBuilder.column(
+    move b: UiBuilder,
+    label: str,
+    padding: f32,
+    gap: f32,
+) -> UiBuilder {
+    (move b).panel(label, .Column, padding, gap)
+}
+
+/// Opens a horizontal `Row` container with `padding` and child `gap`.
+pub fn UiBuilder.row(
+    move b: UiBuilder,
+    label: str,
+    padding: f32,
+    gap: f32,
+) -> UiBuilder {
+    (move b).panel(label, .Row, padding, gap)
+}
+
+/// Closes the current container panel and returns to its parent. No-op at top level.
+pub fn UiBuilder.end(move b: UiBuilder) -> UiBuilder {
+    if b.stack.is_empty() {
+        return b
+    }
+    try {
+        let _ = b.stack.pop()?
+    } catch {
+        std.NotFound { .. } => return b,
+    }
+    b
+}
+
+/// Appends a text label leaf node to the current container.
+pub fn UiBuilder.label(move b: UiBuilder, text: str) -> UiBuilder {
+    let _ = dsl_insert(mut b, text, .Row, 0.0f32, 0.0f32, 1.0f32)
+    b
+}
+
+/// Appends a button leaf node to the current container.
+pub fn UiBuilder.button(move b: UiBuilder, text: str) -> UiBuilder {
+    let _ = dsl_insert(mut b, text, .Row, 0.0f32, 0.0f32, 1.0f32)
+    b
+}
+
+/// Appends a progress bar row filled to `clamp(ratio, 0.0, 1.0)`.
+///
+/// Full (`>= 1.0`) and empty (`<= 0.0`) bars avoid emitting zero-width sibling nodes so
+/// computed layouts remain clean under `audit_layout`.
+pub fn UiBuilder.bar(move b: UiBuilder, label: str, ratio: f32) -> UiBuilder {
+    let r = dsl_clamp_unit(ratio)
+    let track_key = dsl_insert(mut b, label, .Row, 0.0f32, 0.0f32, 1.0f32)
+    if r >= 1.0f32 {
+        let fill_id = dsl_alloc_id(mut b)
+        let _ = b.tree.add_child(track_key, fill_id, "${label}:fill", .Row, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+    } else if r > 0.0f32 {
+        let fill_id = dsl_alloc_id(mut b)
+        let rest_id = dsl_alloc_id(mut b)
+        let _ = b.tree.add_child(track_key, fill_id, "${label}:fill", .Row, 0.0f32, 0.0f32, 0.0f32, 0.0f32, r)
+        let _ = b.tree.add_child(track_key, rest_id, "${label}:rest", .Row, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32 - r)
+    }
+    b
+}
+
+/// Finalizes the builder into a `BuiltUi` containing the `UiTree` and a guaranteed-live root key.
+pub fn UiBuilder.build(move b: UiBuilder) -> BuiltUi {
+    let root_key = match b.root {
+        .Some(rk) => rk,
+        .None => {
+            let id = dsl_alloc_id(mut b)
+            b.tree.add_root(id, "root", .Column, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        },
+    }
+    BuiltUi {
+        tree: move b.tree,
+        root: root_key,
+    }
+}

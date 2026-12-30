@@ -1,0 +1,98 @@
+namespace vein_ui
+
+test "ui_builder fluent hud layout builds clean tree with zero audit issues" {
+    let ui = UiBuilder.new()
+        .column("hud", 16.0f32, 8.0f32)
+            .label("VEIN ARENA")
+            .row("bars", 4.0f32, 8.0f32)
+                .bar("hp", 0.75f32)
+                .bar("mp", 0.4f32)
+                .bar("empty", 0.0f32)
+                .bar("full", 1.0f32)
+            .end()
+            .button("PLAY")
+        .end()
+        .build()
+
+    // hud(1) + title(1) + bars(1) + hp(track+fill+rest=3) + mp(3) + empty(1) + full(2) + button(1) = 13.
+    assert ui.tree.len() == 13u64
+    let layout = compute_layout(ui.tree, ui.root, 1280.0f32, 720.0f32)
+    let report = audit_layout(layout)
+    assert report.is_clean()
+    assert report.node_count == 13u64
+}
+
+test "ui_builder empty and extra end calls still return valid clean root" {
+    let empty_ui = UiBuilder.new().end().end().build()
+    assert empty_ui.tree.len() == 1u64
+    let empty_layout = compute_layout(empty_ui.tree, empty_ui.root, 640.0f32, 480.0f32)
+    assert audit_layout(empty_layout).is_clean()
+
+    // Calling panel after extra end attaches under existing root (no orphans).
+    let ui = UiBuilder.new()
+        .column("top", 8.0f32, 4.0f32)
+            .label("a")
+        .end()
+        .end()
+        .row("nested_under_root", 4.0f32, 4.0f32)
+            .button("ok")
+        .end()
+        .build()
+    assert ui.tree.len() == 4u64
+    let layout = compute_layout(ui.tree, ui.root, 800.0f32, 600.0f32)
+    assert audit_layout(layout).is_clean()
+}
+
+test "ui_builder panel supports explicit direction and sanitizes negative spacing and bar ratios" {
+    let ui = UiBuilder.new()
+        .panel("main", .Row, -10.0f32, -5.0f32)
+            .bar("neg", -2.0f32)
+            .bar("nan", std.f32.NAN)
+            .bar("over", 99.0f32)
+            .button("go")
+        .end()
+        .build()
+    // main(1) + neg(1) + nan(1) + over(2) + go(1) = 6.
+    assert ui.tree.len() == 6u64
+    let layout = compute_layout(ui.tree, ui.root, 640.0f32, 200.0f32)
+    assert audit_layout(layout).is_clean()
+}
+
+test "prop ui_builder random nested trees always pass audit_layout" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let b = UiBuilder.new().column("root", 4.0f32, 2.0f32)
+    let sections = random.uint_span(1u64, 4u64)
+    for s in 0u64..sections {
+        let dir = if random.uint_span(0u64, 1u64) == 0u64 { UiDirection.Row } else { UiDirection.Column }
+        b = (move b).panel("sec_${s}", dir, 2.0f32, 2.0f32)
+        let widgets = random.uint_span(1u64, 4u64)
+        for w in 0u64..widgets {
+            let kind = random.uint_span(0u64, 2u64)
+            if kind == 0u64 {
+                b = (move b).label("lbl_${s}_${w}")
+            } else if kind == 1u64 {
+                b = (move b).button("btn_${s}_${w}")
+            } else {
+                // Keep non-degenerate ratios in [0.05, 0.95] plus exact 0.0 / 1.0 endpoints.
+                let bucket = random.uint_span(0u64, 4u64)
+                let ratio = if bucket == 0u64 {
+                    0.0f32
+                } else if bucket == 1u64 {
+                    1.0f32
+                } else {
+                    random.uint_span(5u64, 95u64).to_f32() * 0.01f32
+                }
+                b = (move b).bar("bar_${s}_${w}", ratio)
+            }
+        }
+        b = (move b).end()
+    }
+    let ui = (move b).build()
+    let layout = compute_layout(ui.tree, ui.root, 1280.0f32, 720.0f32)
+    let report = audit_layout(layout)
+    assert report.node_count == ui.tree.len()
+    assert report.is_clean()
+    let _ = seed
+}
