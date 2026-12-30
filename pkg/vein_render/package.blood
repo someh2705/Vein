@@ -1,0 +1,11 @@
+/// vein_render: Pure 2D camera, z-sorted DrawList, HeadlessRenderBackend, and SvgSnapshotBackend.
+Package {
+    name: "vein_render"
+    version: "0.5.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+    ]
+}

@@ -1,0 +1,230 @@
+namespace vein_render
+
+/// Summary statistics emitted by `render_headless` for pixel-free frame assertions.
+@derive(Copy, Eq, Show)
+pub struct HeadlessFrameStats {
+    pub draw_calls: u64,
+    pub rect_count: u64,
+    pub circle_count: u64,
+    pub line_count: u64,
+    pub label_count: u64,
+    pub frame_hash: u64,
+}
+
+/// Evaluates `dl` without a GPU or window and returns per-primitive counts and `frame_hash`.
+pub fn render_headless(dl: DrawList) -> HeadlessFrameStats {
+    let cmds = dl.commands_view()
+    let draw_calls: u64 = 0u64
+    let rect_count: u64 = 0u64
+    let circle_count: u64 = 0u64
+    let line_count: u64 = 0u64
+    let label_count: u64 = 0u64
+    for i in 0..cmds.len() {
+        draw_calls = draw_calls + 1u64
+        match cmds[i].kind {
+            .Clear { .. } => {},
+            .Rect { .. } => {
+                rect_count = rect_count + 1u64
+            },
+            .Circle { .. } => {
+                circle_count = circle_count + 1u64
+            },
+            .Line { .. } => {
+                line_count = line_count + 1u64
+            },
+            .Text { .. } => {
+                label_count = label_count + 1u64
+            },
+        }
+    }
+    HeadlessFrameStats {
+        draw_calls,
+        rect_count,
+        circle_count,
+        line_count,
+        label_count,
+        frame_hash: dl.frame_hash(),
+    }
+}
+
+/// Escapes `&`, `<`, `>`, `"`, and `'` for safe embedding inside XML/SVG text and attributes.
+pub fn escape_xml(s: str) -> str {
+    let n = std.text.len(s)
+    let out = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        let b = std.text.byte(s, i)
+        if b == 38u8 {
+            out.push_str("&amp;")
+        } else if b == 60u8 {
+            out.push_str("&lt;")
+        } else if b == 62u8 {
+            out.push_str("&gt;")
+        } else if b == 34u8 {
+            out.push_str("&quot;")
+        } else if b == 39u8 {
+            out.push_str("&apos;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Appends a finite, trimmed decimal representation of `v` (avoiding `-0` and `NaN`).
+priv fn push_f32_attr(mut out: std.bytes.Bytes, v: f32) {
+    if !std.f32.is_finite(v) {
+        out.push_str("0")
+        return
+    }
+    let clean = if v == 0.0f32 { 0.0f32 } else { v }
+    let tmp = ""
+    std.text.push_f64_trimmed(mut tmp, clean.to_f64(), 2u8)
+    out.push_str(tmp)
+}
+
+/// Appends `data-entity="<raw>" data-layer="<layer>"` attributes to `out`.
+priv fn push_meta_attrs(mut out: std.bytes.Bytes, entity_raw: u64, layer: i32) {
+    out.push_str(" data-entity=\"")
+    out.push_u64(entity_raw)
+    out.push_str("\" data-layer=\"")
+    out.push_i64(layer.to_i64())
+    out.push_byte(34u8)
+}
+
+/// Appends an optional SVG opacity attribute when `alpha < 255`.
+priv fn push_opacity_attr(mut out: std.bytes.Bytes, attr_name: str, alpha: u8) {
+    if alpha >= 255u8 {
+        return
+    }
+    out.push_str(" ")
+    out.push_str(attr_name)
+    out.push_str("=\"")
+    let op = alpha.to_f32() / 255.0f32
+    let tmp = ""
+    std.text.push_f64_trimmed(mut tmp, op.to_f64(), 3u8)
+    out.push_str(tmp)
+    out.push_byte(34u8)
+}
+
+/// Renders `dl` through `cam` into a standalone SVG snapshot string.
+///
+/// Commands are emitted in deterministic ascending layer order (preserving insertion
+/// order within each layer) without mutating `dl`. Every element carries
+/// `data-entity="<raw>"` and `data-layer="<layer>"` attributes for structural
+/// inspection, world coordinates are projected via `cam.world_to_screen`, radii/sizes
+/// are scaled by `cam.zoom`, and text labels are XML-escaped.
+pub fn render_svg(dl: DrawList, cam: Camera2D) -> str {
+    let cmds = dl.commands_view()
+    let order = sorted_command_indices(cmds)
+    let z = sanitize_zoom(cam.zoom)
+    let vw = if cam.viewport_w > 0.0f32 { cam.viewport_w } else { 0.0f32 }
+    let vh = if cam.viewport_h > 0.0f32 { cam.viewport_h } else { 0.0f32 }
+
+    let out = std.bytes.Bytes.with_capacity(256u64 + cmds.len() * 96u64)
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
+    push_f32_attr(mut out, vw)
+    out.push_str("\" height=\"")
+    push_f32_attr(mut out, vh)
+    out.push_str("\" viewBox=\"0 0 ")
+    push_f32_attr(mut out, vw)
+    out.push_str(" ")
+    push_f32_attr(mut out, vh)
+    out.push_str("\">\n")
+
+    for i in 0..order.len() {
+        let cmd = cmds[order[i]]
+        match cmd.kind {
+            .Clear { color } => {
+                out.push_str("  <rect x=\"0\" y=\"0\" width=\"")
+                push_f32_attr(mut out, vw)
+                out.push_str("\" height=\"")
+                push_f32_attr(mut out, vh)
+                out.push_str("\" fill=\"")
+                out.push_str(color.to_hex())
+                out.push_byte(34u8)
+                push_opacity_attr(mut out, "fill-opacity", color.a)
+                push_meta_attrs(mut out, cmd.entity_raw, cmd.layer)
+                out.push_str("/>\n")
+            },
+            .Rect { x, y, w, h, fill } => {
+                let (sx1, sy1) = cam.world_to_screen(x, y)
+                let (sx2, sy2) = cam.world_to_screen(x + w, y + h)
+                let left = std.f32.min(sx1, sx2)
+                let top = std.f32.min(sy1, sy2)
+                let sw = std.f32.abs(sx2 - sx1)
+                let sh = std.f32.abs(sy2 - sy1)
+                out.push_str("  <rect x=\"")
+                push_f32_attr(mut out, left)
+                out.push_str("\" y=\"")
+                push_f32_attr(mut out, top)
+                out.push_str("\" width=\"")
+                push_f32_attr(mut out, sw)
+                out.push_str("\" height=\"")
+                push_f32_attr(mut out, sh)
+                out.push_str("\" fill=\"")
+                out.push_str(fill.to_hex())
+                out.push_byte(34u8)
+                push_opacity_attr(mut out, "fill-opacity", fill.a)
+                push_meta_attrs(mut out, cmd.entity_raw, cmd.layer)
+                out.push_str("/>\n")
+            },
+            .Circle { x, y, r, fill } => {
+                let (cx, cy) = cam.world_to_screen(x, y)
+                let sr = std.f32.max(0.0f32, r * z)
+                out.push_str("  <circle cx=\"")
+                push_f32_attr(mut out, cx)
+                out.push_str("\" cy=\"")
+                push_f32_attr(mut out, cy)
+                out.push_str("\" r=\"")
+                push_f32_attr(mut out, sr)
+                out.push_str("\" fill=\"")
+                out.push_str(fill.to_hex())
+                out.push_byte(34u8)
+                push_opacity_attr(mut out, "fill-opacity", fill.a)
+                push_meta_attrs(mut out, cmd.entity_raw, cmd.layer)
+                out.push_str("/>\n")
+            },
+            .Line { x1, y1, x2, y2, color, width } => {
+                let (sx1, sy1) = cam.world_to_screen(x1, y1)
+                let (sx2, sy2) = cam.world_to_screen(x2, y2)
+                let sw = std.f32.max(0.0f32, width * z)
+                out.push_str("  <line x1=\"")
+                push_f32_attr(mut out, sx1)
+                out.push_str("\" y1=\"")
+                push_f32_attr(mut out, sy1)
+                out.push_str("\" x2=\"")
+                push_f32_attr(mut out, sx2)
+                out.push_str("\" y2=\"")
+                push_f32_attr(mut out, sy2)
+                out.push_str("\" stroke=\"")
+                out.push_str(color.to_hex())
+                out.push_str("\" stroke-width=\"")
+                push_f32_attr(mut out, sw)
+                out.push_byte(34u8)
+                push_opacity_attr(mut out, "stroke-opacity", color.a)
+                push_meta_attrs(mut out, cmd.entity_raw, cmd.layer)
+                out.push_str("/>\n")
+            },
+            .Text { x, y, size, color } => {
+                let (tx, ty) = cam.world_to_screen(x, y)
+                let ss = std.f32.max(0.0f32, size * z)
+                out.push_str("  <text x=\"")
+                push_f32_attr(mut out, tx)
+                out.push_str("\" y=\"")
+                push_f32_attr(mut out, ty)
+                out.push_str("\" font-size=\"")
+                push_f32_attr(mut out, ss)
+                out.push_str("\" fill=\"")
+                out.push_str(color.to_hex())
+                out.push_byte(34u8)
+                push_opacity_attr(mut out, "fill-opacity", color.a)
+                push_meta_attrs(mut out, cmd.entity_raw, cmd.layer)
+                out.push_str(">")
+                out.push_str(escape_xml(cmd.label))
+                out.push_str("</text>\n")
+            },
+        }
+    }
+    out.push_str("</svg>\n")
+    out.into_str_lossy()
+}

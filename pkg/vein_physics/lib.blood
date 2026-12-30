@@ -1,0 +1,9 @@
+namespace vein_physics
+
+// Modules in this namespace:
+// - body.blood: RigidBody2D (SoA), step_physics_soa, Collider2D, PhysicsBody
+// - spatial.blood: SpatialHash2D broadphase grid with deterministic sorted queries
+// - collision.blood: Contact2D, PhysicsError, narrowphase, impulse solver, raycast_2d
+
+/// Version string for vein_physics.
+pub fn version() -> str { "0.5.0" }

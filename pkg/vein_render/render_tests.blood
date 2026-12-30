@@ -1,0 +1,216 @@
+namespace vein_render
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "version string" {
+    assert version() == "0.5.0"
+}
+
+test "color constructors and to_hex formatting" {
+    assert Color.white().to_hex() == "#ffffff"
+    assert Color.black().to_hex() == "#000000"
+    assert Color.crimson().to_hex() == "#dc143c"
+    assert Color.slate().to_hex() == "#64748b"
+    assert Color.cyan().to_hex() == "#06b6d4"
+    assert Color.gold().to_hex() == "#eab308"
+    assert Color.emerald().to_hex() == "#10b981"
+    assert Color.transparent() == Color.rgba(0u8, 0u8, 0u8, 0u8)
+    assert Color.transparent().to_hex() == "#000000"
+    assert Color.rgb(1u8, 10u8, 255u8) == Color.rgba(1u8, 10u8, 255u8, 255u8)
+    assert Color.rgb(1u8, 10u8, 255u8).to_hex() == "#010aff"
+}
+
+test "camera2d projection and inverse round-trip" {
+    let cam = Camera2D.new(800.0f32, 600.0f32)
+    assert cam.x == 0.0f32
+    assert cam.y == 0.0f32
+    assert cam.zoom == 1.0f32
+
+    let (ox, oy) = cam.world_to_screen(0.0f32, 0.0f32)
+    assert approx_eq(ox, 400.0f32, 0.001f32)
+    assert approx_eq(oy, 300.0f32, 0.001f32)
+
+    // World +Y up maps to screen -Y (smaller screen y value).
+    let (ux, uy) = cam.world_to_screen(50.0f32, 25.0f32)
+    assert approx_eq(ux, 450.0f32, 0.001f32)
+    assert approx_eq(uy, 275.0f32, 0.001f32)
+
+    cam.with_center(10.0f32, -20.0f32)
+    cam.with_zoom(2.0f32)
+    let (sx, sy) = cam.world_to_screen(25.0f32, 5.0f32)
+    assert approx_eq(sx, 430.0f32, 0.001f32)
+    assert approx_eq(sy, 250.0f32, 0.001f32)
+
+    let (wx, wy) = cam.screen_to_world(sx, sy)
+    assert approx_eq(wx, 25.0f32, 0.001f32)
+    assert approx_eq(wy, 5.0f32, 0.001f32)
+
+    // Zero, negative, NaN, and infinite zoom are clamped safely > 0.
+    cam.with_zoom(0.0f32)
+    assert cam.zoom > 0.0f32
+    cam.with_zoom(-5.0f32)
+    assert cam.zoom > 0.0f32
+    let nan = 0.0f32 / 0.0f32
+    cam.with_zoom(nan)
+    assert std.f32.is_finite(cam.zoom) && cam.zoom > 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    cam.with_zoom(inf)
+    assert std.f32.is_finite(cam.zoom) && cam.zoom > 0.0f32
+}
+
+test "camera2d is_visible_aabb culling" {
+    let cam = Camera2D.new(200.0f32, 100.0f32)
+    // Visible world spans x: [-100, 100], y: [-50, 50].
+    assert cam.is_visible_aabb(0.0f32, 0.0f32, 10.0f32, 10.0f32)
+    assert cam.is_visible_aabb(105.0f32, 0.0f32, 5.0f32, 5.0f32)
+    assert !cam.is_visible_aabb(106.0f32, 0.0f32, 5.0f32, 5.0f32)
+    assert cam.is_visible_aabb(0.0f32, 55.0f32, 5.0f32, 5.0f32)
+    assert !cam.is_visible_aabb(0.0f32, 56.0f32, 5.0f32, 5.0f32)
+
+    // Zooming in halves the visible world span to x: [-50, 50], y: [-25, 25].
+    cam.with_zoom(2.0f32)
+    assert !cam.is_visible_aabb(60.0f32, 0.0f32, 5.0f32, 5.0f32)
+    cam.with_center(60.0f32, 0.0f32)
+    assert cam.is_visible_aabb(60.0f32, 0.0f32, 5.0f32, 5.0f32)
+
+    // Degenerate viewport or negative half-extents are not visible.
+    let bad = Camera2D.new(0.0f32, 100.0f32)
+    assert !bad.is_visible_aabb(0.0f32, 0.0f32, 10.0f32, 10.0f32)
+    assert !cam.is_visible_aabb(60.0f32, 0.0f32, -1.0f32, 5.0f32)
+}
+
+test "draw list sort_by_layer is ascending and stable" {
+    let dl = DrawList.new()
+    assert dl.is_empty()
+    assert dl.len() == 0u64
+
+    dl.push_rect(10u64, 5i32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, Color.crimson())
+    dl.push_circle(20u64, 1i32, 0.0f32, 0.0f32, 4.0f32, Color.cyan())
+    dl.push_rect(30u64, 5i32, 1.0f32, 1.0f32, 10.0f32, 10.0f32, Color.gold())
+    dl.push_clear(Color.black())
+    dl.push_line(40u64, 1i32, 0.0f32, 0.0f32, 5.0f32, 5.0f32, Color.white(), 1.0f32)
+    dl.push_label(50u64, -2i32, 0.0f32, 0.0f32, 12.0f32, Color.emerald(), "bg")
+    dl.push_circle(60u64, 5i32, 2.0f32, 2.0f32, 3.0f32, Color.slate())
+
+    assert !dl.is_empty()
+    assert dl.len() == 7u64
+
+    let hash_before = dl.frame_hash()
+    dl.sort_by_layer()
+    let hash_after = dl.frame_hash()
+    assert hash_before == hash_after
+
+    let cmds = dl.commands_view()
+    assert cmds[0].entity_raw == 0u64
+    assert cmds[0].kind is .Clear { .. }
+    assert cmds[1].entity_raw == 50u64
+    assert cmds[2].entity_raw == 20u64
+    assert cmds[3].entity_raw == 40u64
+    assert cmds[4].entity_raw == 10u64
+    assert cmds[5].entity_raw == 30u64
+    assert cmds[6].entity_raw == 60u64
+
+    dl.clear()
+    assert dl.is_empty()
+    assert dl.len() == 0u64
+}
+
+test "render_headless stats and frame_hash determinism" {
+    let dl = DrawList.new()
+    dl.push_clear(Color.slate())
+    dl.push_rect(1u64, 0i32, 0.0f32, 0.0f32, 20.0f32, 10.0f32, Color.crimson())
+    dl.push_circle(2u64, 2i32, 5.0f32, -5.0f32, 8.0f32, Color.cyan())
+    dl.push_line(3u64, 1i32, -10.0f32, 0.0f32, 10.0f32, 0.0f32, Color.gold(), 2.0f32)
+    dl.push_label(4u64, 3i32, 0.0f32, 12.0f32, 14.0f32, Color.white(), "score")
+
+    let s1 = render_headless(dl)
+    assert s1.draw_calls == 5u64
+    assert s1.rect_count == 1u64
+    assert s1.circle_count == 1u64
+    assert s1.line_count == 1u64
+    assert s1.label_count == 1u64
+
+    // Same commands added in different layer order produce identical frame_hash.
+    let dl2 = DrawList.new()
+    dl2.push_label(4u64, 3i32, 0.0f32, 12.0f32, 14.0f32, Color.white(), "score")
+    dl2.push_circle(2u64, 2i32, 5.0f32, -5.0f32, 8.0f32, Color.cyan())
+    dl2.push_line(3u64, 1i32, -10.0f32, 0.0f32, 10.0f32, 0.0f32, Color.gold(), 2.0f32)
+    dl2.push_rect(1u64, 0i32, -0.0f32, 0.0f32, 20.0f32, 10.0f32, Color.crimson())
+    dl2.push_clear(Color.slate())
+
+    let s2 = render_headless(dl2)
+    assert s1 == s2
+
+    // Changing any field changes the frame_hash.
+    let dl3 = DrawList.new()
+    dl3.push_clear(Color.slate())
+    dl3.push_rect(1u64, 0i32, 0.0f32, 0.0f32, 20.0f32, 10.0f32, Color.crimson())
+    dl3.push_circle(2u64, 2i32, 5.0f32, -5.0f32, 8.0f32, Color.cyan())
+    dl3.push_line(3u64, 1i32, -10.0f32, 0.0f32, 10.0f32, 0.0f32, Color.gold(), 2.0f32)
+    dl3.push_label(4u64, 3i32, 0.0f32, 12.0f32, 14.0f32, Color.white(), "score!")
+    assert dl3.frame_hash() != s1.frame_hash
+}
+
+test "escape_xml escapes all five xml special characters" {
+    assert escape_xml("plain 123") == "plain 123"
+    assert escape_xml("a&b<c>d\"e'f") == "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+    assert escape_xml("") == ""
+}
+
+test "render_svg emits valid standalone svg with metadata and escaping" {
+    let cam = Camera2D.new(400.0f32, 200.0f32)
+    cam.with_zoom(2.0f32)
+
+    let dl = DrawList.new()
+    dl.push_label(99u64, 10i32, 10.0f32, 5.0f32, 8.0f32, Color.white(), "<HP & \"MP\"> 'ok'")
+    dl.push_circle(42u64, 2i32, 0.0f32, 0.0f32, 5.0f32, Color.cyan())
+    dl.push_rect(11u64, 1i32, -10.0f32, -5.0f32, 20.0f32, 10.0f32, Color.rgba(220u8, 20u8, 60u8, 128u8))
+    dl.push_line(77u64, 3i32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, Color.gold(), 1.5f32)
+    dl.push_clear(Color.black())
+
+    let svg = render_svg(dl, cam)
+    assert std.text.starts_with(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"200\" viewBox=\"0 0 400 200\">\n")
+    assert std.text.ends_with(svg, "</svg>\n")
+
+    // Metadata attributes present on every primitive.
+    assert std.text.contains(svg, "data-entity=\"0\"")
+    assert std.text.contains(svg, "data-entity=\"11\" data-layer=\"1\"")
+    assert std.text.contains(svg, "data-entity=\"42\" data-layer=\"2\"")
+    assert std.text.contains(svg, "data-entity=\"77\" data-layer=\"3\"")
+    assert std.text.contains(svg, "data-entity=\"99\" data-layer=\"10\"")
+
+    // Projected coordinates and zoom-scaled sizes:
+    // Rect [-10, 10] x [-5, 5] at zoom 2 -> screen x=180, y=90, width=40, height=20.
+    assert std.text.contains(svg, "<rect x=\"180\" y=\"90\" width=\"40\" height=\"20\" fill=\"#dc143c\" fill-opacity=\"0.502\"")
+    // Circle at (0,0) r=5 zoom=2 -> cx=200, cy=100, r=10.
+    assert std.text.contains(svg, "<circle cx=\"200\" cy=\"100\" r=\"10\" fill=\"#06b6d4\"")
+    // Line (0,0) -> (10,10) width=1.5 zoom=2 -> (200,100) -> (220,80) stroke-width=3.
+    assert std.text.contains(svg, "<line x1=\"200\" y1=\"100\" x2=\"220\" y2=\"80\" stroke=\"#eab308\" stroke-width=\"3\"")
+    // Text escaped and font-size scaled: 8 * 2 = 16.
+    assert std.text.contains(svg, "<text x=\"220\" y=\"90\" font-size=\"16\" fill=\"#ffffff\" data-entity=\"99\" data-layer=\"10\">&lt;HP &amp; &quot;MP&quot;&gt; &apos;ok&apos;</text>")
+}
+
+test "prop camera2d world_to_screen and screen_to_world round-trip" (seed: u64, mut random: std.Tape) {
+    let vw = random.uint_span(64, 4096).to_f32()
+    let vh = random.uint_span(64, 4096).to_f32()
+    let cx = random.int_span(-5000, 5000).to_f32() * 0.25f32
+    let cy = random.int_span(-5000, 5000).to_f32() * 0.25f32
+    let zoom = random.uint_span(1, 400).to_f32() * 0.05f32
+
+    let cam = Camera2D.new(vw, vh)
+    cam.with_center(cx, cy)
+    cam.with_zoom(zoom)
+
+    let samples = random.uint_span(4, 24)
+    for _ in 0..samples {
+        let wx = random.int_span(-10000, 10000).to_f32() * 0.1f32
+        let wy = random.int_span(-10000, 10000).to_f32() * 0.1f32
+        let (sx, sy) = cam.world_to_screen(wx, wy)
+        let (rx, ry) = cam.screen_to_world(sx, sy)
+        assert approx_eq(rx, wx, 0.05f32)
+        assert approx_eq(ry, wy, 0.05f32)
+    }
+    let _ = seed
+}
