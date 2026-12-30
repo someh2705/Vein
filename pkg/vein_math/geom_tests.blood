@@ -1,0 +1,301 @@
+namespace vein_math
+
+priv fn geom_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn geom_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    raw.to_f32() * scale
+}
+
+priv fn geom_draw_vec2(mut t: std.Tape) -> Vec2 {
+    Vec2.new(
+        geom_draw_f32(mut t, -1000, 1000, 0.01f32),
+        geom_draw_f32(mut t, -1000, 1000, 0.01f32),
+    )
+}
+
+priv fn geom_draw_vec3(mut t: std.Tape) -> Vec3 {
+    Vec3.new(
+        geom_draw_f32(mut t, -1000, 1000, 0.01f32),
+        geom_draw_f32(mut t, -1000, 1000, 0.01f32),
+        geom_draw_f32(mut t, -1000, 1000, 0.01f32),
+    )
+}
+
+test "rect2 center size expand contains intersects" {
+    let r = Rect2.from_center_half(Vec2.new(2.0f32, 3.0f32), Vec2.new(4.0f32, 2.0f32))
+    assert r.min.approx_eq(Vec2.new(-2.0f32, 1.0f32), DEFAULT_EPSILON)
+    assert r.max.approx_eq(Vec2.new(6.0f32, 5.0f32), DEFAULT_EPSILON)
+    assert r.center().approx_eq(Vec2.new(2.0f32, 3.0f32), DEFAULT_EPSILON)
+    assert r.size().approx_eq(Vec2.new(8.0f32, 4.0f32), DEFAULT_EPSILON)
+
+    assert r.contains_point(Vec2.new(2.0f32, 3.0f32))
+    assert r.contains_point(Vec2.new(-2.0f32, 1.0f32))
+    assert r.contains_point(Vec2.new(6.0f32, 5.0f32))
+    assert !r.contains_point(Vec2.new(6.1f32, 3.0f32))
+    assert !r.contains_point(Vec2.new(2.0f32, 0.9f32))
+
+    let grown = r.expand(1.0f32)
+    assert grown.min.approx_eq(Vec2.new(-3.0f32, 0.0f32), DEFAULT_EPSILON)
+    assert grown.max.approx_eq(Vec2.new(7.0f32, 6.0f32), DEFAULT_EPSILON)
+
+    let overlap = Rect2.from_center_half(Vec2.new(6.0f32, 5.0f32), Vec2.new(1.0f32, 1.0f32))
+    let touching = Rect2 { min: Vec2.new(6.0f32, 1.0f32), max: Vec2.new(8.0f32, 5.0f32) }
+    let disjoint = Rect2 { min: Vec2.new(7.0f32, 1.0f32), max: Vec2.new(9.0f32, 5.0f32) }
+    assert r.intersects(overlap)
+    assert r.intersects(touching)
+    assert !r.intersects(disjoint)
+
+    // Negative half extents fold with abs
+    let folded = Rect2.from_center_half(Vec2.new(1.0f32, 1.0f32), Vec2.new(-2.0f32, -3.0f32))
+    assert folded.min.approx_eq(Vec2.new(-1.0f32, -2.0f32), DEFAULT_EPSILON)
+    assert folded.max.approx_eq(Vec2.new(3.0f32, 4.0f32), DEFAULT_EPSILON)
+}
+
+test "circle2 contains and intersections" {
+    let c1 = Circle2.new(Vec2.new(0.0f32, 0.0f32), 2.0f32)
+    let c_touch = Circle2.new(Vec2.new(5.0f32, 0.0f32), 3.0f32)
+    let c_far = Circle2.new(Vec2.new(5.1f32, 0.0f32), 3.0f32)
+    let c_neg = Circle2.new(Vec2.zero(), -1.0f32)
+
+    assert c1.contains_point(Vec2.zero())
+    assert c1.contains_point(Vec2.new(2.0f32, 0.0f32))
+    assert !c1.contains_point(Vec2.new(2.1f32, 0.0f32))
+    assert !c_neg.contains_point(Vec2.zero())
+
+    assert c1.intersects_circle(c_touch)
+    assert c_touch.intersects_circle(c1)
+    assert !c1.intersects_circle(c_far)
+    assert !c1.intersects_circle(c_neg)
+
+    let r_hit = Rect2 { min: Vec2.new(1.5f32, -1.0f32), max: Vec2.new(4.0f32, 1.0f32) }
+    let r_corner_touch = Rect2 { min: Vec2.new(2.0f32, 0.0f32), max: Vec2.new(4.0f32, 2.0f32) }
+    let r_miss = Rect2 { min: Vec2.new(2.0f32, 2.0f32), max: Vec2.new(4.0f32, 4.0f32) }
+    assert c1.intersects_rect(r_hit)
+    assert c1.intersects_rect(r_corner_touch)
+    assert !c1.intersects_rect(r_miss)
+    assert !c_neg.intersects_rect(r_hit)
+}
+
+test "segment2 length closest point and segment intersection" {
+    let seg = Segment2.new(Vec2.new(0.0f32, 0.0f32), Vec2.new(3.0f32, 4.0f32))
+    assert geom_approx_f32(seg.length(), 5.0f32, DEFAULT_EPSILON)
+
+    let horiz = Segment2.new(Vec2.new(0.0f32, 0.0f32), Vec2.new(10.0f32, 0.0f32))
+    assert horiz.closest_point(Vec2.new(-3.0f32, 4.0f32)).approx_eq(Vec2.new(0.0f32, 0.0f32), DEFAULT_EPSILON)
+    assert horiz.closest_point(Vec2.new(15.0f32, -2.0f32)).approx_eq(Vec2.new(10.0f32, 0.0f32), DEFAULT_EPSILON)
+    assert horiz.closest_point(Vec2.new(4.0f32, 5.0f32)).approx_eq(Vec2.new(4.0f32, 0.0f32), DEFAULT_EPSILON)
+
+    let degen = Segment2.new(Vec2.new(2.0f32, 3.0f32), Vec2.new(2.0f32, 3.0f32))
+    assert degen.closest_point(Vec2.new(9.0f32, 9.0f32)).approx_eq(Vec2.new(2.0f32, 3.0f32), DEFAULT_EPSILON)
+
+    // Crossing segments
+    let s1 = Segment2.new(Vec2.new(0.0f32, 0.0f32), Vec2.new(4.0f32, 4.0f32))
+    let s2 = Segment2.new(Vec2.new(0.0f32, 4.0f32), Vec2.new(4.0f32, 0.0f32))
+    match s1.intersect_segment(s2) {
+        .Some(hit) => {
+            assert hit.approx_eq(Vec2.new(2.0f32, 2.0f32), DEFAULT_EPSILON)
+        }
+        .None => {
+            assert false
+        }
+    }
+
+    // Parallel disjoint
+    let p1 = Segment2.new(Vec2.new(0.0f32, 0.0f32), Vec2.new(4.0f32, 0.0f32))
+    let p2 = Segment2.new(Vec2.new(0.0f32, 1.0f32), Vec2.new(4.0f32, 1.0f32))
+    match p1.intersect_segment(p2) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+
+    // Collinear
+    let c2 = Segment2.new(Vec2.new(2.0f32, 0.0f32), Vec2.new(6.0f32, 0.0f32))
+    match p1.intersect_segment(c2) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+
+    // Non-parallel lines whose segments do not overlap
+    let d1 = Segment2.new(Vec2.new(0.0f32, 0.0f32), Vec2.new(1.0f32, 0.0f32))
+    let d2 = Segment2.new(Vec2.new(2.0f32, -1.0f32), Vec2.new(2.0f32, 1.0f32))
+    match d1.intersect_segment(d2) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+}
+
+test "ray2 and ray3 evaluation" {
+    let r2 = Ray2.new(Vec2.new(1.0f32, 2.0f32), Vec2.new(3.0f32, -1.0f32))
+    assert r2.at(0.0f32).approx_eq(Vec2.new(1.0f32, 2.0f32), DEFAULT_EPSILON)
+    assert r2.at(2.0f32).approx_eq(Vec2.new(7.0f32, 0.0f32), DEFAULT_EPSILON)
+
+    let r3 = Ray3.new(Vec3.new(1.0f32, -2.0f32, 3.0f32), Vec3.new(0.0f32, 2.0f32, -1.0f32))
+    assert r3.at(0.0f32).approx_eq(Vec3.new(1.0f32, -2.0f32, 3.0f32), DEFAULT_EPSILON)
+    assert r3.at(3.0f32).approx_eq(Vec3.new(1.0f32, 4.0f32, 0.0f32), DEFAULT_EPSILON)
+}
+
+test "plane3 signed distance and ray intersection" {
+    // Unnormalized normal gets normalized by from_point_normal
+    let plane = Plane3.from_point_normal(Vec3.new(0.0f32, 5.0f32, 0.0f32), Vec3.new(0.0f32, 2.0f32, 0.0f32))
+    assert plane.normal.approx_eq(Vec3.unit_y(), DEFAULT_EPSILON)
+    assert geom_approx_f32(plane.signed_distance(Vec3.new(3.0f32, 8.0f32, -1.0f32)), 3.0f32, DEFAULT_EPSILON)
+    assert geom_approx_f32(plane.signed_distance(Vec3.new(0.0f32, 5.0f32, 0.0f32)), 0.0f32, DEFAULT_EPSILON)
+    assert geom_approx_f32(plane.signed_distance(Vec3.new(0.0f32, 2.0f32, 0.0f32)), -3.0f32, DEFAULT_EPSILON)
+
+    // Hit from above
+    let hit_ray = Ray3.new(Vec3.new(1.0f32, 10.0f32, -2.0f32), Vec3.new(0.0f32, -1.0f32, 0.0f32))
+    match plane.intersect_ray(hit_ray) {
+        .Some(t) => {
+            assert geom_approx_f32(t, 5.0f32, DEFAULT_EPSILON)
+            assert hit_ray.at(t).approx_eq(Vec3.new(1.0f32, 5.0f32, -2.0f32), DEFAULT_EPSILON)
+        }
+        .None => {
+            assert false
+        }
+    }
+
+    // Parallel miss
+    let par_ray = Ray3.new(Vec3.new(0.0f32, 10.0f32, 0.0f32), Vec3.unit_x())
+    match plane.intersect_ray(par_ray) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+
+    // Pointing away (behind origin)
+    let away_ray = Ray3.new(Vec3.new(0.0f32, 10.0f32, 0.0f32), Vec3.unit_y())
+    match plane.intersect_ray(away_ray) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+}
+
+test "aabb3 contains intersects closest point center half extents" {
+    let box_a = Aabb3.from_center_half(Vec3.new(1.0f32, 2.0f32, 3.0f32), Vec3.new(2.0f32, 3.0f32, 4.0f32))
+    assert box_a.min.approx_eq(Vec3.new(-1.0f32, -1.0f32, -1.0f32), DEFAULT_EPSILON)
+    assert box_a.max.approx_eq(Vec3.new(3.0f32, 5.0f32, 7.0f32), DEFAULT_EPSILON)
+    assert box_a.center().approx_eq(Vec3.new(1.0f32, 2.0f32, 3.0f32), DEFAULT_EPSILON)
+    assert box_a.half_extents().approx_eq(Vec3.new(2.0f32, 3.0f32, 4.0f32), DEFAULT_EPSILON)
+
+    assert box_a.contains_point(Vec3.new(1.0f32, 2.0f32, 3.0f32))
+    assert box_a.contains_point(box_a.min)
+    assert box_a.contains_point(box_a.max)
+    assert !box_a.contains_point(Vec3.new(3.5f32, 2.0f32, 3.0f32))
+
+    let box_overlap = Aabb3.from_center_half(Vec3.new(4.0f32, 2.0f32, 3.0f32), Vec3.new(1.0f32, 1.0f32, 1.0f32))
+    let box_miss = Aabb3.from_center_half(Vec3.new(10.0f32, 2.0f32, 3.0f32), Vec3.new(1.0f32, 1.0f32, 1.0f32))
+    assert box_a.intersects(box_overlap)
+    assert !box_a.intersects(box_miss)
+
+    assert box_a.closest_point(Vec3.new(10.0f32, -5.0f32, 3.0f32)).approx_eq(Vec3.new(3.0f32, -1.0f32, 3.0f32), DEFAULT_EPSILON)
+    assert box_a.closest_point(Vec3.new(0.0f32, 2.0f32, 4.0f32)).approx_eq(Vec3.new(0.0f32, 2.0f32, 4.0f32), DEFAULT_EPSILON)
+}
+
+test "sphere3 contains intersections and ray hit or miss" {
+    let s1 = Sphere3.new(Vec3.new(0.0f32, 0.0f32, 5.0f32), 2.0f32)
+    let s_touch = Sphere3.new(Vec3.new(3.0f32, 0.0f32, 5.0f32), 1.0f32)
+    let s_miss = Sphere3.new(Vec3.new(3.1f32, 0.0f32, 5.0f32), 1.0f32)
+
+    assert s1.contains_point(Vec3.new(0.0f32, 0.0f32, 5.0f32))
+    assert s1.contains_point(Vec3.new(2.0f32, 0.0f32, 5.0f32))
+    assert !s1.contains_point(Vec3.new(2.1f32, 0.0f32, 5.0f32))
+
+    assert s1.intersects_sphere(s_touch)
+    assert !s1.intersects_sphere(s_miss)
+
+    let b_hit = Aabb3 { min: Vec3.new(1.5f32, -1.0f32, 4.0f32), max: Vec3.new(4.0f32, 1.0f32, 6.0f32) }
+    let b_miss = Aabb3 { min: Vec3.new(2.5f32, 2.5f32, 4.0f32), max: Vec3.new(4.0f32, 4.0f32, 6.0f32) }
+    assert s1.intersects_aabb(b_hit)
+    assert !s1.intersects_aabb(b_miss)
+
+    // Direct hit
+    let r_hit = Ray3.new(Vec3.zero(), Vec3.unit_z())
+    match s1.intersect_ray(r_hit) {
+        .Some(t) => {
+            assert geom_approx_f32(t, 3.0f32, DEFAULT_EPSILON)
+        }
+        .None => {
+            assert false
+        }
+    }
+
+    // Ray starting inside returns exit distance
+    let r_inside = Ray3.new(Vec3.new(0.0f32, 0.0f32, 5.0f32), Vec3.unit_z())
+    match s1.intersect_ray(r_inside) {
+        .Some(t) => {
+            assert geom_approx_f32(t, 2.0f32, DEFAULT_EPSILON)
+        }
+        .None => {
+            assert false
+        }
+    }
+
+    // Ray miss
+    let r_miss = Ray3.new(Vec3.new(5.0f32, 0.0f32, 0.0f32), Vec3.unit_z())
+    match s1.intersect_ray(r_miss) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+
+    // Ray pointing away
+    let r_away = Ray3.new(Vec3.zero(), Vec3.unit_z().neg())
+    match s1.intersect_ray(r_away) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+
+    // Zero-direction ray
+    let r_zero = Ray3.new(Vec3.zero(), Vec3.zero())
+    match s1.intersect_ray(r_zero) {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+
+    // Non-unit direction ray
+    let r_scaled = Ray3.new(Vec3.zero(), Vec3.new(0.0f32, 0.0f32, 2.0f32))
+    match s1.intersect_ray(r_scaled) {
+        .Some(t) => {
+            assert geom_approx_f32(t, 1.5f32, DEFAULT_EPSILON)
+        }
+        .None => {
+            assert false
+        }
+    }
+}
+
+test "property: segment2 closest point is no farther than endpoints" (seed: u64, mut random: std.Tape) {
+    let seg = Segment2.new(geom_draw_vec2(mut random), geom_draw_vec2(mut random))
+    let p = geom_draw_vec2(mut random)
+    let cp = seg.closest_point(p)
+    let d_cp = cp.distance(p)
+    let d_a = seg.a.distance(p)
+    let d_b = seg.b.distance(p)
+    let tol = 1.0e-3f32
+    assert d_cp <= d_a + tol
+    assert d_cp <= d_b + tol
+}
+
+test "property: aabb3 closest point is always contained" (seed: u64, mut random: std.Tape) {
+    let center = geom_draw_vec3(mut random)
+    let half = Vec3.new(
+        geom_draw_f32(mut random, 0, 500, 0.01f32),
+        geom_draw_f32(mut random, 0, 500, 0.01f32),
+        geom_draw_f32(mut random, 0, 500, 0.01f32),
+    )
+    let b = Aabb3.from_center_half(center, half)
+    let p = geom_draw_vec3(mut random)
+    let cp = b.closest_point(p)
+    assert b.contains_point(cp)
+}
+
+test "property: circle2 and sphere3 intersects are symmetric" (seed: u64, mut random: std.Tape) {
+    let c1 = Circle2.new(geom_draw_vec2(mut random), geom_draw_f32(mut random, -100, 800, 0.01f32))
+    let c2 = Circle2.new(geom_draw_vec2(mut random), geom_draw_f32(mut random, -100, 800, 0.01f32))
+    assert c1.intersects_circle(c2) == c2.intersects_circle(c1)
+
+    let s1 = Sphere3.new(geom_draw_vec3(mut random), geom_draw_f32(mut random, -100, 800, 0.01f32))
+    let s2 = Sphere3.new(geom_draw_vec3(mut random), geom_draw_f32(mut random, -100, 800, 0.01f32))
+    assert s1.intersects_sphere(s2) == s2.intersects_sphere(s1)
+}

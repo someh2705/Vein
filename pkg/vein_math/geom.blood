@@ -1,0 +1,325 @@
+namespace vein_math
+
+priv fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if lo <= hi {
+        std.f32.clamp(x, lo, hi)
+    } else {
+        lo
+    }
+}
+
+priv fn cross2(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Two-dimensional axis-aligned bounding box defined by minimum and maximum corners.
+@derive(Copy, Show)
+pub struct Rect2 {
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
+/// Constructs a `Rect2` from a center point and half-extents.
+/// Negative half-extent components are folded with `abs` so `min <= max`.
+pub fn Rect2.from_center_half(center: Vec2, half: Vec2) -> Rect2 {
+    let h = Vec2.new(std.f32.abs(half.x), std.f32.abs(half.y))
+    Rect2 { min: center.sub(h), max: center.add(h) }
+}
+
+/// Returns `true` when `p` lies inside or on the boundary of `r`.
+pub fn Rect2.contains_point(r: Rect2, p: Vec2) -> bool {
+    p.x >= r.min.x && p.x <= r.max.x && p.y >= r.min.y && p.y <= r.max.y
+}
+
+/// Returns `true` when `a` and `b` overlap (including shared edges or corners).
+pub fn Rect2.intersects(a: Rect2, b: Rect2) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y
+}
+
+/// Returns the center point of `r`.
+pub fn Rect2.center(r: Rect2) -> Vec2 {
+    r.min.add(r.max).mul_scalar(0.5f32)
+}
+
+/// Returns the width and height `(max - min)` of `r`.
+pub fn Rect2.size(r: Rect2) -> Vec2 {
+    r.max.sub(r.min)
+}
+
+/// Expands (or shrinks if negative) `r` uniformly on all sides by `margin`.
+pub fn Rect2.expand(r: Rect2, margin: f32) -> Rect2 {
+    let pad = Vec2.splat(margin)
+    Rect2 { min: r.min.sub(pad), max: r.max.add(pad) }
+}
+
+/// Two-dimensional circle defined by a center point and radius.
+@derive(Copy, Show)
+pub struct Circle2 {
+    pub center: Vec2,
+    pub radius: f32,
+}
+
+/// Constructs a `Circle2` from `center` and `radius`.
+pub fn Circle2.new(center: Vec2, radius: f32) -> Circle2 {
+    Circle2 { center, radius }
+}
+
+/// Returns `true` when `p` lies inside or on the boundary of `c`.
+pub fn Circle2.contains_point(c: Circle2, p: Vec2) -> bool {
+    if c.radius < 0.0f32 {
+        return false
+    }
+    p.sub(c.center).length_sq() <= c.radius * c.radius
+}
+
+/// Returns `true` when circles `a` and `b` overlap (including tangency).
+pub fn Circle2.intersects_circle(a: Circle2, b: Circle2) -> bool {
+    if a.radius < 0.0f32 || b.radius < 0.0f32 {
+        return false
+    }
+    let r_sum = a.radius + b.radius
+    a.center.sub(b.center).length_sq() <= r_sum * r_sum
+}
+
+/// Returns `true` when circle `c` and rectangle `r` overlap (including boundary contact).
+pub fn Circle2.intersects_rect(c: Circle2, r: Rect2) -> bool {
+    if c.radius < 0.0f32 {
+        return false
+    }
+    let cx = clamp_f32(c.center.x, r.min.x, r.max.x)
+    let cy = clamp_f32(c.center.y, r.min.y, r.max.y)
+    let dx = c.center.x - cx
+    let dy = c.center.y - cy
+    dx * dx + dy * dy <= c.radius * c.radius
+}
+
+/// Two-dimensional line segment connecting endpoints `a` and `b`.
+@derive(Copy, Show)
+pub struct Segment2 {
+    pub a: Vec2,
+    pub b: Vec2,
+}
+
+/// Constructs a `Segment2` from endpoints `a` and `b`.
+pub fn Segment2.new(a: Vec2, b: Vec2) -> Segment2 {
+    Segment2 { a, b }
+}
+
+/// Returns the Euclidean length of `seg`.
+pub fn Segment2.length(seg: Segment2) -> f32 {
+    seg.b.sub(seg.a).length()
+}
+
+/// Returns the point on `seg` closest to `p`.
+pub fn Segment2.closest_point(seg: Segment2, p: Vec2) -> Vec2 {
+    let ab = seg.b.sub(seg.a)
+    let len_sq = ab.length_sq()
+    if len_sq <= 0.0f32 || !std.f32.is_finite(len_sq) {
+        return seg.a
+    }
+    let t = clamp_f32(p.sub(seg.a).dot(ab) / len_sq, 0.0f32, 1.0f32)
+    seg.a.add(ab.mul_scalar(t))
+}
+
+/// Returns the intersection point of `s1` and `s2`, or `None` if disjoint, parallel, or collinear.
+pub fn Segment2.intersect_segment(s1: Segment2, s2: Segment2) -> Option<Vec2> {
+    let r = s1.b.sub(s1.a)
+    let s = s2.b.sub(s2.a)
+    let denom = cross2(r, s)
+    let scale = std.f32.sqrt(r.length_sq() * s.length_sq())
+    let eps = std.f32.max(1.0e-8f32, 1.0e-6f32 * scale)
+    if std.f32.abs(denom) <= eps || !std.f32.is_finite(denom) {
+        return .None
+    }
+    let qp = s2.a.sub(s1.a)
+    let t = cross2(qp, s) / denom
+    let u = cross2(qp, r) / denom
+    if t >= 0.0f32 && t <= 1.0f32 && u >= 0.0f32 && u <= 1.0f32 {
+        .Some(s1.a.add(r.mul_scalar(t)))
+    } else {
+        .None
+    }
+}
+
+/// Two-dimensional ray starting at `origin` in direction `dir`.
+@derive(Copy, Show)
+pub struct Ray2 {
+    pub origin: Vec2,
+    pub dir: Vec2,
+}
+
+/// Constructs a `Ray2` from `origin` and `dir`.
+pub fn Ray2.new(origin: Vec2, dir: Vec2) -> Ray2 {
+    Ray2 { origin, dir }
+}
+
+/// Evaluates the point along `r` at parameter `t`.
+pub fn Ray2.at(r: Ray2, t: f32) -> Vec2 {
+    r.origin.add(r.dir.mul_scalar(t))
+}
+
+/// Three-dimensional ray starting at `origin` in direction `dir`.
+@derive(Copy, Show)
+pub struct Ray3 {
+    pub origin: Vec3,
+    pub dir: Vec3,
+}
+
+/// Constructs a `Ray3` from `origin` and `dir`.
+pub fn Ray3.new(origin: Vec3, dir: Vec3) -> Ray3 {
+    Ray3 { origin, dir }
+}
+
+/// Evaluates the point along `r` at parameter `t`.
+pub fn Ray3.at(r: Ray3, t: f32) -> Vec3 {
+    r.origin.add(r.dir.mul_scalar(t))
+}
+
+/// Three-dimensional plane in Hessian form `dot(normal, p) + d = 0`.
+@derive(Copy, Show)
+pub struct Plane3 {
+    pub normal: Vec3,
+    pub d: f32,
+}
+
+/// Constructs a `Plane3` passing through `point` with normalized `normal`.
+pub fn Plane3.from_point_normal(point: Vec3, normal: Vec3) -> Plane3 {
+    let n = normal.normalize_or_zero()
+    Plane3 { normal: n, d: -n.dot(point) }
+}
+
+/// Returns the signed distance from `p` to `plane` along `plane.normal`.
+pub fn Plane3.signed_distance(plane: Plane3, p: Vec3) -> f32 {
+    plane.normal.dot(p) + plane.d
+}
+
+/// Intersects `ray` with `plane`, returning the hit parameter `t >= 0` or `.None` if parallel or behind.
+pub fn Plane3.intersect_ray(plane: Plane3, ray: Ray3) -> Option<f32> {
+    let denom = plane.normal.dot(ray.dir)
+    if std.f32.abs(denom) <= DEFAULT_EPSILON || !std.f32.is_finite(denom) {
+        return .None
+    }
+    let t = -(plane.normal.dot(ray.origin) + plane.d) / denom
+    if t >= 0.0f32 && std.f32.is_finite(t) {
+        .Some(t)
+    } else {
+        .None
+    }
+}
+
+/// Three-dimensional axis-aligned bounding box defined by minimum and maximum corners.
+@derive(Copy, Show)
+pub struct Aabb3 {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// Constructs an `Aabb3` from a center point and half-extents.
+/// Negative half-extent components are folded with `abs` so `min <= max`.
+pub fn Aabb3.from_center_half(center: Vec3, half: Vec3) -> Aabb3 {
+    let h = Vec3.new(std.f32.abs(half.x), std.f32.abs(half.y), std.f32.abs(half.z))
+    Aabb3 { min: center.sub(h), max: center.add(h) }
+}
+
+/// Returns `true` when `p` lies inside or on the boundary of `b`.
+pub fn Aabb3.contains_point(b: Aabb3, p: Vec3) -> bool {
+    p.x >= b.min.x
+        && p.x <= b.max.x
+        && p.y >= b.min.y
+        && p.y <= b.max.y
+        && p.z >= b.min.z
+        && p.z <= b.max.z
+}
+
+/// Returns `true` when `a` and `b` overlap (including shared faces, edges, or corners).
+pub fn Aabb3.intersects(a: Aabb3, b: Aabb3) -> bool {
+    a.min.x <= b.max.x
+        && a.max.x >= b.min.x
+        && a.min.y <= b.max.y
+        && a.max.y >= b.min.y
+        && a.min.z <= b.max.z
+        && a.max.z >= b.min.z
+}
+
+/// Returns the point inside or on `b` closest to `p`.
+pub fn Aabb3.closest_point(b: Aabb3, p: Vec3) -> Vec3 {
+    Vec3.new(
+        clamp_f32(p.x, b.min.x, b.max.x),
+        clamp_f32(p.y, b.min.y, b.max.y),
+        clamp_f32(p.z, b.min.z, b.max.z),
+    )
+}
+
+/// Returns the center point of `b`.
+pub fn Aabb3.center(b: Aabb3) -> Vec3 {
+    b.min.add(b.max).mul_scalar(0.5f32)
+}
+
+/// Returns the half-extents `(max - min) * 0.5` of `b`.
+pub fn Aabb3.half_extents(b: Aabb3) -> Vec3 {
+    b.max.sub(b.min).mul_scalar(0.5f32)
+}
+
+/// Three-dimensional sphere defined by a center point and radius.
+@derive(Copy, Show)
+pub struct Sphere3 {
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+/// Constructs a `Sphere3` from `center` and `radius`.
+pub fn Sphere3.new(center: Vec3, radius: f32) -> Sphere3 {
+    Sphere3 { center, radius }
+}
+
+/// Returns `true` when `p` lies inside or on the boundary of `s`.
+pub fn Sphere3.contains_point(s: Sphere3, p: Vec3) -> bool {
+    if s.radius < 0.0f32 {
+        return false
+    }
+    p.sub(s.center).length_sq() <= s.radius * s.radius
+}
+
+/// Returns `true` when spheres `a` and `b` overlap (including tangency).
+pub fn Sphere3.intersects_sphere(a: Sphere3, b: Sphere3) -> bool {
+    if a.radius < 0.0f32 || b.radius < 0.0f32 {
+        return false
+    }
+    let r_sum = a.radius + b.radius
+    a.center.sub(b.center).length_sq() <= r_sum * r_sum
+}
+
+/// Returns `true` when sphere `s` and axis-aligned box `b` overlap (including boundary contact).
+pub fn Sphere3.intersects_aabb(s: Sphere3, b: Aabb3) -> bool {
+    if s.radius < 0.0f32 {
+        return false
+    }
+    let closest = b.closest_point(s.center)
+    s.center.sub(closest).length_sq() <= s.radius * s.radius
+}
+
+/// Intersects `ray` with `s`, returning the nearest hit parameter `t >= 0` or `.None` on miss.
+pub fn Sphere3.intersect_ray(s: Sphere3, ray: Ray3) -> Option<f32> {
+    let a = ray.dir.length_sq()
+    if s.radius < 0.0f32 || a <= 0.0f32 || !std.f32.is_finite(a) {
+        return .None
+    }
+    let oc = ray.origin.sub(s.center)
+    let half_b = oc.dot(ray.dir)
+    let c = oc.length_sq() - s.radius * s.radius
+    let disc = half_b * half_b - a * c
+    if disc < 0.0f32 {
+        return .None
+    }
+    let sqrt_disc = std.f32.sqrt(disc)
+    let t0 = (-half_b - sqrt_disc) / a
+    if t0 >= 0.0f32 && std.f32.is_finite(t0) {
+        return .Some(t0)
+    }
+    let t1 = (-half_b + sqrt_disc) / a
+    if t1 >= 0.0f32 && std.f32.is_finite(t1) {
+        .Some(t1)
+    } else {
+        .None
+    }
+}
