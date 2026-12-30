@@ -1,0 +1,221 @@
+namespace vein_math
+
+priv fn curve_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn curve_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    raw.to_f32() * scale
+}
+
+priv fn curve_draw_vec2(mut t: std.Tape) -> Vec2 {
+    Vec2.new(
+        curve_draw_f32(mut t, -1000, 1000, 0.01f32),
+        curve_draw_f32(mut t, -1000, 1000, 0.01f32),
+    )
+}
+
+priv fn curve_draw_vec3(mut t: std.Tape) -> Vec3 {
+    Vec3.new(
+        curve_draw_f32(mut t, -1000, 1000, 0.01f32),
+        curve_draw_f32(mut t, -1000, 1000, 0.01f32),
+        curve_draw_f32(mut t, -1000, 1000, 0.01f32),
+    )
+}
+
+test "cubic bezier2 exact endpoints and clamped t" {
+    let p0 = Vec2.new(-2.0f32, 1.5f32)
+    let p1 = Vec2.new(0.0f32, 5.0f32)
+    let p2 = Vec2.new(4.0f32, -3.0f32)
+    let p3 = Vec2.new(6.0f32, 2.5f32)
+    let c = CubicBezier2.new(p0, p1, p2, p3)
+
+    let at0 = c.eval(0.0f32)
+    let at1 = c.eval(1.0f32)
+    assert at0.x == p0.x && at0.y == p0.y
+    assert at1.x == p3.x && at1.y == p3.y
+
+    let neg = c.eval(-0.75f32)
+    let over = c.eval(2.5f32)
+    assert neg.x == p0.x && neg.y == p0.y
+    assert over.x == p3.x && over.y == p3.y
+
+    let tan_neg = c.tangent(-0.5f32)
+    let tan_zero = c.tangent(0.0f32)
+    let tan_over = c.tangent(1.5f32)
+    let tan_one = c.tangent(1.0f32)
+    assert tan_neg.approx_eq(tan_zero, DEFAULT_EPSILON)
+    assert tan_over.approx_eq(tan_one, DEFAULT_EPSILON)
+    assert tan_zero.approx_eq(p1.sub(p0).mul_scalar(3.0f32), DEFAULT_EPSILON)
+    assert tan_one.approx_eq(p3.sub(p2).mul_scalar(3.0f32), DEFAULT_EPSILON)
+}
+
+test "cubic bezier2 straight line tangent and exact length" {
+    let p0 = Vec2.new(1.0f32, 2.0f32)
+    let p3 = Vec2.new(4.0f32, 6.0f32)
+    let dir = p3.sub(p0)
+    let p1 = p0.add(dir.mul_scalar(1.0f32 / 3.0f32))
+    let p2 = p0.add(dir.mul_scalar(2.0f32 / 3.0f32))
+    let line = CubicBezier2.new(p0, p1, p2, p3)
+
+    assert line.eval(0.5f32).approx_eq(Vec2.new(2.5f32, 4.0f32), DEFAULT_EPSILON)
+    assert line.tangent(0.0f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.tangent(0.35f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.tangent(1.0f32).approx_eq(dir, DEFAULT_EPSILON)
+
+    assert curve_approx_f32(line.approx_length(0u32), 5.0f32, DEFAULT_EPSILON)
+    assert curve_approx_f32(line.approx_length(1u32), 5.0f32, DEFAULT_EPSILON)
+    assert curve_approx_f32(line.approx_length(32u32), 5.0f32, DEFAULT_EPSILON)
+}
+
+test "cubic bezier2 curved arc length exceeds chord length" {
+    let p0 = Vec2.new(0.0f32, 0.0f32)
+    let p1 = Vec2.new(0.0f32, 4.0f32)
+    let p2 = Vec2.new(4.0f32, 4.0f32)
+    let p3 = Vec2.new(4.0f32, 0.0f32)
+    let c = CubicBezier2.new(p0, p1, p2, p3)
+
+    let chord = p0.distance(p3)
+    let len1 = c.approx_length(0u32)
+    let len16 = c.approx_length(16u32)
+    let len64 = c.approx_length(64u32)
+
+    assert curve_approx_f32(len1, chord, DEFAULT_EPSILON)
+    assert len16 > chord
+    assert len64 >= len16 - DEFAULT_EPSILON
+    assert len64 > 6.0f32
+}
+
+test "cubic bezier3 exact endpoints straight line and clamped t" {
+    let p0 = Vec3.new(1.0f32, -2.0f32, 3.0f32)
+    let p3 = Vec3.new(4.0f32, 2.0f32, 15.0f32)
+    let dir = p3.sub(p0)
+    let p1 = p0.add(dir.mul_scalar(1.0f32 / 3.0f32))
+    let p2 = p0.add(dir.mul_scalar(2.0f32 / 3.0f32))
+    let line = CubicBezier3.new(p0, p1, p2, p3)
+
+    let at0 = line.eval(0.0f32)
+    let at1 = line.eval(1.0f32)
+    assert at0.x == p0.x && at0.y == p0.y && at0.z == p0.z
+    assert at1.x == p3.x && at1.y == p3.y && at1.z == p3.z
+
+    let neg = line.eval(-3.0f32)
+    let over = line.eval(4.0f32)
+    assert neg.x == p0.x && neg.y == p0.y && neg.z == p0.z
+    assert over.x == p3.x && over.y == p3.y && over.z == p3.z
+
+    assert line.tangent(-1.0f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.tangent(0.5f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.tangent(2.0f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert curve_approx_f32(line.approx_length(0u32), 13.0f32, DEFAULT_EPSILON)
+    assert curve_approx_f32(line.approx_length(24u32), 13.0f32, DEFAULT_EPSILON)
+
+    let arch = CubicBezier3.new(
+        Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        Vec3.new(0.0f32, 5.0f32, 2.0f32),
+        Vec3.new(4.0f32, 5.0f32, 2.0f32),
+        Vec3.new(4.0f32, 0.0f32, 0.0f32),
+    )
+    let chord = arch.p0.distance(arch.p3)
+    assert arch.approx_length(32u32) > chord
+}
+
+test "catmull rom2 exact endpoints clamped t straight line and arc length" {
+    let p0 = Vec2.new(-3.0f32, -4.0f32)
+    let p1 = Vec2.new(0.0f32, 0.0f32)
+    let p2 = Vec2.new(3.0f32, 4.0f32)
+    let p3 = Vec2.new(6.0f32, 8.0f32)
+    let line = CatmullRom2.new(p0, p1, p2, p3)
+
+    let at0 = line.eval(0.0f32)
+    let at1 = line.eval(1.0f32)
+    assert at0.x == p1.x && at0.y == p1.y
+    assert at1.x == p2.x && at1.y == p2.y
+
+    let neg = line.eval(-0.25f32)
+    let over = line.eval(1.25f32)
+    assert neg.x == p1.x && neg.y == p1.y
+    assert over.x == p2.x && over.y == p2.y
+
+    let dir = p2.sub(p1)
+    assert line.tangent(-1.0f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.tangent(0.5f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.tangent(2.0f32).approx_eq(dir, DEFAULT_EPSILON)
+    assert line.eval(0.5f32).approx_eq(Vec2.new(1.5f32, 2.0f32), DEFAULT_EPSILON)
+    assert curve_approx_f32(line.approx_length(0u32), 5.0f32, DEFAULT_EPSILON)
+    assert curve_approx_f32(line.approx_length(32u32), 5.0f32, DEFAULT_EPSILON)
+
+    let bend = CatmullRom2.new(
+        Vec2.new(-1.0f32, -5.0f32),
+        Vec2.new(0.0f32, 0.0f32),
+        Vec2.new(4.0f32, 0.0f32),
+        Vec2.new(5.0f32, -5.0f32),
+    )
+    let b0 = bend.eval(0.0f32)
+    let b1 = bend.eval(1.0f32)
+    assert b0.x == bend.p1.x && b0.y == bend.p1.y
+    assert b1.x == bend.p2.x && b1.y == bend.p2.y
+    assert bend.tangent(0.0f32).approx_eq(bend.p2.sub(bend.p0).mul_scalar(0.5f32), DEFAULT_EPSILON)
+    assert bend.tangent(1.0f32).approx_eq(bend.p3.sub(bend.p1).mul_scalar(0.5f32), DEFAULT_EPSILON)
+    assert bend.approx_length(32u32) > bend.p1.distance(bend.p2)
+}
+
+test "property: cubic bezier2 endpoints exact and approx length >= chord" (seed: u64, mut random: std.Tape) {
+    let c = CubicBezier2.new(
+        curve_draw_vec2(mut random),
+        curve_draw_vec2(mut random),
+        curve_draw_vec2(mut random),
+        curve_draw_vec2(mut random),
+    )
+    let start = c.eval(0.0f32)
+    let end = c.eval(1.0f32)
+    assert start.x == c.p0.x && start.y == c.p0.y
+    assert end.x == c.p3.x && end.y == c.p3.y
+
+    let chord = c.p0.distance(c.p3)
+    let segs = random.int_span(0, 64).to_u32()
+    let len = c.approx_length(segs)
+    assert len + 1.0e-3f32 >= chord
+}
+
+test "property: cubic bezier3 endpoints exact and approx length >= chord" (seed: u64, mut random: std.Tape) {
+    let c = CubicBezier3.new(
+        curve_draw_vec3(mut random),
+        curve_draw_vec3(mut random),
+        curve_draw_vec3(mut random),
+        curve_draw_vec3(mut random),
+    )
+    let start = c.eval(0.0f32)
+    let end = c.eval(1.0f32)
+    assert start.x == c.p0.x && start.y == c.p0.y && start.z == c.p0.z
+    assert end.x == c.p3.x && end.y == c.p3.y && end.z == c.p3.z
+
+    let chord = c.p0.distance(c.p3)
+    let segs = random.int_span(0, 64).to_u32()
+    let len = c.approx_length(segs)
+    assert len + 1.0e-3f32 >= chord
+}
+
+test "property: catmull rom2 interpolates p1 and p2 exactly" (seed: u64, mut random: std.Tape) {
+    let c = CatmullRom2.new(
+        curve_draw_vec2(mut random),
+        curve_draw_vec2(mut random),
+        curve_draw_vec2(mut random),
+        curve_draw_vec2(mut random),
+    )
+    let start = c.eval(0.0f32)
+    let end = c.eval(1.0f32)
+    assert start.x == c.p1.x && start.y == c.p1.y
+    assert end.x == c.p2.x && end.y == c.p2.y
+
+    let neg = c.eval(-2.0f32)
+    let over = c.eval(3.0f32)
+    assert neg.x == c.p1.x && neg.y == c.p1.y
+    assert over.x == c.p2.x && over.y == c.p2.y
+
+    let chord = c.p1.distance(c.p2)
+    let segs = random.int_span(0, 64).to_u32()
+    let len = c.approx_length(segs)
+    assert len + 1.0e-3f32 >= chord
+}
