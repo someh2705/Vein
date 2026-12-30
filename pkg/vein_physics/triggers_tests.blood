@@ -1,0 +1,265 @@
+namespace vein_physics
+
+priv fn trig_zone(id: u32, cx: f32, cy: f32, hw: f32, hh: f32, enabled: bool) -> TriggerZone2D {
+    TriggerZone2D {
+        id,
+        center: vein_math.Vec2.new(cx, cy),
+        half_extents: vein_math.Vec2.new(hw, hh),
+        enabled,
+    }
+}
+
+priv fn trig_body(body_id: u32, cx: f32, cy: f32, radius: f32) -> TriggerBody2D {
+    TriggerBody2D {
+        body_id,
+        center: vein_math.Vec2.new(cx, cy),
+        radius,
+    }
+}
+
+priv fn trig_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    raw.to_f32() * scale
+}
+
+priv fn trig_events_sorted_unique(events: Vec<TriggerEvent>) -> bool {
+    if events.len() < 2 {
+        return true
+    }
+    for i in 1..events.len() {
+        let prev = events[i - 1]
+        let cur = events[i]
+        let ordered = prev.zone_id < cur.zone_id
+            || (prev.zone_id == cur.zone_id && prev.body_id < cur.body_id)
+        if !ordered {
+            return false
+        }
+    }
+    true
+}
+
+priv fn trig_find_event(events: Vec<TriggerEvent>, zone_id: u32, body_id: u32) -> Option<TriggerEventKind> {
+    for i in 0..events.len() {
+        let ev = events[i]
+        if ev.zone_id == zone_id && ev.body_id == body_id {
+            return .Some(ev.kind)
+        }
+    }
+    .None
+}
+
+test "trigger enter stay exit lifecycle" {
+    let tracker = TriggerTracker2D.new()
+    tracker.add_zone(trig_zone(1u32, 0.0f32, 0.0f32, 2.0f32, 2.0f32, true))
+
+    // Initially outside -> no events.
+    let outside = Vec.new<TriggerBody2D>()
+    outside.push(trig_body(10u32, 5.0f32, 0.0f32, 0.5f32))
+    let ev0 = tracker.step(outside)
+    assert ev0.len() == 0u64
+    assert tracker.active_overlap_count() == 0u64
+    assert !tracker.is_inside(1u32, 10u32)
+
+    // Move inside -> Enter.
+    let inside = Vec.new<TriggerBody2D>()
+    inside.push(trig_body(10u32, 2.2f32, 0.0f32, 0.5f32))
+    let ev1 = tracker.step(inside)
+    assert ev1.len() == 1u64
+    assert ev1[0] == TriggerEvent { zone_id: 1u32, body_id: 10u32, kind: .Enter }
+    assert tracker.active_overlap_count() == 1u64
+    assert tracker.is_inside(1u32, 10u32)
+
+    // Remain inside -> Stay.
+    let ev2 = tracker.step(inside)
+    assert ev2.len() == 1u64
+    assert ev2[0] == TriggerEvent { zone_id: 1u32, body_id: 10u32, kind: .Stay }
+    assert tracker.active_overlap_count() == 1u64
+    assert tracker.is_inside(1u32, 10u32)
+
+    // Move back outside -> Exit.
+    let ev3 = tracker.step(outside)
+    assert ev3.len() == 1u64
+    assert ev3[0] == TriggerEvent { zone_id: 1u32, body_id: 10u32, kind: .Exit }
+    assert tracker.active_overlap_count() == 0u64
+    assert !tracker.is_inside(1u32, 10u32)
+
+    // Still outside -> no duplicate Exit.
+    let ev4 = tracker.step(outside)
+    assert ev4.len() == 0u64
+}
+
+test "trigger output is deterministically sorted and deduplicates bodies" {
+    let tracker = TriggerTracker2D.new()
+    // Register zones and bodies in unsorted order, with a duplicate body_id.
+    tracker.add_zone(trig_zone(20u32, 0.0f32, 0.0f32, 5.0f32, 5.0f32, true))
+    tracker.add_zone(trig_zone(2u32, 0.0f32, 0.0f32, 5.0f32, 5.0f32, true))
+
+    let bodies = Vec.new<TriggerBody2D>()
+    bodies.push(trig_body(99u32, 0.0f32, 0.0f32, 1.0f32))
+    bodies.push(trig_body(3u32, 1.0f32, 1.0f32, 1.0f32))
+    bodies.push(trig_body(3u32, 1.0f32, 1.0f32, 1.0f32))
+
+    let ev = tracker.step(bodies)
+    assert ev.len() == 4u64
+    assert tracker.active_overlap_count() == 4u64
+    assert ev[0] == TriggerEvent { zone_id: 2u32, body_id: 3u32, kind: .Enter }
+    assert ev[1] == TriggerEvent { zone_id: 2u32, body_id: 99u32, kind: .Enter }
+    assert ev[2] == TriggerEvent { zone_id: 20u32, body_id: 3u32, kind: .Enter }
+    assert ev[3] == TriggerEvent { zone_id: 20u32, body_id: 99u32, kind: .Enter }
+}
+
+test "disabling a zone emits exit and prevents enter until re-enabled" {
+    let tracker = TriggerTracker2D.new()
+    tracker.add_zone(trig_zone(7u32, 0.0f32, 0.0f32, 3.0f32, 3.0f32, true))
+
+    let bodies = Vec.new<TriggerBody2D>()
+    bodies.push(trig_body(1u32, 0.0f32, 0.0f32, 0.5f32))
+    bodies.push(trig_body(2u32, 0.5f32, 0.5f32, 0.5f32))
+
+    let ev_enter = tracker.step(bodies)
+    assert ev_enter.len() == 2u64
+    assert tracker.active_overlap_count() == 2u64
+
+    tracker.set_zone_enabled(7u32, false)
+    let ev_exit = tracker.step(bodies)
+    assert ev_exit.len() == 2u64
+    assert ev_exit[0] == TriggerEvent { zone_id: 7u32, body_id: 1u32, kind: .Exit }
+    assert ev_exit[1] == TriggerEvent { zone_id: 7u32, body_id: 2u32, kind: .Exit }
+    assert tracker.active_overlap_count() == 0u64
+    assert !tracker.is_inside(7u32, 1u32)
+
+    // Stepping again while disabled produces zero events even with overlapping bodies.
+    let ev_none = tracker.step(bodies)
+    assert ev_none.len() == 0u64
+
+    // Re-enabling emits Enter again.
+    tracker.set_zone_enabled(7u32, true)
+    let ev_reenter = tracker.step(bodies)
+    assert ev_reenter.len() == 2u64
+    assert ev_reenter[0].kind == .Enter
+    assert ev_reenter[1].kind == .Enter
+}
+
+test "trigger ignores invalid non-finite and negative geometry and handles zone replacement" {
+    let tracker = TriggerTracker2D.new()
+    tracker.add_zone(trig_zone(1u32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, true))
+    tracker.add_zone(trig_zone(2u32, 0.0f32, 0.0f32, -1.0f32, 1.0f32, true))
+    // Unknown zone id in set_zone_enabled is a safe no-op.
+    tracker.set_zone_enabled(999u32, false)
+
+    let nan = 0.0f32 / 0.0f32
+    let bodies = Vec.new<TriggerBody2D>()
+    bodies.push(trig_body(1u32, nan, 0.0f32, 1.0f32))
+    bodies.push(trig_body(2u32, 0.0f32, 0.0f32, -0.5f32))
+    // Just touching boundary without penetrating should not trigger.
+    bodies.push(trig_body(3u32, 2.0f32, 0.0f32, 1.0f32))
+    // Zero-radius point strictly inside zone 1 should trigger.
+    bodies.push(trig_body(4u32, 0.2f32, 0.2f32, 0.0f32))
+
+    let ev1 = tracker.step(bodies)
+    assert ev1.len() == 1u64
+    assert ev1[0] == TriggerEvent { zone_id: 1u32, body_id: 4u32, kind: .Enter }
+
+    // Replace zone 1 with a shifted box that no longer contains body 4 -> Exit.
+    tracker.add_zone(trig_zone(1u32, 100.0f32, 100.0f32, 1.0f32, 1.0f32, true))
+    let ev2 = tracker.step(bodies)
+    assert ev2.len() == 1u64
+    assert ev2[0] == TriggerEvent { zone_id: 1u32, body_id: 4u32, kind: .Exit }
+}
+
+test "prop trigger enter stay exit lifecycle and sorted events" (seed: u64, mut random: std.Tape) {
+    let tracker = TriggerTracker2D.new()
+    let zone_count = random.uint_span(1, 5)
+    for zi in 0..zone_count {
+        let zid = random.uint_span(0, 200).to_u32()
+        let cx = trig_draw_f32(mut random, -50, 50, 0.5f32)
+        let cy = trig_draw_f32(mut random, -50, 50, 0.5f32)
+        let hw = trig_draw_f32(mut random, 1, 20, 0.5f32)
+        let hh = trig_draw_f32(mut random, 1, 20, 0.5f32)
+        tracker.add_zone(trig_zone(zid, cx, cy, hw, hh, true))
+    }
+
+    let body_count = random.uint_span(1, 8)
+    let bodies = Vec.new<TriggerBody2D>()
+    for bi in 0..body_count {
+        let bid = random.uint_span(0, 200).to_u32()
+        let bx = trig_draw_f32(mut random, -60, 60, 0.5f32)
+        let by = trig_draw_f32(mut random, -60, 60, 0.5f32)
+        let r = trig_draw_f32(mut random, 1, 15, 0.25f32)
+        bodies.push(trig_body(bid, bx, by, r))
+    }
+
+    // Step 1: every emitted event must be Enter and sorted.
+    let ev1 = tracker.step(bodies)
+    assert trig_events_sorted_unique(ev1)
+    assert ev1.len() == tracker.active_overlap_count()
+    for i in 0..ev1.len() {
+        assert ev1[i].kind == .Enter
+        assert tracker.is_inside(ev1[i].zone_id, ev1[i].body_id)
+    }
+
+    // Step 2 with unchanged state: exact same pairs, every event must be Stay.
+    let ev2 = tracker.step(bodies)
+    assert trig_events_sorted_unique(ev2)
+    assert ev2.len() == ev1.len()
+    for i in 0..ev2.len() {
+        assert ev2[i].zone_id == ev1[i].zone_id
+        assert ev2[i].body_id == ev1[i].body_id
+        assert ev2[i].kind == .Stay
+    }
+
+    // Step 3 with empty body list: exact same pairs, every event must be Exit.
+    let empty = Vec.new<TriggerBody2D>()
+    let ev3 = tracker.step(empty)
+    assert trig_events_sorted_unique(ev3)
+    assert ev3.len() == ev1.len()
+    assert tracker.active_overlap_count() == 0u64
+    for i in 0..ev3.len() {
+        assert ev3[i].zone_id == ev1[i].zone_id
+        assert ev3[i].body_id == ev1[i].body_id
+        assert ev3[i].kind == .Exit
+        assert !tracker.is_inside(ev3[i].zone_id, ev3[i].body_id)
+    }
+}
+
+test "prop disabling a zone emits only exit and never enter" (seed: u64, mut random: std.Tape) {
+    let tracker = TriggerTracker2D.new()
+    let zid = random.uint_span(1, 500).to_u32()
+    let cx = trig_draw_f32(mut random, -20, 20, 0.5f32)
+    let cy = trig_draw_f32(mut random, -20, 20, 0.5f32)
+    let hw = trig_draw_f32(mut random, 2, 20, 0.5f32)
+    let hh = trig_draw_f32(mut random, 2, 20, 0.5f32)
+    tracker.add_zone(trig_zone(zid, cx, cy, hw, hh, true))
+
+    let bodies = Vec.new<TriggerBody2D>()
+    let body_count = random.uint_span(1, 10)
+    for _ in 0..body_count {
+        let bid = random.uint_span(0, 1000).to_u32()
+        let dx = trig_draw_f32(mut random, -30, 30, 0.5f32)
+        let dy = trig_draw_f32(mut random, -30, 30, 0.5f32)
+        let r = trig_draw_f32(mut random, 1, 15, 0.5f32)
+        bodies.push(trig_body(bid, cx + dx, cy + dy, r))
+    }
+
+    let ev_initial = tracker.step(bodies)
+    let active_before = tracker.active_overlap_count()
+    assert ev_initial.len() == active_before
+
+    tracker.set_zone_enabled(zid, false)
+    let ev_disabled = tracker.step(bodies)
+    assert trig_events_sorted_unique(ev_disabled)
+    assert ev_disabled.len() == active_before
+    assert tracker.active_overlap_count() == 0u64
+    for i in 0..ev_disabled.len() {
+        assert ev_disabled[i].zone_id == zid
+        assert ev_disabled[i].kind == .Exit
+        assert trig_find_event(ev_initial, ev_disabled[i].zone_id, ev_disabled[i].body_id) is .Some(.Enter)
+    }
+
+    // Subsequent step with moved bodies while disabled must never emit Enter or Stay.
+    let moved = Vec.new<TriggerBody2D>()
+    moved.push(trig_body(42u32, cx, cy, hw + 1.0f32))
+    let ev_after = tracker.step(moved)
+    assert ev_after.len() == 0u64
+    assert tracker.active_overlap_count() == 0u64
+}
