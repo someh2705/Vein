@@ -1,0 +1,181 @@
+namespace vein_dialogue
+
+test "FlagStore defaults, updates, separate namespaces, and clear" {
+    let store = FlagStore.new()
+    assert !store.get_bool("met_elder")
+    assert store.get_int("gold") == 0i32
+
+    store.set_bool("met_elder", true)
+    store.set_int("gold", 25i32)
+    store.set_int("met_elder", 7i32)
+    assert store.get_bool("met_elder")
+    assert store.get_int("met_elder") == 7i32
+    assert store.get_int("gold") == 25i32
+
+    store.set_bool("met_elder", false)
+    store.set_int("gold", -3i32)
+    assert !store.get_bool("met_elder")
+    assert store.get_int("gold") == -3i32
+    assert store.get_int("met_elder") == 7i32
+
+    store.clear()
+    assert !store.get_bool("met_elder")
+    assert store.get_int("gold") == 0i32
+    assert store.get_int("met_elder") == 0i32
+}
+
+test "eval_cond covers FlagTrue FlagFalse IntEq IntGte IntLte boundaries" {
+    let store = FlagStore.new()
+    store.set_bool("has_key", true)
+    store.set_int("rep", 10i32)
+
+    assert eval_cond(store, DialogueCond.flag_true("has_key"))
+    assert !eval_cond(store, DialogueCond.flag_false("has_key"))
+    assert !eval_cond(store, DialogueCond.flag_true("unset"))
+    assert eval_cond(store, DialogueCond.flag_false("unset"))
+
+    assert eval_cond(store, DialogueCond.int_eq("rep", 10i32))
+    assert !eval_cond(store, DialogueCond.int_eq("rep", 9i32))
+    assert !eval_cond(store, DialogueCond.int_eq("rep", 11i32))
+
+    assert eval_cond(store, DialogueCond.int_gte("rep", 9i32))
+    assert eval_cond(store, DialogueCond.int_gte("rep", 10i32))
+    assert !eval_cond(store, DialogueCond.int_gte("rep", 11i32))
+
+    assert eval_cond(store, DialogueCond.int_lte("rep", 11i32))
+    assert eval_cond(store, DialogueCond.int_lte("rep", 10i32))
+    assert !eval_cond(store, DialogueCond.int_lte("rep", 9i32))
+
+    // Unset integer defaults to 0.
+    assert eval_cond(store, DialogueCond.int_eq("unset_int", 0i32))
+    assert eval_cond(store, DialogueCond.int_gte("unset_int", 0i32))
+    assert eval_cond(store, DialogueCond.int_lte("unset_int", 0i32))
+    assert !eval_cond(store, DialogueCond.int_gte("unset_int", 1i32))
+}
+
+test "eval_all and filter_available_choices preserve order and empty conditions" {
+    let store = FlagStore.new()
+    store.set_bool("guild_member", true)
+    store.set_int("gold", 50i32)
+
+    let choices = Vec.new<ConditionalChoice>()
+    choices.push(ConditionalChoice.new("Leave", 99u32))
+
+    let buy_sword = ConditionalChoice.new("Buy sword", 10u32)
+        .with_cond(DialogueCond.int_gte("gold", 40i32))
+        .with_cond(DialogueCond.flag_false("cursed"))
+    choices.push(move buy_sword)
+
+    let buy_castle = ConditionalChoice.new("Buy castle", 20u32)
+        .with_cond(DialogueCond.int_gte("gold", 500i32))
+    choices.push(move buy_castle)
+
+    let guild_discount = ConditionalChoice.new("Guild secret", 30u32)
+        .with_cond(DialogueCond.flag_true("guild_member"))
+        .with_cond(DialogueCond.int_lte("gold", 100i32))
+    choices.push(move guild_discount)
+
+    let available = filter_available_choices(choices, store)
+    assert available.len() == 3u64
+    assert available[0].label == "Leave"
+    assert available[0].next_node == 99u32
+    assert available[1].label == "Buy sword"
+    assert available[1].next_node == 10u32
+    assert available[2].label == "Guild secret"
+    assert available[2].next_node == 30u32
+
+    // Flipping flag immediately hides the gated choice.
+    store.set_bool("cursed", true)
+    let after_curse = filter_available_choices(choices, store)
+    assert after_curse.len() == 2u64
+    assert after_curse[0].label == "Leave"
+    assert after_curse[1].label == "Guild secret"
+}
+
+test "audit_contradictory_choices detects flag and integer conflicts" {
+    let choices = Vec.new<ConditionalChoice>()
+
+    // Valid: bool and int share key name, plus tight matching range [5, 5].
+    let valid = ConditionalChoice.new("Valid", 1u32)
+        .with_cond(DialogueCond.flag_true("quest"))
+        .with_cond(DialogueCond.int_gte("quest", 5i32))
+        .with_cond(DialogueCond.int_lte("quest", 5i32))
+        .with_cond(DialogueCond.int_eq("quest", 5i32))
+    choices.push(move valid)
+
+    // Invalid: FlagTrue and FlagFalse on same key.
+    let bad_flag = ConditionalChoice.new("Impossible flag", 2u32)
+        .with_cond(DialogueCond.flag_true("door_open"))
+        .with_cond(DialogueCond.flag_false("door_open"))
+    choices.push(move bad_flag)
+
+    // Invalid: IntGte > IntLte.
+    let bad_range = ConditionalChoice.new("Impossible range", 3u32)
+        .with_cond(DialogueCond.int_gte("level", 10i32))
+        .with_cond(DialogueCond.int_lte("level", 4i32))
+    choices.push(move bad_range)
+
+    // Invalid: conflicting IntEq values.
+    let bad_eq = ConditionalChoice.new("Impossible eq", 4u32)
+        .with_cond(DialogueCond.int_eq("stage", 1i32))
+        .with_cond(DialogueCond.int_eq("stage", 2i32))
+    choices.push(move bad_eq)
+
+    // Invalid: IntEq outside IntGte bound.
+    let bad_eq_bound = ConditionalChoice.new("Impossible eq bound", 5u32)
+        .with_cond(DialogueCond.int_eq("score", 3i32))
+        .with_cond(DialogueCond.int_gte("score", 5i32))
+    choices.push(move bad_eq_bound)
+
+    let diags = audit_contradictory_choices(choices)
+    assert diags.len() == 4u64
+}
+
+test "audit_contradictory_choices returns empty for consistent choices" {
+    let choices = Vec.new<ConditionalChoice>()
+    let c1 = ConditionalChoice.new("Open", 1u32)
+        .with_cond(DialogueCond.flag_true("a"))
+        .with_cond(DialogueCond.flag_false("b"))
+        .with_cond(DialogueCond.int_gte("x", 0i32))
+        .with_cond(DialogueCond.int_lte("x", 10i32))
+    choices.push(move c1)
+    assert audit_contradictory_choices(choices).len() == 0u64
+}
+
+test "prop IntGte IntLte IntEq match numeric comparisons" (seed: u64, mut random: std.Tape) {
+    let val = random.int_span(-1000, 1000).to_i32()
+    let thr = random.int_span(-1000, 1000).to_i32()
+
+    let store = FlagStore.new()
+    store.set_int("v", val)
+
+    assert eval_cond(store, DialogueCond.int_eq("v", thr)) == (val == thr)
+    assert eval_cond(store, DialogueCond.int_gte("v", thr)) == (val >= thr)
+    assert eval_cond(store, DialogueCond.int_lte("v", thr)) == (val <= thr)
+    assert eval_cond(store, DialogueCond.int_eq("v", thr))
+        == (eval_cond(store, DialogueCond.int_gte("v", thr))
+            && eval_cond(store, DialogueCond.int_lte("v", thr)))
+}
+
+test "prop FlagTrue and FlagFalse are strict complements and always flagged together" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let val = random.uint_span(0, 1) == 1u64
+    let store = FlagStore.new()
+    store.set_bool("f", val)
+
+    let t = eval_cond(store, DialogueCond.flag_true("f"))
+    let f = eval_cond(store, DialogueCond.flag_false("f"))
+    assert t == val
+    assert f == !val
+    assert t != f
+
+    let choices = Vec.new<ConditionalChoice>()
+    let bad = ConditionalChoice.new("Conflict", 1u32)
+        .with_cond(DialogueCond.flag_true("f"))
+        .with_cond(DialogueCond.flag_false("f"))
+    choices.push(move bad)
+    assert !eval_all(store, choices[0].conds)
+    assert audit_contradictory_choices(choices).len() == 1u64
+}

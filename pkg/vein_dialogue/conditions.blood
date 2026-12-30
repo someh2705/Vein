@@ -1,0 +1,324 @@
+namespace vein_dialogue
+
+priv struct BoolFlagEntry {
+    key: str,
+    value: bool,
+}
+
+priv struct IntFlagEntry {
+    key: str,
+    value: i32,
+}
+
+/// Pure key-value store for boolean story flags and signed integer dialogue counters.
+pub struct FlagStore {
+    priv bools: Vec<BoolFlagEntry>,
+    priv ints: Vec<IntFlagEntry>,
+}
+
+/// Comparison operator evaluated by `DialogueCond`.
+@derive(Copy, Eq, Show)
+pub enum CondOp {
+    FlagTrue,
+    FlagFalse,
+    IntEq,
+    IntGte,
+    IntLte,
+}
+
+/// A single condition gating a dialogue choice against a `FlagStore`.
+pub struct DialogueCond {
+    pub key: str,
+    pub op: CondOp,
+    pub threshold: i32,
+}
+
+/// A dialogue choice guarded by zero or more conjunctive `DialogueCond` predicates.
+pub struct ConditionalChoice {
+    pub label: str,
+    pub next_node: u32,
+    pub conds: Vec<DialogueCond>,
+}
+
+priv fn find_bool_idx(store: FlagStore, key: str) -> Option<u64> {
+    let n = store.bools.len()
+    for i in 0..n {
+        if store.bools[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_int_idx(store: FlagStore, key: str) -> Option<u64> {
+    let n = store.ints.len()
+    for i in 0..n {
+        if store.ints[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Creates an empty `FlagStore`.
+pub fn FlagStore.new() -> FlagStore {
+    FlagStore {
+        bools: Vec.new<BoolFlagEntry>(),
+        ints: Vec.new<IntFlagEntry>(),
+    }
+}
+
+/// Sets a boolean story flag value, inserting the key if absent.
+pub fn FlagStore.set_bool(mut store: FlagStore, key: str, value: bool) {
+    match find_bool_idx(store, key) {
+        .Some(idx) => {
+            let entries = store.bools.view_of_mut()
+            entries[idx].value = value
+        }
+        .None => {
+            store.bools.push(BoolFlagEntry {
+                key: key.clone(),
+                value,
+            })
+        }
+    }
+}
+
+/// Returns the boolean value for `key`, or `false` if unset.
+pub fn FlagStore.get_bool(store: FlagStore, key: str) -> bool {
+    match find_bool_idx(store, key) {
+        .Some(idx) => store.bools[idx].value,
+        .None => false,
+    }
+}
+
+/// Sets a signed integer counter value, inserting the key if absent.
+pub fn FlagStore.set_int(mut store: FlagStore, key: str, value: i32) {
+    match find_int_idx(store, key) {
+        .Some(idx) => {
+            let entries = store.ints.view_of_mut()
+            entries[idx].value = value
+        }
+        .None => {
+            store.ints.push(IntFlagEntry {
+                key: key.clone(),
+                value,
+            })
+        }
+    }
+}
+
+/// Returns the integer value for `key`, or `0` if unset.
+pub fn FlagStore.get_int(store: FlagStore, key: str) -> i32 {
+    match find_int_idx(store, key) {
+        .Some(idx) => store.ints[idx].value,
+        .None => 0i32,
+    }
+}
+
+/// Removes all boolean flags and integer counters from `store`.
+pub fn FlagStore.clear(mut store: FlagStore) {
+    store.bools.clear()
+    store.ints.clear()
+}
+
+/// Constructs a condition requiring boolean flag `key` to be `true`.
+pub fn DialogueCond.flag_true(key: str) -> DialogueCond {
+    DialogueCond { key: key.clone(), op: .FlagTrue, threshold: 0i32 }
+}
+
+/// Constructs a condition requiring boolean flag `key` to be `false`.
+pub fn DialogueCond.flag_false(key: str) -> DialogueCond {
+    DialogueCond { key: key.clone(), op: .FlagFalse, threshold: 0i32 }
+}
+
+/// Constructs a condition requiring integer counter `key` to equal `threshold`.
+pub fn DialogueCond.int_eq(key: str, threshold: i32) -> DialogueCond {
+    DialogueCond { key: key.clone(), op: .IntEq, threshold }
+}
+
+/// Constructs a condition requiring integer counter `key` to be `>= threshold`.
+pub fn DialogueCond.int_gte(key: str, threshold: i32) -> DialogueCond {
+    DialogueCond { key: key.clone(), op: .IntGte, threshold }
+}
+
+/// Constructs a condition requiring integer counter `key` to be `<= threshold`.
+pub fn DialogueCond.int_lte(key: str, threshold: i32) -> DialogueCond {
+    DialogueCond { key: key.clone(), op: .IntLte, threshold }
+}
+
+/// Constructs an unconditional `ConditionalChoice`.
+pub fn ConditionalChoice.new(label: str, next_node: u32) -> ConditionalChoice {
+    ConditionalChoice {
+        label: label.clone(),
+        next_node,
+        conds: Vec.new<DialogueCond>(),
+    }
+}
+
+/// Appends a condition to `choice` and returns the updated choice.
+pub fn ConditionalChoice.with_cond(
+    move choice: ConditionalChoice,
+    move cond: DialogueCond,
+) -> ConditionalChoice {
+    choice.conds.push(move cond)
+    move choice
+}
+
+priv fn clone_cond(c: DialogueCond) -> DialogueCond {
+    DialogueCond {
+        key: c.key.clone(),
+        op: c.op,
+        threshold: c.threshold,
+    }
+}
+
+priv fn clone_choice(choice: ConditionalChoice) -> ConditionalChoice {
+    let copied = Vec.with_capacity<DialogueCond>(choice.conds.len())
+    for i in 0..choice.conds.len() {
+        copied.push(clone_cond(choice.conds[i]))
+    }
+    ConditionalChoice {
+        label: choice.label.clone(),
+        next_node: choice.next_node,
+        conds: move copied,
+    }
+}
+
+/// Evaluates a single `DialogueCond` against `store`.
+pub fn eval_cond(store: FlagStore, cond: DialogueCond) -> bool {
+    match cond.op {
+        .FlagTrue => store.get_bool(cond.key),
+        .FlagFalse => !store.get_bool(cond.key),
+        .IntEq => store.get_int(cond.key) == cond.threshold,
+        .IntGte => store.get_int(cond.key) >= cond.threshold,
+        .IntLte => store.get_int(cond.key) <= cond.threshold,
+    }
+}
+
+/// Evaluates all conditions in `conds` conjunctively (empty list returns `true`).
+pub fn eval_all(store: FlagStore, conds: Vec<DialogueCond>) -> bool {
+    for i in 0..conds.len() {
+        if !eval_cond(store, conds[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns cloned choices from `choices` whose conditions all hold in `store`, preserving order.
+pub fn filter_available_choices(
+    choices: Vec<ConditionalChoice>,
+    store: FlagStore,
+) -> Vec<ConditionalChoice> {
+    let out = Vec.new<ConditionalChoice>()
+    for i in 0..choices.len() {
+        if eval_all(store, choices[i].conds) {
+            out.push(clone_choice(choices[i]))
+        }
+    }
+    out
+}
+
+priv fn str_vec_contains(items: Vec<str>, target: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_flag_contradiction(mut out: Vec<str>, label: str, key: str) {
+    let msg = std.bytes.Bytes.new()
+    msg.push_str("choice '")
+    msg.push_str(label)
+    msg.push_str("' requires both FlagTrue and FlagFalse on '")
+    msg.push_str(key)
+    msg.push_str("'")
+    out.push(msg.into_str_lossy())
+}
+
+priv fn push_int_contradiction(mut out: Vec<str>, label: str, key: str) {
+    let msg = std.bytes.Bytes.new()
+    msg.push_str("choice '")
+    msg.push_str(label)
+    msg.push_str("' has contradictory integer bounds on '")
+    msg.push_str(key)
+    msg.push_str("'")
+    out.push(msg.into_str_lossy())
+}
+
+/// Checks each choice for unsatisfiable conditions on the same key:
+/// - both `FlagTrue` and `FlagFalse` on a boolean flag key
+/// - conflicting `IntEq` / `IntGte` / `IntLte` bounds on an integer counter key
+///
+/// Returns human-readable diagnostic messages (empty when all choices are consistent).
+pub fn audit_contradictory_choices(choices: Vec<ConditionalChoice>) -> Vec<str> {
+    let diagnostics = Vec.new<str>()
+    for ci in 0..choices.len() {
+        let label = choices[ci].label.clone()
+        let seen_keys = Vec.new<str>()
+        let cond_count = choices[ci].conds.len()
+        for i in 0..cond_count {
+            let key = choices[ci].conds[i].key.clone()
+            if !str_vec_contains(seen_keys, key) {
+                seen_keys.push(key.clone())
+                let need_true = false
+                let need_false = false
+                let has_eq = false
+                let eq_val = 0i32
+                let eq_conflict = false
+                let has_min = false
+                let min_val = 0i32
+                let has_max = false
+                let max_val = 0i32
+
+                for j in 0..cond_count {
+                    if choices[ci].conds[j].key == key {
+                        let t = choices[ci].conds[j].threshold
+                        match choices[ci].conds[j].op {
+                            .FlagTrue => {
+                                need_true = true
+                            }
+                            .FlagFalse => {
+                                need_false = true
+                            }
+                            .IntEq => {
+                                if has_eq && eq_val != t {
+                                    eq_conflict = true
+                                } else {
+                                    has_eq = true
+                                    eq_val = t
+                                }
+                            }
+                            .IntGte => {
+                                if !has_min || t > min_val {
+                                    has_min = true
+                                    min_val = t
+                                }
+                            }
+                            .IntLte => {
+                                if !has_max || t < max_val {
+                                    has_max = true
+                                    max_val = t
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if need_true && need_false {
+                    push_flag_contradiction(mut diagnostics, label, key)
+                }
+                let bad_range = has_min && has_max && min_val > max_val
+                let eq_below = has_eq && has_min && eq_val < min_val
+                let eq_above = has_eq && has_max && eq_val > max_val
+                if eq_conflict || bad_range || eq_below || eq_above {
+                    push_int_contradiction(mut diagnostics, label, key)
+                }
+            }
+        }
+    }
+    diagnostics
+}
