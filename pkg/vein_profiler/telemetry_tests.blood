@@ -1,0 +1,264 @@
+namespace vein_profiler
+
+priv fn tel_cursor_bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+priv fn tel_assert_valid_json_object(json: str) {
+    let buf = tel_cursor_bytes(json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    let kind = try { cur.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Null
+    } }
+    assert kind == .Object
+    try { cur.skip_value()? } catch { std.json.Bad { .. } => {
+        assert false
+    } }
+    assert cur.at_end()
+}
+
+priv fn tel_must_field(c: std.json.Cursor, key: str) -> std.json.Cursor {
+    try { c.field(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        c
+    } }
+}
+
+priv fn tel_must_next_field(mut c: std.json.Cursor) -> Option<std.json.Field> {
+    try { c.next_field()? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn tel_must_u64(c: std.json.Cursor) -> u64 {
+    try { c.as_u64()? } catch { std.json.Bad { .. } => {
+        assert false
+        0u64
+    } }
+}
+
+priv fn tel_must_f64(c: std.json.Cursor) -> f64 {
+    try { c.as_f64()? } catch { std.json.Bad { .. } => {
+        assert false
+        0.0f64
+    } }
+}
+
+priv fn tel_must_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    try { c.opt_u64(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn tel_must_opt_f64(c: std.json.Cursor, key: str) -> Option<f64> {
+    try { c.opt_f64(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn tel_assert_pos_zero_f32(v: f32) {
+    assert std.f32.to_bits(v) == 0u32
+}
+
+test "empty telemetry registry returns zeros and empty JSON objects" {
+    let r = TelemetryRegistry.new()
+    assert r.counter_count() == 0u64
+    assert r.gauge_count() == 0u64
+    assert r.counter_of("missing") == 0u64
+    tel_assert_pos_zero_f32(r.gauge_of("missing"))
+
+    let json = telemetry_to_json(r)
+    assert json == "{\"counters\":{},\"gauges\":{}}"
+    tel_assert_valid_json_object(json)
+}
+
+test "inc_counter accumulates monotonically and saturates near u64 MAX" {
+    let r = TelemetryRegistry.new()
+    assert r.inc_counter("frames", 0u64) == 0u64
+    assert r.counter_count() == 1u64
+    assert r.inc_counter("frames", 3u64) == 3u64
+    assert r.inc_counter("frames", 7u64) == 10u64
+    assert r.counter_of("frames") == 10u64
+
+    let near_max = std.u64.MAX - 5u64
+    assert r.inc_counter("bytes", near_max) == near_max
+    assert r.counter_count() == 2u64
+    assert r.inc_counter("bytes", 4u64) == std.u64.MAX - 1u64
+    assert r.inc_counter("bytes", 10u64) == std.u64.MAX
+    assert r.inc_counter("bytes", 1u64) == std.u64.MAX
+    assert r.inc_counter("bytes", std.u64.MAX) == std.u64.MAX
+    assert r.counter_of("bytes") == std.u64.MAX
+    assert r.counter_of("frames") == 10u64
+}
+
+test "set_gauge and gauge_of normalize non-finite values and negative zero" {
+    let r = TelemetryRegistry.new()
+    r.set_gauge("fps", 60.5f32)
+    assert r.gauge_count() == 1u64
+    assert r.gauge_of("fps") == 60.5f32
+
+    r.set_gauge("fps", -12.25f32)
+    assert r.gauge_count() == 1u64
+    assert r.gauge_of("fps") == -12.25f32
+
+    r.set_gauge("nan_g", std.f32.NAN)
+    r.set_gauge("inf_g", std.f32.INFINITY)
+    r.set_gauge("ninf_g", std.f32.NEG_INFINITY)
+    r.set_gauge("neg_zero", -0.0f32)
+    assert r.gauge_count() == 5u64
+
+    tel_assert_pos_zero_f32(r.gauge_of("nan_g"))
+    tel_assert_pos_zero_f32(r.gauge_of("inf_g"))
+    tel_assert_pos_zero_f32(r.gauge_of("ninf_g"))
+    tel_assert_pos_zero_f32(r.gauge_of("neg_zero"))
+
+    // Overwriting a finite gauge with a non-finite value normalizes it back to +0.0.
+    r.set_gauge("fps", std.f32.INFINITY)
+    tel_assert_pos_zero_f32(r.gauge_of("fps"))
+}
+
+test "clear empties counters and gauges for reuse" {
+    let r = TelemetryRegistry.new()
+    let _ = r.inc_counter("draws", 42u64)
+    let _ = r.inc_counter("ticks", 100u64)
+    r.set_gauge("cpu_ms", 4.5f32)
+    r.set_gauge("mem_mb", 128.0f32)
+    assert r.counter_count() == 2u64
+    assert r.gauge_count() == 2u64
+
+    r.clear()
+    assert r.counter_count() == 0u64
+    assert r.gauge_count() == 0u64
+    assert r.counter_of("draws") == 0u64
+    assert r.counter_of("ticks") == 0u64
+    tel_assert_pos_zero_f32(r.gauge_of("cpu_ms"))
+    assert telemetry_to_json(r) == "{\"counters\":{},\"gauges\":{}}"
+
+    assert r.inc_counter("draws", 5u64) == 5u64
+    r.set_gauge("cpu_ms", 2.0f32)
+    assert r.counter_count() == 1u64
+    assert r.gauge_count() == 1u64
+    assert r.counter_of("draws") == 5u64
+    assert r.gauge_of("cpu_ms") == 2.0f32
+}
+
+test "telemetry_to_json emits deterministic sorted key order independent of insertion order" {
+    let a = TelemetryRegistry.new()
+    let _ = a.inc_counter("zeta", 3u64)
+    let _ = a.inc_counter("alpha", 1u64)
+    let _ = a.inc_counter("mid", 2u64)
+    a.set_gauge("temp", 72.5f32)
+    a.set_gauge("cpu", 0.25f32)
+    a.set_gauge("mem", 512.0f32)
+
+    let b = TelemetryRegistry.new()
+    let _ = b.inc_counter("mid", 2u64)
+    let _ = b.inc_counter("zeta", 3u64)
+    let _ = b.inc_counter("alpha", 1u64)
+    b.set_gauge("mem", 512.0f32)
+    b.set_gauge("temp", 72.5f32)
+    b.set_gauge("cpu", 0.25f32)
+
+    let json_a = telemetry_to_json(a)
+    let json_b = telemetry_to_json(b)
+    assert json_a == json_b
+    tel_assert_valid_json_object(json_a)
+
+    let buf = tel_cursor_bytes(json_a)
+    let root = std.json.Cursor.new(buf.view_of())
+
+    let counters = tel_must_field(root, "counters")
+    let c0 = tel_must_next_field(mut counters)
+    assert c0 is .Some(f0) && std.text.from_utf8_lossy(f0.key_raw) == "alpha" && tel_must_u64(f0.value) == 1u64
+    let c1 = tel_must_next_field(mut counters)
+    assert c1 is .Some(f1) && std.text.from_utf8_lossy(f1.key_raw) == "mid" && tel_must_u64(f1.value) == 2u64
+    let c2 = tel_must_next_field(mut counters)
+    assert c2 is .Some(f2) && std.text.from_utf8_lossy(f2.key_raw) == "zeta" && tel_must_u64(f2.value) == 3u64
+    assert tel_must_next_field(mut counters) is .None
+
+    let gauges = tel_must_field(root, "gauges")
+    let g0 = tel_must_next_field(mut gauges)
+    assert g0 is .Some(gf0) && std.text.from_utf8_lossy(gf0.key_raw) == "cpu" && tel_must_f64(gf0.value).to_f32() == 0.25f32
+    let g1 = tel_must_next_field(mut gauges)
+    assert g1 is .Some(gf1) && std.text.from_utf8_lossy(gf1.key_raw) == "mem" && tel_must_f64(gf1.value).to_f32() == 512.0f32
+    let g2 = tel_must_next_field(mut gauges)
+    assert g2 is .Some(gf2) && std.text.from_utf8_lossy(gf2.key_raw) == "temp" && tel_must_f64(gf2.value).to_f32() == 72.5f32
+    assert tel_must_next_field(mut gauges) is .None
+}
+
+test "telemetry_to_json escapes quotes newlines backslashes and control chars verified via Cursor" {
+    let r = TelemetryRegistry.new()
+    let ctrl_buf = std.bytes.Bytes.new()
+    ctrl_buf.push_str("c")
+    ctrl_buf.push_byte(1u8)
+    let ctrl_name = ctrl_buf.into_str_lossy()
+
+    let _ = r.inc_counter("say \"hi\"\nline\\2", std.u64.MAX)
+    let _ = r.inc_counter(ctrl_name, 9u64)
+    r.set_gauge("tab\there\r\"g\"", -3.5f32)
+    r.set_gauge("bad_inf", std.f32.INFINITY)
+
+    let json = telemetry_to_json(r)
+    tel_assert_valid_json_object(json)
+
+    let buf = tel_cursor_bytes(json)
+    let root = std.json.Cursor.new(buf.view_of())
+
+    let counters = tel_must_field(root, "counters")
+    let c0 = tel_must_next_field(mut counters)
+    assert c0 is .Some(cf0)
+        && std.text.from_utf8_lossy(cf0.key_raw) == "c\\u0001"
+        && tel_must_u64(cf0.value) == 9u64
+    let c1 = tel_must_next_field(mut counters)
+    assert c1 is .Some(cf1)
+        && std.text.from_utf8_lossy(cf1.key_raw) == "say \\\"hi\\\"\\nline\\\\2"
+        && tel_must_u64(cf1.value) == std.u64.MAX
+    assert tel_must_next_field(mut counters) is .None
+
+    let counters_lookup = tel_must_field(root, "counters")
+    assert tel_must_opt_u64(counters_lookup, "say \"hi\"\nline\\2") == .Some(std.u64.MAX)
+    assert tel_must_opt_u64(counters_lookup, ctrl_name) == .Some(9u64)
+
+    let gauges = tel_must_field(root, "gauges")
+    let g0 = tel_must_next_field(mut gauges)
+    assert g0 is .Some(gf0)
+        && std.text.from_utf8_lossy(gf0.key_raw) == "bad_inf"
+        && std.f32.to_bits(tel_must_f64(gf0.value).to_f32()) == 0u32
+    let g1 = tel_must_next_field(mut gauges)
+    assert g1 is .Some(gf1)
+        && std.text.from_utf8_lossy(gf1.key_raw) == "tab\\there\\r\\\"g\\\""
+        && tel_must_f64(gf1.value).to_f32() == -3.5f32
+    assert tel_must_next_field(mut gauges) is .None
+
+    let gauges_lookup = tel_must_field(root, "gauges")
+    assert tel_must_opt_f64(gauges_lookup, "bad_inf") is .Some(inf_val) && inf_val.to_f32() == 0.0f32
+    assert tel_must_opt_f64(gauges_lookup, "tab\there\r\"g\"") is .Some(g_val) && g_val.to_f32() == -3.5f32
+}
+
+test "prop inc_counter is always monotonically non-decreasing" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let r = TelemetryRegistry.new()
+    let keys = ["alpha", "beta", "gamma", "delta"]
+    let prev = [0u64, 0u64, 0u64, 0u64]
+    let steps = random.uint_span(1u64, 64u64)
+    for _ in 0..steps {
+        let idx = random.uint_span(0u64, 3u64)
+        let delta = random.uint_span(0u64, std.u64.MAX) ^ (seed & 255u64)
+        let before = r.counter_of(keys[idx])
+        assert before == prev[idx]
+        let after = r.inc_counter(keys[idx], delta)
+        assert after >= before
+        assert r.counter_of(keys[idx]) == after
+        assert after == std.u64.saturating_add(before, delta)
+        prev[idx] = after
+    }
+    assert r.counter_count() <= 4u64
+}
