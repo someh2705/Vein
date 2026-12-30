@@ -1,0 +1,130 @@
+namespace vein_voxel
+
+priv fn sum_quad_area(quads: Vec<MergedQuad>) -> u64 {
+    let total = 0u64
+    for i in 0..quads.len() {
+        let q = quads[i]
+        total = total + q.w.to_u64() * q.h.to_u64()
+    }
+    total
+}
+
+test "greedy mesh empty chunk produces zero quads and zero stats" {
+    let c = VoxelChunk.new()
+    let quads = greedy_mesh_chunk(c)
+    assert quads.len() == 0u64
+    assert sum_quad_area(quads) == 0u64
+
+    let stats = audit_greedy_mesh(c)
+    assert stats.naive_faces == 0u32
+    assert stats.merged_quads == 0u32
+    assert stats.reduction_pct == 0.0f32
+}
+
+test "greedy mesh solid 16x16x16 chunk reduces 1536 faces to 6 quads" {
+    let c = VoxelChunk.new()
+    c.fill_box(0, 0, 0, 15, 15, 15, 7u16)
+    let quads = greedy_mesh_chunk(c)
+    assert quads.len() == 6u64
+    assert sum_quad_area(quads) == c.count_exposed_faces()
+    assert sum_quad_area(quads) == 1536u64
+
+    for i in 0..quads.len() {
+        let q = quads[i]
+        assert q.w == 16u8
+        assert q.h == 16u8
+        assert q.block_id == 7u8
+    }
+
+    assert quads[0] == MergedQuad { dir: .PosX, x: 15u8, y: 0u8, z: 0u8, w: 16u8, h: 16u8, block_id: 7u8 }
+    assert quads[1] == MergedQuad { dir: .NegX, x: 0u8, y: 0u8, z: 0u8, w: 16u8, h: 16u8, block_id: 7u8 }
+    assert quads[2] == MergedQuad { dir: .PosY, x: 0u8, y: 15u8, z: 0u8, w: 16u8, h: 16u8, block_id: 7u8 }
+    assert quads[3] == MergedQuad { dir: .NegY, x: 0u8, y: 0u8, z: 0u8, w: 16u8, h: 16u8, block_id: 7u8 }
+    assert quads[4] == MergedQuad { dir: .PosZ, x: 0u8, y: 0u8, z: 15u8, w: 16u8, h: 16u8, block_id: 7u8 }
+    assert quads[5] == MergedQuad { dir: .NegZ, x: 0u8, y: 0u8, z: 0u8, w: 16u8, h: 16u8, block_id: 7u8 }
+
+    let stats = audit_greedy_mesh(c)
+    assert stats.naive_faces == 1536u32
+    assert stats.merged_quads == 6u32
+    assert std.f32.abs(stats.reduction_pct - 99.609375f32) < 1.0e-3f32
+}
+
+test "greedy mesh does not merge across different block ids" {
+    let c = VoxelChunk.new()
+    // 4x1x1 strip with alternating block ids 1 and 2 exposes 18 faces and cannot merge along X.
+    assert c.set(2, 3, 4, 1u16)
+    assert c.set(3, 3, 4, 2u16)
+    assert c.set(4, 3, 4, 1u16)
+    assert c.set(5, 3, 4, 2u16)
+    let quads = greedy_mesh_chunk(c)
+    assert sum_quad_area(quads) == c.count_exposed_faces()
+    assert quads.len() == 18u64
+
+    // A solid 16x16x16 chunk using block id > 255 still stays solid and saturates to 255u8.
+    let hi = VoxelChunk.new()
+    hi.fill_box(0, 0, 0, 15, 15, 15, 300u16)
+    let hi_quads = greedy_mesh_chunk(hi)
+    assert hi_quads.len() == 6u64
+    assert hi_quads[0].block_id == 255u8
+}
+
+test "greedy mesh single block and rectangular slab" {
+    let single = VoxelChunk.new()
+    assert single.set(5, 6, 7, 3u16)
+    let sq = greedy_mesh_chunk(single)
+    assert sq.len() == 6u64
+    assert sum_quad_area(sq) == 6u64
+    assert audit_greedy_mesh(single).reduction_pct == 0.0f32
+
+    let slab = VoxelChunk.new()
+    slab.fill_box(1, 2, 3, 4, 2, 8, 9u16)
+    // 4x1x6 slab: 6 quads, area = 2*(4*6 + 4*1 + 6*1) = 68.
+    let slq = greedy_mesh_chunk(slab)
+    assert slq.len() == 6u64
+    assert sum_quad_area(slq) == 68u64
+    assert sum_quad_area(slq) == slab.count_exposed_faces()
+}
+
+test "greedy mesh hollow shell merges outer and inner cavity faces" {
+    let c = VoxelChunk.new()
+    c.fill_box(4, 4, 4, 8, 8, 8, 1u16)
+    c.fill_box(5, 5, 5, 7, 7, 7, 0u16)
+    // Outer 5x5x5 gives 6 quads (area 150); inner 3x3x3 cavity gives 6 quads (area 54).
+    let quads = greedy_mesh_chunk(c)
+    assert quads.len() == 12u64
+    assert sum_quad_area(quads) == 204u64
+    assert sum_quad_area(quads) == c.count_exposed_faces()
+}
+
+test "property: greedy mesh area always equals count_exposed_faces" (seed: u64, mut random: std.Tape) {
+    let c = VoxelChunk.new()
+    let box_count = random.int_span(1, 8).to_i32()
+    for _ in 0..box_count {
+        let x0 = random.int_span(0, 15).to_i32()
+        let y0 = random.int_span(0, 15).to_i32()
+        let z0 = random.int_span(0, 15).to_i32()
+        let x1 = random.int_span(x0.to_i64(), 15).to_i32()
+        let y1 = random.int_span(y0.to_i64(), 15).to_i32()
+        let z1 = random.int_span(z0.to_i64(), 15).to_i32()
+        let block = random.int_span(0, 4).to_u16()
+        c.fill_box(x0, y0, z0, x1, y1, z1, block)
+    }
+
+    let exposed = c.count_exposed_faces()
+    let quads = greedy_mesh_chunk(c)
+    assert sum_quad_area(quads) == exposed
+    assert quads.len() <= exposed
+
+    for i in 0..quads.len() {
+        let q = quads[i]
+        assert q.w >= 1u8 && q.w <= 16u8
+        assert q.h >= 1u8 && q.h <= 16u8
+        assert q.x < 16u8 && q.y < 16u8 && q.z < 16u8
+        assert q.block_id != 0u8
+    }
+
+    // Re-running on identical input produces identical quad count and stats.
+    let stats = audit_greedy_mesh(c)
+    assert stats.naive_faces == exposed.to_u32()
+    assert stats.merged_quads == quads.len().to_u32()
+}
