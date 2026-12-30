@@ -11,6 +11,7 @@ Workspace {
         "pkg/vein_ui",
         "pkg/vein_audio",
         "pkg/vein_playtest",
+        "pkg/vein_anim",
         "examples/orbit_sim",
         "examples/vein_arena",
     ]

@@ -1,0 +1,282 @@
+namespace vein_anim
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn draw_ease_kind(mut t: std.Tape) -> EaseKind {
+    let idx = t.uint_span(0u64, 5u64)
+    ease_from_tag(idx.to_u8())
+}
+
+priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+test "vein_anim version matches 1.1.0" {
+    assert version() == "1.1.0"
+}
+
+test "ease tag round-trip and unknown fallback" {
+    assert ease_from_tag(ease_to_tag(.Linear)) == .Linear
+    assert ease_from_tag(ease_to_tag(.EaseInQuad)) == .EaseInQuad
+    assert ease_from_tag(ease_to_tag(.EaseOutQuad)) == .EaseOutQuad
+    assert ease_from_tag(ease_to_tag(.EaseInOutCubic)) == .EaseInOutCubic
+    assert ease_from_tag(ease_to_tag(.EaseOutBack)) == .EaseOutBack
+    assert ease_from_tag(ease_to_tag(.EaseOutBounce)) == .EaseOutBounce
+    assert ease_from_tag(99u8) == .Linear
+    assert ease_from_tag(255u8) == .Linear
+}
+
+test "all six ease curves match exact endpoints and midpoint values" {
+    assert eval_ease(.Linear, 0.0f32) == 0.0f32
+    assert approx_f32(eval_ease(.Linear, 0.5f32), 0.5f32, 1.0e-6f32)
+    assert eval_ease(.Linear, 1.0f32) == 1.0f32
+
+    assert eval_ease(.EaseInQuad, 0.0f32) == 0.0f32
+    assert approx_f32(eval_ease(.EaseInQuad, 0.5f32), 0.25f32, 1.0e-6f32)
+    assert eval_ease(.EaseInQuad, 1.0f32) == 1.0f32
+
+    assert eval_ease(.EaseOutQuad, 0.0f32) == 0.0f32
+    assert approx_f32(eval_ease(.EaseOutQuad, 0.5f32), 0.75f32, 1.0e-6f32)
+    assert eval_ease(.EaseOutQuad, 1.0f32) == 1.0f32
+
+    assert eval_ease(.EaseInOutCubic, 0.0f32) == 0.0f32
+    assert approx_f32(eval_ease(.EaseInOutCubic, 0.5f32), 0.5f32, 1.0e-6f32)
+    assert approx_f32(eval_ease(.EaseInOutCubic, 0.25f32), 0.0625f32, 1.0e-6f32)
+    assert approx_f32(eval_ease(.EaseInOutCubic, 0.75f32), 0.9375f32, 1.0e-6f32)
+    assert eval_ease(.EaseInOutCubic, 1.0f32) == 1.0f32
+
+    assert eval_ease(.EaseOutBack, 0.0f32) == 0.0f32
+    // EaseOutBack overshoots past 1.0 at t = 0.5
+    assert eval_ease(.EaseOutBack, 0.5f32) > 1.0f32
+    assert approx_f32(eval_ease(.EaseOutBack, 0.5f32), 1.0876975f32, 1.0e-5f32)
+    assert eval_ease(.EaseOutBack, 1.0f32) == 1.0f32
+
+    assert eval_ease(.EaseOutBounce, 0.0f32) == 0.0f32
+    assert approx_f32(eval_ease(.EaseOutBounce, 0.5f32), 0.765625f32, 1.0e-5f32)
+    assert eval_ease(.EaseOutBounce, 1.0f32) == 1.0f32
+}
+
+test "eval_ease clamps out-of-range and non-finite inputs" {
+    assert eval_ease(.EaseInQuad, -2.0f32) == 0.0f32
+    assert eval_ease(.EaseOutQuad, -0.001f32) == 0.0f32
+    assert eval_ease(.EaseInOutCubic, std.f32.NEG_INFINITY) == 0.0f32
+    assert eval_ease(.EaseOutBack, std.f32.NAN) == 0.0f32
+    assert eval_ease(.EaseOutBounce, 1.001f32) == 1.0f32
+    assert eval_ease(.EaseOutBack, 5.0f32) == 1.0f32
+    assert eval_ease(.Linear, std.f32.INFINITY) == 1.0f32
+}
+
+test "TweenTrack non-looping completion and newly-finished count" {
+    let bank = TweenTrack.SoA.new()
+    bank.push(TweenTrack.new(0.0f32, 10.0f32, 1.0f32, .Linear, false))
+    bank.push(TweenTrack.new(100.0f32, 200.0f32, 0.5f32, .EaseInQuad, false))
+
+    // Zero / negative / non-finite dt are ignored
+    assert step_tweens_soa(mut bank, 0.0f32) == 0u64
+    assert step_tweens_soa(mut bank, -0.25f32) == 0u64
+    assert step_tweens_soa(mut bank, std.f32.NAN) == 0u64
+    assert step_tweens_soa(mut bank, std.f32.INFINITY) == 0u64
+
+    let done1 = step_tweens_soa(mut bank, 0.5f32)
+    assert done1 == 1u64
+    let v1 = bank.view_of()
+    assert approx_f32(v1.elapsed[0u64], 0.5f32, 1.0e-6f32)
+    assert approx_f32(v1.current[0u64], 5.0f32, 1.0e-5f32)
+    assert v1.finished[0u64] == 0u8
+    assert approx_f32(v1.elapsed[1u64], 0.5f32, 1.0e-6f32)
+    assert v1.current[1u64] == 200.0f32
+    assert v1.finished[1u64] == 1u8
+
+    let done2 = step_tweens_soa(mut bank, 1.0f32)
+    assert done2 == 1u64
+    let v2 = bank.view_of()
+    assert v2.elapsed[0u64] == 1.0f32
+    assert v2.current[0u64] == 10.0f32
+    assert v2.finished[0u64] == 1u8
+
+    // Subsequent steps do not recount already-finished tracks
+    assert step_tweens_soa(mut bank, 0.5f32) == 0u64
+}
+
+test "TweenTrack looping wraps elapsed and never finishes" {
+    let bank = TweenTrack.SoA.new()
+    bank.push(TweenTrack.new(0.0f32, 20.0f32, 1.0f32, .Linear, true))
+
+    assert step_tweens_soa(mut bank, 0.75f32) == 0u64
+    let v1 = bank.view_of()
+    assert approx_f32(v1.elapsed[0u64], 0.75f32, 1.0e-5f32)
+    assert approx_f32(v1.current[0u64], 15.0f32, 1.0e-4f32)
+    assert v1.finished[0u64] == 0u8
+
+    // Step past multiple periods
+    assert step_tweens_soa(mut bank, 2.5f32) == 0u64
+    let v2 = bank.view_of()
+    assert approx_f32(v2.elapsed[0u64], 0.25f32, 1.0e-5f32)
+    assert approx_f32(v2.current[0u64], 5.0f32, 1.0e-4f32)
+    assert v2.finished[0u64] == 0u8
+}
+
+test "TweenTrack handles non-positive and non-finite duration cleanly" {
+    let zero = TweenTrack.new(1.0f32, 9.0f32, 0.0f32, .EaseOutQuad, false)
+    assert zero.finished == 1u8
+    assert zero.current == 9.0f32
+    assert zero.elapsed == 0.0f32
+    assert zero.duration == 0.0f32
+
+    let neg = TweenTrack.new(1.0f32, 7.0f32, -3.0f32, .Linear, true)
+    assert neg.finished == 1u8
+    assert neg.current == 7.0f32
+
+    let nan_dur = TweenTrack.new(2.0f32, 5.0f32, std.f32.NAN, .Linear, false)
+    assert nan_dur.finished == 1u8
+    assert nan_dur.current == 5.0f32
+
+    let bank = TweenTrack.SoA.new()
+    bank.push(zero)
+    assert step_tweens_soa(mut bank, 0.1f32) == 0u64
+}
+
+test "KeyframeTrack handles unsorted insertion and clamped linear sampling" {
+    let track = KeyframeTrack.new()
+    assert track.is_empty()
+    assert track.len() == 0u64
+    assert track.duration() == 0.0f32
+    assert track.sample(0.5f32) == 0.0f32
+
+    // Insert single keyframe
+    track.push(1.0f32, 4.0f32)
+    assert !track.is_empty()
+    assert track.len() == 1u64
+    assert track.duration() == 0.0f32
+    assert track.sample(-5.0f32) == 4.0f32
+    assert track.sample(1.0f32) == 4.0f32
+    assert track.sample(9.0f32) == 4.0f32
+
+    // Insert remaining keyframes out of order + ignore non-finite time
+    track.push(3.0f32, 12.0f32)
+    track.push(0.0f32, 0.0f32)
+    track.push(std.f32.NAN, 99.0f32)
+    track.push(std.f32.INFINITY, 99.0f32)
+    assert track.len() == 3u64
+    assert approx_f32(track.duration(), 3.0f32, 1.0e-6f32)
+
+    // Clamped endpoints and NaN
+    assert track.sample(-10.0f32) == 0.0f32
+    assert track.sample(std.f32.NAN) == 0.0f32
+    assert track.sample(10.0f32) == 12.0f32
+
+    // Exact keys and interpolated midpoints
+    assert approx_f32(track.sample(0.0f32), 0.0f32, 1.0e-6f32)
+    assert approx_f32(track.sample(0.5f32), 2.0f32, 1.0e-5f32)
+    assert approx_f32(track.sample(1.0f32), 4.0f32, 1.0e-5f32)
+    assert approx_f32(track.sample(2.0f32), 8.0f32, 1.0e-5f32)
+    assert approx_f32(track.sample(3.0f32), 12.0f32, 1.0e-5f32)
+}
+
+test "AnimStateMachine transitions, blend_alpha progression, and instant cuts" {
+    let sm = AnimStateMachine.new("idle")
+    assert sm.current_state() == "idle"
+    assert sm.previous_state() == "idle"
+    assert sm.blend_alpha() == 1.0f32
+    assert sm.transition_count() == 0u64
+
+    sm.add_transition("idle", "move", "run", 0.4f32)
+    sm.add_transition("run", "stop", "idle", 0.2f32)
+    sm.add_transition("run", "hurt", "hit", 0.0f32)
+
+    // Unmatched trigger does nothing
+    assert !sm.trigger("stop")
+    assert sm.current_state() == "idle"
+    assert sm.transition_count() == 0u64
+
+    // Trigger idle -> run with 0.4s blend
+    assert sm.trigger("move")
+    assert sm.current_state() == "run"
+    assert sm.previous_state() == "idle"
+    assert sm.blend_alpha() == 0.0f32
+    assert sm.transition_count() == 1u64
+
+    // Non-positive dt ignored
+    sm.step(0.0f32)
+    sm.step(-0.1f32)
+    sm.step(std.f32.NAN)
+    assert sm.blend_alpha() == 0.0f32
+
+    sm.step(0.1f32)
+    assert approx_f32(sm.blend_alpha(), 0.25f32, 1.0e-5f32)
+
+    sm.step(0.1f32)
+    assert approx_f32(sm.blend_alpha(), 0.5f32, 1.0e-5f32)
+
+    sm.step(0.5f32)
+    assert sm.blend_alpha() == 1.0f32
+
+    // Instant cut transition
+    assert sm.trigger("hurt")
+    assert sm.current_state() == "hit"
+    assert sm.previous_state() == "run"
+    assert sm.blend_alpha() == 1.0f32
+    assert sm.transition_count() == 2u64
+}
+
+test "prop eval_ease exact endpoints and finite output" (seed: u64, mut random: std.Tape) {
+    let kind = draw_ease_kind(mut random)
+    assert eval_ease(kind, 0.0f32) == 0.0f32
+    assert eval_ease(kind, 1.0f32) == 1.0f32
+
+    let t = draw_f32_scaled(mut random, -2000, 2000, 0.002f32)
+    let y = eval_ease(kind, t)
+    assert std.f32.is_finite(y)
+    if t <= 0.0f32 {
+        assert y == 0.0f32
+    }
+    if t >= 1.0f32 {
+        assert y == 1.0f32
+    }
+}
+
+test "prop step_tweens_soa keeps finite current and clamps non-looping elapsed" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let count = random.uint_span(1u64, 24u64)
+    let bank = TweenTrack.SoA.new()
+    let is_loop = Vec.new<bool>()
+    let init_dur = Vec.new<f32>()
+
+    for _ in 0..count {
+        let from_val = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let to_val = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let dur = draw_f32_scaled(mut random, 1, 200, 0.02f32)
+        let ease = draw_ease_kind(mut random)
+        let looping = random.bool()
+        bank.push(TweenTrack.new(from_val, to_val, dur, ease, looping))
+        is_loop.push(looping)
+        init_dur.push(dur)
+    }
+
+    let steps = random.uint_span(1u64, 8u64)
+    for _ in 0..steps {
+        let dt = draw_f32_scaled(mut random, 1, 100, 0.01f32)
+        let _ = step_tweens_soa(mut bank, dt)
+    }
+
+    let cols = bank.view_of()
+    for i in 0..count {
+        assert std.f32.is_finite(cols.current[i])
+        assert std.f32.is_finite(cols.elapsed[i])
+        assert cols.elapsed[i] >= 0.0f32
+        if is_loop[i] {
+            assert cols.finished[i] == 0u8
+            assert cols.elapsed[i] < init_dur[i]
+        } else {
+            assert cols.elapsed[i] <= init_dur[i]
+            if cols.finished[i] != 0u8 {
+                assert cols.elapsed[i] == init_dur[i]
+                assert cols.current[i] == cols.to_val[i]
+            }
+        }
+    }
+}
