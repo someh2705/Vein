@@ -1,0 +1,152 @@
+namespace vein_math
+
+priv fn ow_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+test "ocean wave field steepness cap and finite difference derivatives" {
+    // Deliberately over-steep waves must normalize steepness_sum <= 0.75.
+    let steep = [
+        OceanWave.new(1.0f32, 0.0f32, 8.0f32, 1.0f32, 1.5f32, 0.3f32),
+        OceanWave.new(0.6f32, 0.8f32, 5.0f32, 0.6f32, 1.2f32, 1.1f32),
+        OceanWave.new(-0.3f32, 0.9f32, 3.0f32, 0.3f32, 0.9f32, 2.0f32),
+        // Invalid zero/negative waves ignored.
+        OceanWave.new(0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32),
+        OceanWave.new(1.0f32, 0.0f32, 10.0f32, -2.0f32, 1.0f32, 0.0f32),
+    ]
+    let field = OceanWaveField.new(OCEAN_DEFAULT_GRAVITY, steep)
+    assert field.wave_count == 3u32
+    assert field.steepness_sum <= OCEAN_MAX_STEEPNESS_SUM + 1.0e-5f32
+    assert field.max_amplitude > 1.89f32 && field.max_amplitude < 1.91f32
+
+    // Central finite-difference verification of u_water = dP/dt and J = dP/d(x0, z0).
+    let x0 = 2.3f32
+    let z0 = -1.7f32
+    let t = 4.2f32
+    let eps = 1.0e-3f32
+    let p_c = eval_surface(field, x0, z0, t)
+
+    let p_tp = eval_surface(field, x0, z0, t + eps)
+    let p_tm = eval_surface(field, x0, z0, t - eps)
+    let fd_v = p_tp.pos.sub(p_tm.pos).div_scalar(2.0f32 * eps)
+    assert p_c.velocity.approx_eq(fd_v, 5.0e-3f32)
+
+    let p_xp = eval_surface(field, x0 + eps, z0, t)
+    let p_xm = eval_surface(field, x0 - eps, z0, t)
+    let p_zp = eval_surface(field, x0, z0 + eps, t)
+    let p_zm = eval_surface(field, x0, z0 - eps, t)
+    let tx = p_xp.pos.sub(p_xm.pos).div_scalar(2.0f32 * eps)
+    let tz = p_zp.pos.sub(p_zm.pos).div_scalar(2.0f32 * eps)
+
+    let (j_xx, j_xz, j_zz) = eval_ocean_jacobian(field, x0, z0, t)
+    assert std.f32.abs(j_xx - tx.x) < 5.0e-3f32
+    assert std.f32.abs(j_xz - tx.z) < 5.0e-3f32
+    assert std.f32.abs(j_xz - tz.x) < 5.0e-3f32
+    assert std.f32.abs(j_zz - tz.z) < 5.0e-3f32
+    assert std.f32.abs(p_c.jacobian - (tx.x * tz.z - tx.z * tz.x)) < 5.0e-3f32
+
+    let fd_n = tz.cross(tx).normalize()
+    assert p_c.normal.approx_eq(fd_n, 5.0e-3f32)
+    assert p_c.normal.y > 0.0f32
+    assert p_c.jacobian >= 0.06f32
+}
+
+test "ocean sunlit_swell crest foam truncation and extreme finite guards" {
+    let calm = OceanWaveField.calm(OCEAN_DEFAULT_GRAVITY)
+    let cs = sample_ocean_at_xz(calm, 10.0f32, -5.0f32, 3.0f32)
+    assert cs.height == 0.0f32
+    assert cs.normal.approx_eq(Vec3.unit_y(), DEFAULT_EPSILON)
+    assert cs.velocity.approx_eq(Vec3.zero(), DEFAULT_EPSILON)
+    assert cs.foam == 0.0f32
+    assert cs.jacobian == 1.0f32
+
+    let swell = OceanWaveField.sunlit_swell().with_foam(1.2f32, 0.5f32)
+    assert swell.wave_count == 8u32
+    assert swell.steepness_sum <= OCEAN_MAX_STEEPNESS_SUM + 1.0e-5f32
+    assert swell.foam_threshold == 1.2f32 && swell.foam_range == 0.5f32
+
+    let fast_y = sample_ocean_height_fast(swell, 1.5f32, -2.0f32, 0.5f32)
+    assert std.f32.is_finite(fast_y) && std.f32.abs(fast_y) <= swell.max_amplitude + 1.0e-4f32
+
+    // Excess waves beyond MAX_OCEAN_WAVES = 8 are ignored cleanly.
+    let many = Vec.new<OceanWave>()
+    for i in 0..12 {
+        many.push(OceanWave.new(1.0f32, i.to_f32() * 0.1f32, 10.0f32 + i.to_f32(), 0.2f32, 0.2f32, 0.0f32))
+    }
+    let truncated = OceanWaveField.new(OCEAN_DEFAULT_GRAVITY, many)
+    assert truncated.wave_count == 8u32
+
+    // Huge finite coords/time and NaN/Inf inputs never emit NaN.
+    let huge = sample_ocean_at_xz(swell, 1.0e12f32, -1.0e12f32, 1.0e9f32)
+    assert std.f32.is_finite(huge.height)
+    assert std.f32.is_finite(huge.normal.x) && std.f32.is_finite(huge.normal.y) && std.f32.is_finite(huge.normal.z)
+    assert std.f32.is_finite(huge.velocity.x) && std.f32.is_finite(huge.velocity.y)
+    let bad = sample_ocean_at_xz(swell, std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY)
+    assert std.f32.is_finite(bad.height) && std.f32.is_finite(bad.jacobian)
+
+    // Huge amplitude waves never turn k_eff into NaN.
+    let giant = [
+        OceanWave.new(1.0f32, 0.0f32, 10.0f32, 1.0e38f32, 1.0f32, 0.0f32),
+        OceanWave.new(0.0f32, 1.0f32, 10.0f32, 1.0e38f32, 1.0f32, 0.0f32),
+    ]
+    let gfield = OceanWaveField.new(OCEAN_DEFAULT_GRAVITY, giant)
+    assert std.f32.is_finite(gfield.k_eff)
+    assert std.f32.is_finite(gfield.max_amplitude)
+}
+
+test "ocean newton inverse round-trip error stays below 1e-3 and warm hint matches cold" {
+    let swell = OceanWaveField.sunlit_swell()
+    let t = 2.75f32
+    let hint = OceanHint { x0: 0.0f32, z0: 0.0f32 }
+    for i in 0..16 {
+        let wx = (i.to_i32() - 8).to_f32() * 1.37f32
+        let wz = (((i * 3) % 11).to_i32() - 5).to_f32() * 1.91f32
+        let warm = sample_ocean_with_hint(swell, wx, wz, t, mut hint)
+        let cold = sample_ocean_at_xz(swell, wx, wz, t)
+        assert std.f32.abs(warm.height - cold.height) < 1.0e-4f32
+        let reconstructed = eval_surface(swell, hint.x0, hint.z0, t)
+        let dx = reconstructed.pos.x - wx
+        let dz = reconstructed.pos.z - wz
+        let err = std.f32.sqrt(dx * dx + dz * dz)
+        assert err < 1.0e-3f32
+        assert std.f32.abs(warm.height - reconstructed.pos.y) < 1.0e-5f32
+        assert warm.jacobian >= 0.06f32
+        assert warm.normal.y > 0.0f32
+        assert warm.foam >= 0.0f32 && warm.foam <= 1.0f32
+    }
+}
+
+test "property: random ocean wave fields keep det(J) > 0 and newton inverse accurate" (seed: u64, mut random: std.Tape) {
+    let n = random.uint_span(1, 8)
+    let list = Vec.with_capacity<OceanWave>(n)
+    for _ in 0..n {
+        list.push(OceanWave.new(
+            ow_draw_f32(mut random, -10, 10, 0.2f32),
+            ow_draw_f32(mut random, -10, 10, 0.2f32),
+            ow_draw_f32(mut random, 4, 40, 0.5f32),
+            ow_draw_f32(mut random, 1, 20, 0.1f32),
+            ow_draw_f32(mut random, 0, 20, 0.1f32),
+            ow_draw_f32(mut random, 0, 62, 0.1f32),
+        ))
+    }
+    let field = OceanWaveField.new(OCEAN_DEFAULT_GRAVITY, list)
+    assert field.steepness_sum <= OCEAN_MAX_STEEPNESS_SUM + 1.0e-4f32
+
+    let wx = ow_draw_f32(mut random, -100, 100, 0.5f32)
+    let wz = ow_draw_f32(mut random, -100, 100, 0.5f32)
+    let t = ow_draw_f32(mut random, 0, 100, 0.25f32)
+
+    let hint = OceanHint { x0: wx, z0: wz }
+    let s = sample_ocean_with_hint(field, wx, wz, t, mut hint)
+    let p = eval_surface(field, hint.x0, hint.z0, t)
+    let dx = p.pos.x - wx
+    let dz = p.pos.z - wz
+    let err = std.f32.sqrt(dx * dx + dz * dz)
+
+    assert std.f32.is_finite(s.height)
+    assert std.f32.abs(s.height) <= field.max_amplitude + 1.0e-3f32
+    assert s.jacobian >= 0.05f32
+    assert s.normal.y > 0.0f32
+    assert s.foam >= 0.0f32 && s.foam <= 1.0f32
+    assert err < 1.0e-3f32
+}

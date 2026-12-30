@@ -1,0 +1,639 @@
+namespace vein_math
+
+/// Maximum number of Gerstner wave octaves stored inline in `OceanWaveField`.
+pub const MAX_OCEAN_WAVES: u64 = 8u64
+
+/// Default gravitational acceleration (m/s^2) for deep-water dispersion.
+pub const OCEAN_DEFAULT_GRAVITY: f32 = 9.81f32
+
+/// Steepness sum cap `sum(Q_i * A_i * k_i) <= 0.75`, guaranteeing `det(J) >= 0.0625` everywhere.
+pub const OCEAN_MAX_STEEPNESS_SUM: f32 = 0.75f32
+
+priv const OCEAN_TWO_PI: f32 = 6.283185307179586f32
+priv const OCEAN_TWO_PI_F64: f64 = 6.283185307179586
+priv const OCEAN_PHASE_REDUCE_THRESH: f64 = 1.0e5
+priv const OCEAN_MIN_DET: f32 = 1.0e-4f32
+priv const OCEAN_NEWTON_ERR_SQ: f32 = 1.0e-8f32
+priv const OCEAN_MAX_NEWTON_UPDATES: u32 = 4u32
+
+/// Single deep-water Gerstner wave octave (`Copy`, 32 B).
+///
+/// Convention B (`cos`-crest at `theta = 0`):
+/// - `theta = k * (dir_x * x0 + dir_z * z0) - omega * t + phase`
+/// - `P = (x0 - Q*A*dx*sin(theta), A*cos(theta), z0 - Q*A*dz*sin(theta))`
+@derive(Copy, Show)
+pub struct OceanWave {
+    pub dir_x: f32,
+    pub dir_z: f32,
+    pub wavelength: f32,
+    pub amplitude: f32,
+    pub steepness: f32,
+    pub phase: f32,
+    pub k: f32,
+    pub omega: f32,
+}
+
+/// Fixed-size inline table of up to 8 fold-free Gerstner waves (no heap indirection).
+///
+/// Not `@derive(Copy)` (> 64 B); passed by borrow and `std.Portable` across parallel tasks.
+@derive(Show)
+pub struct OceanWaveField {
+    pub waves: [OceanWave; 8],
+    pub wave_count: u32,
+    pub gravity: f32,
+    pub max_amplitude: f32,
+    pub min_wavelength: f32,
+    pub steepness_sum: f32,
+    pub k_eff: f32,
+    pub foam_threshold: f32,
+    pub foam_range: f32,
+}
+
+/// Displaced surface evaluation at rest coordinate `(x0, z0)` and time `t` (`Copy`, 52 B).
+@derive(Copy, Show)
+pub struct OceanSurfacePoint {
+    pub pos: Vec3,
+    pub normal: Vec3,
+    pub velocity: Vec3,
+    pub foam: f32,
+    pub jacobian: f32,
+}
+
+/// Evaluated ocean state at a world `(x, z)` coordinate and time `t` (`Copy`, 44 B).
+@derive(Copy, Show)
+pub struct OceanSample {
+    pub height: f32,
+    pub normal: Vec3,
+    pub velocity: Vec3,
+    pub foam: f32,
+    pub jacobian: f32,
+}
+
+/// Warm-start rest-coordinate hint `(x0, z0)` for damped 2D Newton inversion (`Copy`, 8 B).
+@derive(Copy, Show)
+pub struct OceanHint {
+    pub x0: f32,
+    pub z0: f32,
+}
+
+priv fn ow_zero_wave() -> OceanWave {
+    OceanWave {
+        dir_x: 1.0f32,
+        dir_z: 0.0f32,
+        wavelength: 0.0f32,
+        amplitude: 0.0f32,
+        steepness: 0.0f32,
+        phase: 0.0f32,
+        k: 0.0f32,
+        omega: 0.0f32,
+    }
+}
+
+priv fn ow_sanitize_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 {
+        v
+    } else {
+        0.0f32
+    }
+}
+
+priv fn ow_sanitize_finite(v: f32) -> f32 {
+    if std.f32.is_finite(v) {
+        v
+    } else {
+        0.0f32
+    }
+}
+
+priv fn ow_clamp01(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || v <= 0.0f32 {
+        0.0f32
+    } else if v >= 1.0f32 {
+        1.0f32
+    } else {
+        v
+    }
+}
+
+priv fn ow_sin_cos_safe(w: OceanWave, sx0: f32, sz0: f32, st: f32) -> (f32, f32) {
+    let theta_f = w.k * (w.dir_x * sx0 + w.dir_z * sz0) - w.omega * st + w.phase
+    if std.f32.is_finite(theta_f) && std.f32.abs(theta_f) <= 1.0e5f32 {
+        return std.f32.sin_cos(theta_f)
+    }
+    let theta_d = w.k.to_f64() * (w.dir_x.to_f64() * sx0.to_f64() + w.dir_z.to_f64() * sz0.to_f64())
+        - w.omega.to_f64() * st.to_f64()
+        + w.phase.to_f64()
+    if !std.f64.is_finite(theta_d) {
+        return (0.0f32, 1.0f32)
+    }
+    let reduced = if std.f64.abs(theta_d) > OCEAN_PHASE_REDUCE_THRESH {
+        std.f64.rem_euclid(theta_d, OCEAN_TWO_PI_F64)
+    } else {
+        theta_d
+    }
+    let rf = reduced.to_f32()
+    if std.f32.is_finite(rf) {
+        std.f32.sin_cos(rf)
+    } else {
+        (0.0f32, 1.0f32)
+    }
+}
+
+priv fn ow_normalize_dir(dx: f32, dz: f32) -> (f32, f32) {
+    let sx = ow_sanitize_finite(dx)
+    let sz = ow_sanitize_finite(dz)
+    let ax = std.f32.abs(sx)
+    let az = std.f32.abs(sz)
+    let m = if ax >= az { ax } else { az }
+    if m <= 0.0f32 || !std.f32.is_finite(m) {
+        return (1.0f32, 0.0f32)
+    }
+    let rx = sx / m
+    let rz = sz / m
+    let len = std.f32.sqrt(rx * rx + rz * rz)
+    if len <= 0.0f32 || !std.f32.is_finite(len) {
+        (1.0f32, 0.0f32)
+    } else {
+        (rx / len, rz / len)
+    }
+}
+
+/// Constructs a sanitized `OceanWave` using `OCEAN_DEFAULT_GRAVITY`.
+pub fn OceanWave.new(
+    dir_x: f32,
+    dir_z: f32,
+    wavelength: f32,
+    amplitude: f32,
+    steepness: f32,
+    phase: f32,
+) -> OceanWave {
+    OceanWave.with_gravity(dir_x, dir_z, wavelength, amplitude, steepness, phase, OCEAN_DEFAULT_GRAVITY)
+}
+
+/// Constructs a sanitized `OceanWave` with explicit gravitational acceleration `gravity`.
+pub fn OceanWave.with_gravity(
+    dir_x: f32,
+    dir_z: f32,
+    wavelength: f32,
+    amplitude: f32,
+    steepness: f32,
+    phase: f32,
+    gravity: f32,
+) -> OceanWave {
+    let (ndx, ndz) = ow_normalize_dir(dir_x, dir_z)
+    let safe_g = if std.f32.is_finite(gravity) && gravity > 0.0f32 {
+        gravity
+    } else {
+        OCEAN_DEFAULT_GRAVITY
+    }
+    let safe_len = if std.f32.is_finite(wavelength) && wavelength > 1.0e-3f32 {
+        wavelength
+    } else {
+        0.0f32
+    }
+    let safe_amp = if safe_len > 0.0f32 { ow_sanitize_nonneg(amplitude) } else { 0.0f32 }
+    let safe_q = if safe_amp > 0.0f32 { ow_sanitize_nonneg(steepness) } else { 0.0f32 }
+    let safe_phase = ow_sanitize_finite(phase)
+    let k = if safe_len > 0.0f32 { OCEAN_TWO_PI / safe_len } else { 0.0f32 }
+    let omega = if k > 0.0f32 && std.f32.is_finite(k) {
+        std.f32.sqrt(safe_g * k)
+    } else {
+        0.0f32
+    }
+    OceanWave {
+        dir_x: ndx,
+        dir_z: ndz,
+        wavelength: safe_len,
+        amplitude: safe_amp,
+        steepness: safe_q,
+        phase: safe_phase,
+        k: if std.f32.is_finite(k) { k } else { 0.0f32 },
+        omega: if std.f32.is_finite(omega) { omega } else { 0.0f32 },
+    }
+}
+
+/// Creates a flat calm sea (`wave_count == 0`, `height == 0.0`).
+pub fn OceanWaveField.calm(gravity: f32) -> OceanWaveField {
+    let empty: [OceanWave] = []
+    OceanWaveField.new(gravity, empty)
+}
+
+/// Constructs a fold-free `OceanWaveField` from up to 8 wave octaves (excess waves beyond
+/// `MAX_OCEAN_WAVES` are ignored).
+///
+/// Re-sanitizes every octave (`A >= 0`, `L > 0`, `Q >= 0`, unit `(dir_x, dir_z)`), recomputes
+/// `k` and `omega` against `gravity`, accumulates `max_amplitude`/`k_eff`/`steepness_sum` in
+/// `f64` to prevent overflow, and uniformly scales all `steepness` values down if
+/// `sum(Q_i * A_i * k_i) > 0.75` so `det(J) >= 0.0625` everywhere.
+pub fn OceanWaveField.new(gravity: f32, input_waves: [OceanWave]) -> OceanWaveField {
+    let safe_g = if std.f32.is_finite(gravity) && gravity > 0.0f32 {
+        gravity
+    } else {
+        OCEAN_DEFAULT_GRAVITY
+    }
+    let z = ow_zero_wave()
+    let arr: [OceanWave; 8] = [z, z, z, z, z, z, z, z]
+    let count = 0u64
+    let raw_steep_d = 0.0
+    let max_amp_d = 0.0
+    let min_wl = 0.0f32
+    let weighted_k_d = 0.0
+
+    for i in 0..input_waves.len() {
+        if count >= MAX_OCEAN_WAVES {
+            break
+        }
+        let w = input_waves[i]
+        let sw = OceanWave.with_gravity(w.dir_x, w.dir_z, w.wavelength, w.amplitude, w.steepness, w.phase, safe_g)
+        if sw.amplitude <= 0.0f32 || sw.k <= 0.0f32 {
+            continue
+        }
+        arr[count] = sw
+        raw_steep_d = raw_steep_d + sw.steepness.to_f64() * sw.amplitude.to_f64() * sw.k.to_f64()
+        max_amp_d = max_amp_d + sw.amplitude.to_f64()
+        if min_wl == 0.0f32 || sw.wavelength < min_wl {
+            min_wl = sw.wavelength
+        }
+        weighted_k_d = weighted_k_d + sw.amplitude.to_f64() * sw.k.to_f64()
+        count = count + 1u64
+    }
+
+    let final_steep_d = raw_steep_d
+    if std.f64.is_finite(raw_steep_d) && raw_steep_d > OCEAN_MAX_STEEPNESS_SUM.to_f64() {
+        let scale_d = OCEAN_MAX_STEEPNESS_SUM.to_f64() / raw_steep_d
+        final_steep_d = 0.0
+        for i in 0..count {
+            let w = arr[i]
+            let q = (w.steepness.to_f64() * scale_d).to_f32()
+            arr[i] = OceanWave {
+                dir_x: w.dir_x,
+                dir_z: w.dir_z,
+                wavelength: w.wavelength,
+                amplitude: w.amplitude,
+                steepness: q,
+                phase: w.phase,
+                k: w.k,
+                omega: w.omega,
+            }
+            final_steep_d = final_steep_d + q.to_f64() * w.amplitude.to_f64() * w.k.to_f64()
+        }
+    } else if !std.f64.is_finite(raw_steep_d) {
+        final_steep_d = 0.0
+        for i in 0..count {
+            let w = arr[i]
+            arr[i] = OceanWave {
+                dir_x: w.dir_x,
+                dir_z: w.dir_z,
+                wavelength: w.wavelength,
+                amplitude: w.amplitude,
+                steepness: 0.0f32,
+                phase: w.phase,
+                k: w.k,
+                omega: w.omega,
+            }
+        }
+    }
+
+    let max_amp = ow_sanitize_nonneg(max_amp_d.to_f32())
+    let k_eff = if max_amp_d > 0.0 && std.f64.is_finite(weighted_k_d) && std.f64.is_finite(max_amp_d) {
+        ow_sanitize_nonneg((weighted_k_d / max_amp_d).to_f32())
+    } else {
+        0.0f32
+    }
+
+    OceanWaveField {
+        waves: arr,
+        wave_count: count.to_u32(),
+        gravity: safe_g,
+        max_amplitude: max_amp,
+        min_wavelength: min_wl,
+        steepness_sum: ow_sanitize_nonneg(final_steep_d.to_f32()),
+        k_eff,
+        foam_threshold: 0.72f32,
+        foam_range: 0.36f32,
+    }
+}
+
+/// Returns a copy of `field` with custom crest-foam Jacobian threshold and fade range.
+pub fn OceanWaveField.with_foam(
+    field: OceanWaveField,
+    threshold: f32,
+    range: f32,
+) -> OceanWaveField {
+    OceanWaveField {
+        waves: field.waves,
+        wave_count: field.wave_count,
+        gravity: field.gravity,
+        max_amplitude: field.max_amplitude,
+        min_wavelength: field.min_wavelength,
+        steepness_sum: field.steepness_sum,
+        k_eff: field.k_eff,
+        foam_threshold: ow_sanitize_finite(threshold),
+        foam_range: ow_sanitize_nonneg(range),
+    }
+}
+
+/// Rich 8-octave directional sunlit ocean swell preset (fold-free, `S <= 0.75`).
+pub fn OceanWaveField.sunlit_swell() -> OceanWaveField {
+    let waves = [
+        OceanWave.new(0.86f32, 0.51f32, 24.0f32, 0.78f32, 0.72f32, 0.0f32),
+        OceanWave.new(0.95f32, -0.31f32, 16.5f32, 0.48f32, 0.68f32, 1.1f32),
+        OceanWave.new(0.42f32, 0.91f32, 11.2f32, 0.28f32, 0.62f32, 2.3f32),
+        OceanWave.new(-0.28f32, 0.96f32, 7.8f32, 0.16f32, 0.55f32, 0.7f32),
+        OceanWave.new(0.74f32, -0.67f32, 5.4f32, 0.10f32, 0.48f32, 3.8f32),
+        OceanWave.new(-0.63f32, 0.78f32, 3.6f32, 0.06f32, 0.42f32, 1.9f32),
+        OceanWave.new(0.21f32, -0.98f32, 2.3f32, 0.032f32, 0.36f32, 4.4f32),
+        OceanWave.new(-0.89f32, -0.45f32, 1.5f32, 0.018f32, 0.30f32, 5.2f32),
+    ]
+    OceanWaveField.new(OCEAN_DEFAULT_GRAVITY, waves)
+}
+
+/// Lightweight `(px, pz, j_xx, j_xz, j_zz)` evaluation for Newton refinement steps
+/// (skips velocity, slopes, normal cross product, `sqrt`, and foam).
+priv fn ow_eval_xz_jac(
+    field: OceanWaveField,
+    x0: f32,
+    z0: f32,
+    t: f32,
+) -> (f32, f32, f32, f32, f32) {
+    let sx0 = ow_sanitize_finite(x0)
+    let sz0 = ow_sanitize_finite(z0)
+    let st = ow_sanitize_finite(t)
+    let count = field.wave_count.to_u64()
+
+    let px = sx0
+    let pz = sz0
+    let j_xx = 1.0f32
+    let j_zz = 1.0f32
+    let j_xz = 0.0f32
+
+    for i in 0..count {
+        let w = field.waves[i]
+        let (s, c) = ow_sin_cos_safe(w, sx0, sz0, st)
+        let qa = w.steepness * w.amplitude
+        let qak = qa * w.k
+        px = px - qa * w.dir_x * s
+        pz = pz - qa * w.dir_z * s
+        j_xx = j_xx - qak * w.dir_x * w.dir_x * c
+        j_zz = j_zz - qak * w.dir_z * w.dir_z * c
+        j_xz = j_xz - qak * w.dir_x * w.dir_z * c
+    }
+    (
+        ow_sanitize_finite(px),
+        ow_sanitize_finite(pz),
+        ow_sanitize_finite(j_xx),
+        ow_sanitize_finite(j_xz),
+        ow_sanitize_finite(j_zz),
+    )
+}
+
+/// Full fused surface evaluation returning position, analytical normal, orbital velocity,
+/// Jacobian determinant, foam mask, and raw `(j_xx, j_xz, j_zz)`.
+priv fn ow_eval_full(
+    field: OceanWaveField,
+    x0: f32,
+    z0: f32,
+    t: f32,
+) -> (OceanSurfacePoint, f32, f32, f32) {
+    let sx0 = ow_sanitize_finite(x0)
+    let sz0 = ow_sanitize_finite(z0)
+    let st = ow_sanitize_finite(t)
+    let count = field.wave_count.to_u64()
+
+    let px = sx0
+    let py = 0.0f32
+    let pz = sz0
+    let ux = 0.0f32
+    let uy = 0.0f32
+    let uz = 0.0f32
+    let j_xx = 1.0f32
+    let j_zz = 1.0f32
+    let j_xz = 0.0f32
+    let dpy_dx0 = 0.0f32
+    let dpy_dz0 = 0.0f32
+
+    for i in 0..count {
+        let w = field.waves[i]
+        let (s, c) = ow_sin_cos_safe(w, sx0, sz0, st)
+        let qa = w.steepness * w.amplitude
+        let ak = w.amplitude * w.k
+        let qak = qa * w.k
+        let ao = w.amplitude * w.omega
+        let qao = qa * w.omega
+
+        px = px - qa * w.dir_x * s
+        pz = pz - qa * w.dir_z * s
+        py = py + w.amplitude * c
+
+        ux = ux + qao * w.dir_x * c
+        uz = uz + qao * w.dir_z * c
+        uy = uy + ao * s
+
+        j_xx = j_xx - qak * w.dir_x * w.dir_x * c
+        j_zz = j_zz - qak * w.dir_z * w.dir_z * c
+        j_xz = j_xz - qak * w.dir_x * w.dir_z * c
+
+        dpy_dx0 = dpy_dx0 - ak * w.dir_x * s
+        dpy_dz0 = dpy_dz0 - ak * w.dir_z * s
+    }
+
+    let sj_xx = ow_sanitize_finite(j_xx)
+    let sj_zz = ow_sanitize_finite(j_zz)
+    let sj_xz = ow_sanitize_finite(j_xz)
+    let raw_det = sj_xx * sj_zz - sj_xz * sj_xz
+    let det = if std.f32.is_finite(raw_det) { raw_det } else { 1.0f32 }
+
+    // N = normalize(dP/dz0 x dP/dx0) => ny = det > 0 when fold-free.
+    let nx = dpy_dz0 * sj_xz - sj_zz * dpy_dx0
+    let ny = det
+    let nz = sj_xz * dpy_dx0 - dpy_dz0 * sj_xx
+    let n_len_sq = nx * nx + ny * ny + nz * nz
+    let normal = if std.f32.is_finite(n_len_sq) && n_len_sq > 1.0e-12f32 {
+        let inv_n = 1.0f32 / std.f32.sqrt(n_len_sq)
+        Vec3.new(nx * inv_n, ny * inv_n, nz * inv_n)
+    } else {
+        Vec3.unit_y()
+    }
+
+    let foam = if field.foam_range > 0.0f32 {
+        ow_clamp01((field.foam_threshold - det) / field.foam_range)
+    } else {
+        0.0f32
+    }
+
+    let pt = OceanSurfacePoint {
+        pos: Vec3.new(ow_sanitize_finite(px), ow_sanitize_finite(py), ow_sanitize_finite(pz)),
+        normal,
+        velocity: Vec3.new(ow_sanitize_finite(ux), ow_sanitize_finite(uy), ow_sanitize_finite(uz)),
+        foam,
+        jacobian: det,
+    }
+    (pt, sj_xx, sj_xz, sj_zz)
+}
+
+/// Evaluates the displaced Gerstner wave surface at rest coordinate `(x0, z0)` and time `t`.
+pub fn eval_surface(field: OceanWaveField, x0: f32, z0: f32, t: f32) -> OceanSurfacePoint {
+    let (pt, _, _, _) = ow_eval_full(field, x0, z0, t)
+    pt
+}
+
+/// Returns the horizontal Jacobian components `(j_xx, j_xz, j_zz)` of `P(x0, z0, t)`.
+pub fn eval_ocean_jacobian(field: OceanWaveField, x0: f32, z0: f32, t: f32) -> (f32, f32, f32) {
+    let (_, j_xx, j_xz, j_zz) = ow_eval_full(field, x0, z0, t)
+    (j_xx, j_xz, j_zz)
+}
+
+priv fn ow_apply_newton_step(
+    x0: f32,
+    z0: f32,
+    err_x: f32,
+    err_z: f32,
+    j_xx: f32,
+    j_xz: f32,
+    j_zz: f32,
+    max_step: f32,
+    max_step_sq: f32,
+) -> (f32, f32) {
+    let det = j_xx * j_zz - j_xz * j_xz
+    let step_x = err_x
+    let step_z = err_z
+    if std.f32.is_finite(det) && std.f32.abs(det) > OCEAN_MIN_DET {
+        let inv_det = 1.0f32 / det
+        step_x = (j_zz * err_x - j_xz * err_z) * inv_det
+        step_z = (-j_xz * err_x + j_xx * err_z) * inv_det
+    }
+    let step_sq = step_x * step_x + step_z * step_z
+    if !std.f32.is_finite(step_sq) {
+        return (x0, z0)
+    }
+    if step_sq > max_step_sq && step_sq > 0.0f32 {
+        let s = max_step / std.f32.sqrt(step_sq)
+        step_x = step_x * s
+        step_z = step_z * s
+    }
+    (ow_sanitize_finite(x0 - step_x), ow_sanitize_finite(z0 - step_z))
+}
+
+/// Samples the ocean at world `(wx, wz)` using warm-started damped 2D Newton inversion.
+///
+/// Updates `hint` in place with the converged rest coordinate `(x0, z0)`. Fast-paths
+/// warm-started calls that converge on iteration 0 in a single `ow_eval_full`, otherwise
+/// refines with lightweight `ow_eval_xz_jac` steps before one final `ow_eval_full`.
+pub fn sample_ocean_with_hint(
+    field: OceanWaveField,
+    wx: f32,
+    wz: f32,
+    t: f32,
+    mut hint: OceanHint,
+) -> OceanSample {
+    let swx = ow_sanitize_finite(wx)
+    let swz = ow_sanitize_finite(wz)
+    if field.wave_count == 0u32 {
+        hint.x0 = swx
+        hint.z0 = swz
+        return OceanSample {
+            height: 0.0f32,
+            normal: Vec3.unit_y(),
+            velocity: Vec3.zero(),
+            foam: 0.0f32,
+            jacobian: 1.0f32,
+        }
+    }
+
+    let x0 = ow_sanitize_finite(hint.x0)
+    let z0 = ow_sanitize_finite(hint.z0)
+    let max_hint_dist = if field.min_wavelength > 0.0f32 {
+        2.0f32 * field.min_wavelength
+    } else {
+        4.0f32
+    }
+    let hdx = x0 - swx
+    let hdz = z0 - swz
+    let h_dist_sq = hdx * hdx + hdz * hdz
+    if !std.f32.is_finite(h_dist_sq) || h_dist_sq > (max_hint_dist * max_hint_dist) {
+        x0 = swx
+        z0 = swz
+    }
+
+    let max_step = if field.min_wavelength > 0.0f32 {
+        0.5f32 * field.min_wavelength
+    } else {
+        1.0f32
+    }
+    let max_step_sq = max_step * max_step
+
+    // Iteration 0: full fused eval so already-converged warm hints pay zero extra work.
+    let (pt0, j0_xx, j0_xz, j0_zz) = ow_eval_full(field, x0, z0, t)
+    let err0_x = pt0.pos.x - swx
+    let err0_z = pt0.pos.z - swz
+    let err0_sq = err0_x * err0_x + err0_z * err0_z
+    if !std.f32.is_finite(err0_sq) || err0_sq <= OCEAN_NEWTON_ERR_SQ {
+        hint.x0 = x0
+        hint.z0 = z0
+        return OceanSample {
+            height: pt0.pos.y,
+            normal: pt0.normal,
+            velocity: pt0.velocity,
+            foam: pt0.foam,
+            jacobian: pt0.jacobian,
+        }
+    }
+
+    let (nx, nz) = ow_apply_newton_step(x0, z0, err0_x, err0_z, j0_xx, j0_xz, j0_zz, max_step, max_step_sq)
+    x0 = nx
+    z0 = nz
+
+    // Remaining updates use lightweight `(px, pz, J)` evaluation (no velocity/normal/sqrt/foam).
+    for _ in 1..OCEAN_MAX_NEWTON_UPDATES {
+        let (px, pz, j_xx, j_xz, j_zz) = ow_eval_xz_jac(field, x0, z0, t)
+        let err_x = px - swx
+        let err_z = pz - swz
+        let err_sq = err_x * err_x + err_z * err_z
+        if !std.f32.is_finite(err_sq) || err_sq <= OCEAN_NEWTON_ERR_SQ {
+            break
+        }
+        let (ux, uz) = ow_apply_newton_step(x0, z0, err_x, err_z, j_xx, j_xz, j_zz, max_step, max_step_sq)
+        x0 = ux
+        z0 = uz
+    }
+
+    hint.x0 = x0
+    hint.z0 = z0
+    let (final_pt, _, _, _) = ow_eval_full(field, x0, z0, t)
+    OceanSample {
+        height: final_pt.pos.y,
+        normal: final_pt.normal,
+        velocity: final_pt.velocity,
+        foam: final_pt.foam,
+        jacobian: final_pt.jacobian,
+    }
+}
+
+/// Samples the ocean at world `(wx, wz)` and time `t` without an external warm-start hint.
+pub fn sample_ocean_at_xz(field: OceanWaveField, wx: f32, wz: f32, t: f32) -> OceanSample {
+    let hint = OceanHint { x0: wx, z0: wz }
+    sample_ocean_with_hint(field, wx, wz, t, mut hint)
+}
+
+/// Linear (`Q = 0`) height approximation for **coarse raymarch bounds/hints only**.
+///
+/// Ignores horizontal Gerstner crest sharpening and can differ from exact
+/// `sample_ocean_at_xz().height` by up to `O(steepness_sum * max_amplitude)` near sharp crests.
+/// Bisect/shade against `sample_ocean_at_xz` or `sample_ocean_with_hint` for exact parity
+/// with buoyancy physics.
+pub fn sample_ocean_height_fast(field: OceanWaveField, wx: f32, wz: f32, t: f32) -> f32 {
+    if field.wave_count == 0u32 {
+        return 0.0f32
+    }
+    let sx = ow_sanitize_finite(wx)
+    let sz = ow_sanitize_finite(wz)
+    let st = ow_sanitize_finite(t)
+    let y = 0.0f32
+    let count = field.wave_count.to_u64()
+    for i in 0..count {
+        let w = field.waves[i]
+        let (_, c) = ow_sin_cos_safe(w, sx, sz, st)
+        y = y + w.amplitude * c
+    }
+    ow_sanitize_finite(y)
+}
