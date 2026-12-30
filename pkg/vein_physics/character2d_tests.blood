@@ -1,0 +1,150 @@
+namespace vein_physics
+
+priv fn c2d_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "move_and_slide_2d lands on floor detects resting ground and hits ceiling" {
+    let solids = Vec.new<SolidAabb2D>()
+    // Floor centered at (0, -1), half=(10, 1) -> top surface at y = 0.
+    solids.push(SolidAabb2D.new(vein_math.vec2(0.0f32, -1.0f32), vein_math.vec2(10.0f32, 1.0f32)))
+    // Ceiling centered at (0, 6), half=(10, 1) -> bottom surface at y = 5.
+    solids.push(SolidAabb2D.new(vein_math.vec2(0.0f32, 6.0f32), vein_math.vec2(10.0f32, 1.0f32)))
+
+    let half = vein_math.vec2(0.5f32, 1.0f32)
+    // Fall onto floor while sliding horizontally.
+    let landed = move_and_slide_2d(
+        vein_math.vec2(0.0f32, 1.5f32),
+        half,
+        vein_math.vec2(4.0f32, -10.0f32),
+        0.1f32,
+        solids,
+    )
+    assert landed.grounded
+    assert !landed.hit_wall
+    assert !landed.hit_ceiling
+    assert c2d_approx(landed.pos.x, 0.4f32, 1.0e-5f32)
+    assert c2d_approx(landed.pos.y, 1.0f32, 1.0e-5f32)
+    assert c2d_approx(landed.vel.x, 4.0f32, 1.0e-5f32)
+    assert c2d_approx(landed.vel.y, 0.0f32, 0.0f32)
+
+    // Resting still on floor stays grounded.
+    let rest = move_and_slide_2d(
+        landed.pos,
+        half,
+        vein_math.vec2(0.0f32, 0.0f32),
+        0.016f32,
+        solids,
+    )
+    assert rest.grounded
+
+    // Jump up into ceiling stops at y = 4.0.
+    let bonk = move_and_slide_2d(
+        vein_math.vec2(0.0f32, 3.5f32),
+        half,
+        vein_math.vec2(2.0f32, 10.0f32),
+        0.1f32,
+        solids,
+    )
+    assert bonk.hit_ceiling
+    assert !bonk.grounded
+    assert c2d_approx(bonk.pos.x, 0.2f32, 1.0e-5f32)
+    assert c2d_approx(bonk.pos.y, 4.0f32, 1.0e-5f32)
+    assert c2d_approx(bonk.vel.y, 0.0f32, 0.0f32)
+}
+
+test "move_and_slide_2d stops on walls while preserving vertical slide" {
+    let solids = Vec.new<SolidAabb2D>()
+    // Right wall at x = 2..4.
+    solids.push(SolidAabb2D.new(vein_math.vec2(3.0f32, 0.0f32), vein_math.vec2(1.0f32, 5.0f32)))
+
+    let half = vein_math.vec2(0.5f32, 0.5f32)
+    let res = move_and_slide_2d(
+        vein_math.vec2(1.0f32, 0.0f32),
+        half,
+        vein_math.vec2(10.0f32, -5.0f32),
+        0.1f32,
+        solids,
+    )
+    assert res.hit_wall
+    assert !res.grounded
+    assert c2d_approx(res.pos.x, 1.5f32, 1.0e-5f32)
+    assert c2d_approx(res.pos.y, -0.5f32, 1.0e-5f32)
+    assert c2d_approx(res.vel.x, 0.0f32, 0.0f32)
+    assert c2d_approx(res.vel.y, -5.0f32, 1.0e-5f32)
+}
+
+test "coyote time and jump buffer trigger jump cleanly and consume timers" {
+    let cfg = CharacterConfig2D.new(vein_math.vec2(0.5f32, 1.0f32))
+        .with_coyote_time(0.12f32)
+        .with_jump_buffer(0.15f32)
+    let st = CharacterState2D.at(vein_math.vec2(0.0f32, 1.0f32))
+
+    // Start grounded -> refills coyote timer.
+    st.grounded = true
+    st.step_timers(cfg, false, 0.016f32)
+    assert c2d_approx(st.coyote_timer, 0.12f32, 1.0e-6f32)
+    assert !st.try_consume_jump(12.0f32)
+
+    // Step off ledge; press jump slightly later within coyote window.
+    st.grounded = false
+    st.step_timers(cfg, false, 0.05f32)
+    assert st.coyote_timer > 0.0f32
+    st.step_timers(cfg, true, 0.05f32)
+    assert st.try_consume_jump(12.0f32)
+    assert c2d_approx(st.vel.y, 12.0f32, 0.0f32)
+    assert !st.grounded
+    assert c2d_approx(st.coyote_timer, 0.0f32, 0.0f32)
+    assert c2d_approx(st.jump_buffer_timer, 0.0f32, 0.0f32)
+    // Immediate second call cannot double-jump.
+    assert !st.try_consume_jump(12.0f32)
+
+    // Early jump press before landing triggers on the frame grounded becomes true.
+    st.step_timers(cfg, true, 0.05f32)
+    assert !st.try_consume_jump(10.0f32)
+    st.grounded = true
+    st.step_timers(cfg, false, 0.05f32)
+    assert st.jump_buffer_timer > 0.0f32
+    assert st.try_consume_jump(10.0f32)
+    assert c2d_approx(st.vel.y, 10.0f32, 0.0f32)
+}
+
+test "prop move_and_slide_2d never ends overlapping solids when starting free" (seed: u64, mut random: std.Tape) {
+    let half = vein_math.vec2(
+        random.uint_span(1, 6).to_f32() * 0.25f32,
+        random.uint_span(1, 6).to_f32() * 0.25f32,
+    )
+    let px = random.int_span(-20, 20).to_f32() * 0.5f32
+    let py = random.int_span(-20, 20).to_f32() * 0.5f32
+    let pos = vein_math.vec2(px, py)
+
+    let solids = Vec.new<SolidAabb2D>()
+    let count = random.uint_span(1, 8)
+    for _ in 0..count {
+        let sx = random.int_span(-24, 24).to_f32() * 0.5f32
+        let sy = random.int_span(-24, 24).to_f32() * 0.5f32
+        let shx = random.uint_span(1, 8).to_f32() * 0.5f32
+        let shy = random.uint_span(1, 8).to_f32() * 0.5f32
+        let cand = SolidAabb2D.new(vein_math.vec2(sx, sy), vein_math.vec2(shx, shy))
+        // Keep starting position free of strict overlap.
+        let ov_x = std.f32.abs(pos.x - cand.center.x) < (half.x + cand.half_extents.x)
+        let ov_y = std.f32.abs(pos.y - cand.center.y) < (half.y + cand.half_extents.y)
+        if !(ov_x && ov_y) {
+            solids.push(cand)
+        }
+    }
+
+    let vx = random.int_span(-30, 30).to_f32() * 0.25f32
+    let vy = random.int_span(-30, 30).to_f32() * 0.25f32
+    let dt = random.uint_span(1, 5).to_f32() * 0.05f32
+    let res = move_and_slide_2d(pos, half, vein_math.vec2(vx, vy), dt, solids)
+
+    assert std.f32.is_finite(res.pos.x) && std.f32.is_finite(res.pos.y)
+    assert std.f32.is_finite(res.vel.x) && std.f32.is_finite(res.vel.y)
+    for i in 0..solids.len() {
+        let s = solids[i]
+        let ov_x = std.f32.abs(res.pos.x - s.center.x) < (half.x + s.half_extents.x)
+        let ov_y = std.f32.abs(res.pos.y - s.center.y) < (half.y + s.half_extents.y)
+        assert !(ov_x && ov_y)
+    }
+}
