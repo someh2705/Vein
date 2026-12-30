@@ -1,0 +1,104 @@
+namespace vein_particles
+
+test "burst builder emits exact same particles as positional emit_burst" {
+    let origin = vein_math.vec2(12.0f32, -8.0f32)
+    let preset = Burst.at(origin)
+        .count(6u32)
+        .speed(80.0f32)
+        .life(1.25f32)
+        .size(4.5f32)
+        .color(250u8, 140u8, 40u8, 220u8)
+
+    let bank_spec = ParticleBank.new()
+    let bank_pos = ParticleBank.new()
+    emit_burst_spec(mut bank_spec, preset)
+    bank_pos.emit_burst(12.0f32, -8.0f32, 6u32, 80.0f32, 1.25f32, 4.5f32, 250u8, 140u8, 40u8, 220u8)
+
+    assert bank_spec.len() == 6u64
+    assert bank_pos.len() == 6u64
+
+    let cs = bank_spec.particles.view_of()
+    let cp = bank_pos.particles.view_of()
+    for i in 0u64..6u64 {
+        assert cs.x[i] == cp.x[i]
+        assert cs.y[i] == cp.y[i]
+        assert cs.vx[i] == cp.vx[i]
+        assert cs.vy[i] == cp.vy[i]
+        assert cs.lifetime[i] == cp.lifetime[i]
+        assert cs.size[i] == cp.size[i]
+        assert cs.r[i] == cp.r[i]
+        assert cs.g[i] == cp.g[i]
+        assert cs.b[i] == cp.b[i]
+        assert cs.a[i] == cp.a[i]
+    }
+}
+
+test "burst builder is Copy reusable and uses sensible defaults" {
+    let spark = Burst.at(vein_math.vec2(0.0f32, 0.0f32))
+    let bank = ParticleBank.new()
+    emit_burst_spec(mut bank, spark)
+    emit_burst_spec(mut bank, spark.color(10u8, 200u8, 255u8, 255u8))
+    // Default count is 8, so emitting twice yields 16 particles.
+    assert bank.len() == 16u64
+    let cols = bank.particles.view_of()
+    assert cols.r[0u64] == 255u8
+    assert cols.r[8u64] == 10u8
+    assert cols.g[8u64] == 200u8
+}
+
+test "burst builder sanitizes negative and non-finite fields" {
+    let bad = Burst.at(vein_math.vec2(0.0f32, 0.0f32))
+        .speed(-50.0f32)
+        .size(std.f32.NAN)
+        .life(0.5f32)
+    assert bad.launch_speed == 0.0f32
+    assert bad.radius == 0.0f32
+
+    let zero_life = bad.life(-1.0f32)
+    let bank = ParticleBank.new()
+    emit_burst_spec(mut bank, zero_life)
+    assert bank.is_empty()
+
+    let zero_count = Burst.at(vein_math.vec2(0.0f32, 0.0f32)).count(0u32)
+    emit_burst_spec(mut bank, zero_count)
+    assert bank.is_empty()
+}
+
+test "prop burst builder emits requested count with matching speed and color" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let px = random.int_span(-100, 100).to_f32()
+    let py = random.int_span(-100, 100).to_f32()
+    let n = random.uint_span(1u64, 24u64).to_u32()
+    let spd = random.uint_span(0u64, 200u64).to_f32()
+    let life = random.uint_span(1u64, 50u64).to_f32() * 0.1f32
+    let sz = random.uint_span(1u64, 20u64).to_f32() * 0.5f32
+    let r = random.uint_span(0u64, 255u64).to_u8()
+    let g = random.uint_span(0u64, 255u64).to_u8()
+    let b = random.uint_span(0u64, 255u64).to_u8()
+    let a = random.uint_span(0u64, 255u64).to_u8()
+
+    let burst = Burst.at(vein_math.vec2(px, py))
+        .count(n)
+        .speed(spd)
+        .life(life)
+        .size(sz)
+        .color(r, g, b, a)
+
+    let bank = ParticleBank.new()
+    emit_burst_spec(mut bank, burst)
+    assert bank.len() == n.to_u64()
+
+    let cols = bank.particles.view_of()
+    for i in 0u64..n.to_u64() {
+        assert cols.x[i] == px
+        assert cols.y[i] == py
+        assert cols.lifetime[i] == life
+        assert cols.size[i] == sz
+        assert cols.r[i] == r && cols.g[i] == g && cols.b[i] == b && cols.a[i] == a
+        let mag = std.f32.sqrt(cols.vx[i] * cols.vx[i] + cols.vy[i] * cols.vy[i])
+        assert std.f32.abs(mag - spd) <= 0.01f32
+    }
+    let _ = seed
+}
