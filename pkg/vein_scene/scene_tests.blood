@@ -157,3 +157,365 @@ test "spawn_scene_under attaches subtree to existing parent" {
     assert ready_order[0] == e_tip
     assert ready_order[1] == spawned.root
 }
+
+priv fn f32_bits_eq(a: f32, b: f32) -> bool {
+    std.f32.to_bits(a) == std.f32.to_bits(b)
+}
+
+priv fn assert_vec3_exact(a: vein_math.Vec3, b: vein_math.Vec3) {
+    assert f32_bits_eq(a.x, b.x)
+    assert f32_bits_eq(a.y, b.y)
+    assert f32_bits_eq(a.z, b.z)
+}
+
+priv fn assert_quat_exact(a: vein_math.Quat, b: vein_math.Quat) {
+    assert f32_bits_eq(a.x, b.x)
+    assert f32_bits_eq(a.y, b.y)
+    assert f32_bits_eq(a.z, b.z)
+    assert f32_bits_eq(a.w, b.w)
+}
+
+priv fn assert_transform_exact(a: vein_math.Transform, b: vein_math.Transform) {
+    assert_vec3_exact(a.translation, b.translation)
+    assert_quat_exact(a.rotation, b.rotation)
+    assert_vec3_exact(a.scale, b.scale)
+}
+
+priv fn assert_node_eq(a: SceneNode, b: SceneNode) {
+    assert a.name == b.name
+    assert_transform_exact(a.transform, b.transform)
+    assert a.tag == b.tag
+    assert a.component_ids.len() == b.component_ids.len()
+    for i in 0..a.component_ids.len() {
+        assert a.component_ids[i] == b.component_ids[i]
+    }
+    assert a.children.len() == b.children.len()
+    for i in 0..a.children.len() {
+        assert_node_eq(a.children[i], b.children[i])
+    }
+}
+
+priv fn assert_scene_eq(a: Scene, b: Scene) {
+    assert a.name == b.name
+    assert_node_eq(a.root, b.root)
+}
+
+priv fn must_parse_scene(json_text: str) -> Scene {
+    try {
+        scene_from_json(json_text)?
+    } catch {
+        SceneParseError.InvalidJson => {
+            assert false
+            Scene.new("", SceneNode.new(""))
+        },
+        SceneParseError.MissingField => {
+            assert false
+            Scene.new("", SceneNode.new(""))
+        },
+        SceneParseError.InvalidType => {
+            assert false
+            Scene.new("", SceneNode.new(""))
+        },
+    }
+}
+
+priv fn expect_parse_error(json_text: str, expected: SceneParseError) {
+    let got: Option<SceneParseError> = try {
+        let _ = scene_from_json(json_text)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert got == .Some(expected)
+}
+
+priv fn ready_name_sequence(mut world: vein_ecs.World, spawned: SpawnedScene) -> (u64, Vec<str>) {
+    let events = world.flush_events()
+    let on_add_count: u64 = 0
+    let names = Vec.new<str>()
+    for ev in events {
+        match ev {
+            .OnAdd { .. } => {
+                on_add_count = on_add_count + 1
+            },
+            .OnReady { entity } => {
+                let n = spawned.name_of(entity) ?? ""
+                names.push(n.to_owned())
+            },
+            _ => {},
+        }
+    }
+    (on_add_count, names)
+}
+
+priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    let v = raw.to_f32() * scale
+    if v == 0.0f32 { 0.0f32 } else { v }
+}
+
+priv fn draw_node_name(mut t: std.Tape) -> str {
+    let idx = t.uint_span(0u64, 5u64)
+    if idx == 0u64 {
+        "node"
+    } else if idx == 1u64 {
+        "cam\"rig"
+    } else if idx == 2u64 {
+        "dir\\path"
+    } else if idx == 3u64 {
+        "line\nbreak\ttab"
+    } else if idx == 4u64 {
+        ""
+    } else {
+        "leaf_99"
+    }
+}
+
+priv fn draw_scene_node(mut t: std.Tape, depth: u64, max_depth: u64) -> SceneNode {
+    let name = draw_node_name(mut t)
+    let tx = draw_f32_scaled(mut t, -5000, 5000, 0.01f32)
+    let ty = draw_f32_scaled(mut t, -5000, 5000, 0.01f32)
+    let tz = draw_f32_scaled(mut t, -5000, 5000, 0.01f32)
+    let rx = draw_f32_scaled(mut t, -100, 100, 0.01f32)
+    let ry = draw_f32_scaled(mut t, -100, 100, 0.01f32)
+    let rz = draw_f32_scaled(mut t, -100, 100, 0.01f32)
+    let rw = draw_f32_scaled(mut t, -100, 100, 0.01f32)
+    let sx = draw_f32_scaled(mut t, 1, 500, 0.01f32)
+    let sy = draw_f32_scaled(mut t, 1, 500, 0.01f32)
+    let sz = draw_f32_scaled(mut t, 1, 500, 0.01f32)
+    let tr = vein_math.Transform {
+        translation: vein_math.Vec3.new(tx, ty, tz),
+        rotation: vein_math.Quat.from_xyzw(rx, ry, rz, rw),
+        scale: vein_math.Vec3.new(sx, sy, sz),
+    }
+    let tag = t.uint_span(0u64, 100000u64).to_u32()
+    let comp_count = t.uint_span(0u64, 3u64)
+    let comp_ids = Vec.new<u32>()
+    for _i in 0..comp_count {
+        comp_ids.push(t.uint_span(0u64, 65535u64).to_u32())
+    }
+    let children = Vec.new<SceneNode>()
+    if depth < max_depth {
+        let ch_count = t.uint_span(0u64, 2u64)
+        for _j in 0..ch_count {
+            let child = draw_scene_node(mut t, depth + 1u64, max_depth)
+            children.push(move child)
+        }
+    }
+    SceneNode {
+        name,
+        transform: tr,
+        tag,
+        component_ids: comp_ids,
+        children,
+    }
+}
+
+priv fn make_deep_scene_json(depth: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"name\":\"deep\",\"root\":")
+    for _i in 0..depth {
+        out.push_str("{\"name\":\"n\",\"children\":[")
+    }
+    out.push_str("{\"name\":\"leaf\"}")
+    for _j in 0..depth {
+        out.push_str("]}")
+    }
+    out.push_str("}")
+    out.into_str_lossy()
+}
+
+test "escape_json_string handles specials and control bytes" {
+    assert escape_json_string("plain_node") == "plain_node"
+    assert escape_json_string("a\"b\\c") == "a\\\"b\\\\c"
+    assert escape_json_string("l1\nl2\rl3\tl4") == "l1\\nl2\\rl3\\tl4"
+    let ctrl = std.bytes.Bytes.new()
+    ctrl.push_byte(0u8)
+    ctrl.push_byte(7u8)
+    ctrl.push_byte(31u8)
+    ctrl.push_str("Z")
+    assert escape_json_string(ctrl.into_str_lossy()) == "\\u0000\\u0007\\u001fZ"
+}
+
+test "scene json roundtrip nested hierarchy specials and idempotence" {
+    let ctrl_name = std.bytes.Bytes.new()
+    ctrl_name.push_str("leaf\n\"\\")
+    ctrl_name.push_byte(7u8)
+    ctrl_name.push_str("\tend")
+
+    let leaf_t = vein_math.Transform {
+        translation: vein_math.Vec3.new(-3.25f32, 0.5f32, 12.75f32),
+        rotation: vein_math.Quat.from_rotation_y(0.75f32),
+        scale: vein_math.Vec3.new(2.0f32, 0.5f32, 1.25f32),
+    }
+    let leaf = SceneNode.new(ctrl_name.into_str_lossy())
+        .with_transform(leaf_t)
+        .with_tag(4294967295u32)
+        .with_component(7u32)
+        .with_component(999u32)
+
+    let branch = SceneNode.new("branch\r\"one\"")
+        .with_xyz(1.5f32, -2.0f32, 3.0f32)
+        .with_tag(12u32)
+        .with_component(3u32)
+        .with_child(move leaf)
+
+    let root = SceneNode.new("root\\main")
+        .with_tag(1u32)
+        .with_component(1u32)
+        .with_child(move branch)
+
+    let scene = Scene.new("scene \"alpha\"\n1", move root)
+    let json = scene_to_json(scene)
+
+    assert std.text.contains(json, "\"name\":\"scene \\\"alpha\\\"\\n1\"")
+    assert std.text.contains(json, "\"root\":{")
+    assert std.text.contains(json, "\"transform\":{\"translation\":")
+    assert std.text.contains(json, "\"rotation\":")
+    assert std.text.contains(json, "\"scale\":")
+    assert std.text.contains(json, "\"tag\":4294967295")
+    assert std.text.contains(json, "\"component_ids\":[7,999]")
+    assert std.text.contains(json, "\"children\":[")
+
+    let decoded = must_parse_scene(json)
+    assert_scene_eq(scene, decoded)
+    assert scene_to_json(decoded) == json
+}
+
+test "scene json normalizes negative zero and non-finite floats" {
+    let bad_t = vein_math.Transform {
+        translation: vein_math.Vec3.new(-0.0f32, std.f32.NAN, std.f32.INFINITY),
+        rotation: vein_math.Quat.from_xyzw(std.f32.NEG_INFINITY, -0.0f32, 0.0f32, 1.0f32),
+        scale: vein_math.Vec3.new(1.0f32, -0.0f32, std.f32.NAN),
+    }
+    let root = SceneNode.new("sanitized").with_transform(bad_t)
+    let scene = Scene.new("clean", move root)
+    let json = scene_to_json(scene)
+
+    assert !std.text.contains(json, "-0")
+    assert !std.text.contains(json, "NaN")
+    assert !std.text.contains(json, "Infinity")
+    assert !std.text.contains(json, "inf")
+
+    let decoded = must_parse_scene(json)
+    assert f32_bits_eq(decoded.root.transform.translation.x, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.translation.y, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.translation.z, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.rotation.x, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.rotation.y, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.rotation.z, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.rotation.w, 1.0f32)
+    assert f32_bits_eq(decoded.root.transform.scale.x, 1.0f32)
+    assert f32_bits_eq(decoded.root.transform.scale.y, 0.0f32)
+    assert f32_bits_eq(decoded.root.transform.scale.z, 0.0f32)
+}
+
+test "deserialized scene spawn triggers identical bottom-up OnReady" {
+    let moon = SceneNode.new("moon")
+        .with_xyz(0.5f32, 0.0f32, 0.0f32)
+        .with_tag(3u32)
+        .with_component(20u32)
+    let earth = SceneNode.new("earth")
+        .with_xyz(10.0f32, 0.0f32, 0.0f32)
+        .with_tag(2u32)
+        .with_component(10u32)
+        .with_component(11u32)
+        .with_child(move moon)
+    let mars = SceneNode.new("mars")
+        .with_xyz(16.0f32, 0.0f32, 0.0f32)
+        .with_tag(2u32)
+        .with_component(10u32)
+    let sun = SceneNode.new("sun")
+        .with_tag(1u32)
+        .with_component(1u32)
+        .with_child(move earth)
+        .with_child(move mars)
+    let orig = Scene.new("solar", move sun)
+
+    let json = scene_to_json(orig)
+    let restored = must_parse_scene(json)
+
+    let w_orig = vein_ecs.World.new()
+    let s_orig = spawn_scene(mut w_orig, orig)
+    let (add_orig, ready_orig) = ready_name_sequence(mut w_orig, s_orig)
+
+    let w_rest = vein_ecs.World.new()
+    let s_rest = spawn_scene(mut w_rest, restored)
+    let (add_rest, ready_rest) = ready_name_sequence(mut w_rest, s_rest)
+
+    assert s_rest.node_count == s_orig.node_count
+    assert add_rest == add_orig
+    assert ready_rest.len() == ready_orig.len()
+    for i in 0..ready_orig.len() {
+        assert ready_rest[i] == ready_orig[i]
+    }
+    let e_moon = s_rest.find_by_name("moon") ?? vein_ecs.Entity.invalid()
+    let e_earth = s_rest.find_by_name("earth") ?? vein_ecs.Entity.invalid()
+    let e_sun = s_rest.find_by_name("sun") ?? vein_ecs.Entity.invalid()
+    assert s_rest.tag_of(e_moon) == .Some(3u32)
+    assert w_rest.hierarchy.parent_of(e_moon) == .Some(e_earth)
+    assert w_rest.hierarchy.parent_of(e_earth) == .Some(e_sun)
+    assert ready_rest[ready_rest.len() - 1u64] == "sun"
+}
+
+test "scene_from_json defaults omitted optional node fields" {
+    let decoded = must_parse_scene("  {\"name\":\"minimal\",\"root\":{\"name\":\"solo\"}}  \n")
+    assert decoded.name == "minimal"
+    assert decoded.root.name == "solo"
+    assert_transform_exact(decoded.root.transform, vein_math.Transform.identity())
+    assert decoded.root.tag == 0u32
+    assert decoded.root.component_ids.len() == 0u64
+    assert decoded.root.children.len() == 0u64
+}
+
+test "scene_from_json error handling malformed missing wrong type trailing and depth" {
+    // Malformed JSON.
+    expect_parse_error("", .InvalidJson)
+    expect_parse_error("{", .InvalidJson)
+    expect_parse_error("{bad}", .InvalidJson)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",}}", .InvalidJson)
+
+    // Trailing tokens.
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\"}} trailing", .InvalidJson)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\"}} {}", .InvalidJson)
+
+    // Missing required fields.
+    expect_parse_error("{\"name\":\"a\"}", .MissingField)
+    expect_parse_error("{\"root\":{\"name\":\"r\"}}", .MissingField)
+    expect_parse_error("{\"name\":\"a\",\"root\":{}}", .MissingField)
+
+    // Invalid types and bounds.
+    expect_parse_error("[]", .InvalidType)
+    expect_parse_error("{\"name\":123,\"root\":{\"name\":\"r\"}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":[]}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"tag\":\"x\"}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"tag\":-1}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"tag\":1.5}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"tag\":4294967296}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"transform\":[]}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"transform\":{\"translation\":[1,2]}}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"transform\":{\"translation\":[1,2,3,4]}}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"transform\":{\"rotation\":[1,2,3]}}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"transform\":{\"scale\":\"bad\"}}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"component_ids\":[1,\"two\"]}}", .InvalidType)
+    expect_parse_error("{\"name\":\"a\",\"root\":{\"name\":\"r\",\"children\":{}}}", .InvalidType)
+
+    // Nesting depth guard (MAX_SCENE_DEPTH = 64 nodes deep: 0..63 allowed, 64+ rejected).
+    let ok_deep = make_deep_scene_json(MAX_SCENE_DEPTH - 1u64)
+    let parsed_deep = must_parse_scene(ok_deep)
+    assert parsed_deep.node_count() == MAX_SCENE_DEPTH
+    let too_deep = make_deep_scene_json(MAX_SCENE_DEPTH)
+    expect_parse_error(too_deep, .InvalidJson)
+}
+
+test "prop scene json roundtrip preserves random trees" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let max_depth = random.uint_span(0u64, 4u64)
+    let scene_name = draw_node_name(mut random)
+    let root = draw_scene_node(mut random, 0u64, max_depth)
+    let orig = Scene.new(scene_name, move root)
+    let json = scene_to_json(orig)
+    let decoded = must_parse_scene(json)
+    assert_scene_eq(orig, decoded)
+    assert scene_to_json(decoded) == json
+}
