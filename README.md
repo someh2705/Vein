@@ -274,8 +274,8 @@ let json = vein_playtest.to_json(report)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `lerpf`/`clampf`/`move_towards`, `Spring1D`/`Spring2D`, `Quat`, `Mat4`, `Transform`, `BodyState2D.SoA`, `Fixed32`/`FixedVec2`, curves |
-| `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `BlueprintRegistry`, `Timer`/`Stopwatch`/`TimerBank`, masks, `ChildOf`, `forbid_pair`, schedules, `SparseSet`/`RingBuffer`, checkpoints |
+| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `lerpf`/`clampf`/`move_towards`, `Spring1D`/`Spring2D`, `hash2d`/`value_noise2d`/`worley2d`, `Quat`, `Mat4`, `Fixed32`/`FixedVec2`, curves |
+| `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `BlueprintRegistry`, `QueryFilter`, `Timer`/`Stopwatch`/`TimerBank`, `ChildOf`, `forbid_pair`, schedules, `SparseSet`/`RingBuffer`, checkpoints |
 | `vein_scene` | `pkg/vein_scene` | `[]` | `SceneBuilder`, `SceneNode` trees, bottom-up `OnReady`, JSON serialization, `PrefabCatalog` templates |
 | `vein_inspect` | `pkg/vein_inspect` | `[]` | JSON-RPC 2.0 queries for world counts, entities, schedules, invariants, and batch calls |
 | `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `spawn_at`/`position_of`/`set_position`/`step_ticks`, `FixedTime`, `AppState<S>`, `DespawnOnExit`, `InputState`, `ActionMap`, `Clock.Test` / `MemFs` |
@@ -284,21 +284,21 @@ let json = vein_playtest.to_json(report)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_physics` | `pkg/vein_physics` | `[]` | `Body2D`/`Physics2D`/`BodyHandle`, `RigidBody2D.SoA`, `SpatialHash2D`, contacts, impulse solver, `raycast_2d`, `TriggerTracker2D`, constraints, CCD |
-| `vein_render` | `pkg/vein_render` | `[]` | `Canvas2D`, `Camera2D`, `CameraRig2D` (follow/deadzone/shake), z-sorted `DrawList`, `SpriteAtlas`, primitives, 2D lighting, SVG snapshots |
-| `vein_ui` | `pkg/vein_ui` | `[]` | `UiBuilder`, flex layout (`UiTree`), hit-testing, widgets, layout overlap audit, WCAG contrast check |
-| `vein_audio` | `pkg/vein_audio` | `[]` | `Sound`/`play_sound`/`play_sound_at`, `AudioMixer`, spatial pan/attenuation, `PcmProbe`, ADSR/lowpass/delay/soft-clip DSP, `StepSequencer`/`midi_to_hz` |
-| `vein_anim` | `pkg/vein_anim` | `[]` | `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
+| `vein_physics` | `pkg/vein_physics` | `[]` | `Body2D`/`Physics2D`, `move_and_slide_2d`, `RigidBody2D.SoA`, `SpatialHash2D`, contacts, impulse solver, `raycast_2d`, `TriggerTracker2D`, constraints, CCD |
+| `vein_render` | `pkg/vein_render` | `[]` | `Canvas2D`, `Camera2D`, `CameraRig2D`, `TileColorPalette`/`push_tile_grid`, z-sorted `DrawList`, `SpriteAtlas`, primitives, 2D lighting, SVG snapshots |
+| `vein_ui` | `pkg/vein_ui` | `[]` | `UiBuilder`, `GridLayout`, flex layout (`UiTree`), hit-testing, widgets, layout overlap audit, WCAG contrast check |
+| `vein_audio` | `pkg/vein_audio` | `[]` | `Sound`/`play_sound`/`play_sound_at`, `BusController`, `AudioMixer`, spatial pan, `PcmProbe`, ADSR/DSP, `StepSequencer`/`midi_to_hz` |
+| `vein_anim` | `pkg/vein_anim` | `[]` | `Tween`/`Animator`, `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
 | `vein_tilemap` | `pkg/vein_tilemap` | `[]` | Dense 2D `TileGrid`, `compute_bitmask4`/`compute_bitmask8`, solid flags, rectangular fills, ASCII preview, connectivity check |
-| `vein_particles` | `pkg/vein_particles` | `[]` | `ParticleBank` emitter, radial bursts, gravity stepping, `DrawList` integration |
-| `vein_nav` | `pkg/vein_nav` | `[]` | 4/8-way A* grid pathfinding (`find_path_grid`), BFS distance fields, `FlowField2D`, reachability checks |
+| `vein_particles` | `pkg/vein_particles` | `[]` | `Burst`/`emit_burst_spec`, `ParticleBank` emitter, gravity stepping, `DrawList` integration |
+| `vein_nav` | `pkg/vein_nav` | `[]` | 4/8-way A* pathfinding, BFS distance fields, `FlowField2D`, `PatrolRoute`/`PatrolAgent`, reachability checks |
 | `vein_procgen` | `pkg/vein_procgen` | `[]` | Seeded PRNG, 2D value/fBM noise, `WfcRules`/`solve_wfc`, weighted tables, dungeon generator, heightmap terrain and biomes |
 
 ### 3D (3)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Physics3D`/`Body3D`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
+| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
 | `vein_render3d` | `pkg/vein_render3d` | `[]` | `Canvas3D`, `Camera3D` perspective projection, frustum culling, depth-sorted `DrawList3D`, 3D SVG snapshots |
 | `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling, `greedy_mesh_chunk`/`MergedQuad`, 3D air connectivity |
 
@@ -306,12 +306,12 @@ let json = vein_playtest.to_json(report)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_ai` | `pkg/vein_ai` | `[]` | Behavior trees (`BehaviorTree`), utility scoring, `plan_goap`/`GoapAction`, JSON traces, 2D steering/boids |
-| `vein_save` | `pkg/vein_save` | `[]` | Versioned `SaveSlot` key/value storage, FNV-1a checksums, JSON encode/decode, `v1 -> v2` migrations |
+| `vein_ai` | `pkg/vein_ai` | `[]` | `BtBuilder`, `BehaviorTree`, utility scoring, `plan_goap`/`GoapAction`, JSON traces, 2D steering/boids |
+| `vein_save` | `pkg/vein_save` | `[]` | Versioned `SaveSlot`, `AutoSaveRing`, FNV-1a checksums, JSON encode/decode, `v1 -> v2` migrations |
 | `vein_net` | `pkg/vein_net` | `[]` | `WorldNetSnapshot`, delta packets, snapshot hashing, interest radius culling, `NetInputBuffer`/`check_state_sync` |
-| `vein_i18n` | `pkg/vein_i18n` | `[]` | `LocaleCatalog`, fallback lookup, template formatting, missing-key audit |
-| `vein_profiler` | `pkg/vein_profiler` | `[]` | `FrameProfiler` ring buffer, p95 frame budget check, `TelemetryRegistry` counters and gauges |
-| `vein_console` | `pkg/vein_console` | `[]` | Developer command tokenizer, `ConsoleRegistry`, prefix autocomplete, help JSON |
+| `vein_i18n` | `pkg/vein_i18n` | `[]` | `LocaleCatalog`, `select_plural`/`translate_plural`, fallback lookup, template formatting, missing-key audit |
+| `vein_profiler` | `pkg/vein_profiler` | `[]` | `FrameProfiler` ring buffer, `FrameBudgetTracker`, p95 budget check, `TelemetryRegistry` counters and gauges |
+| `vein_console` | `pkg/vein_console` | `[]` | Command tokenizer, `ArgParser`, `ConsoleRegistry`, prefix autocomplete, help JSON |
 | `vein_playtest` | `pkg/vein_playtest` | `[]` | Scripted actions, typed expectations, `evaluate_scenario`, multi-scenario `PlaytestSuiteReport` |
 
 ## Build Speed
