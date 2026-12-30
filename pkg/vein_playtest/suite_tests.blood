@@ -1,0 +1,262 @@
+namespace vein_playtest
+
+priv fn suite_cursor_bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+priv fn suite_assert_valid_json_object(json: str) {
+    let buf = suite_cursor_bytes(json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    let kind = try { cur.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Null
+    } }
+    assert kind == .Object
+    try { cur.skip_value()? } catch { std.json.Bad { .. } => {
+        assert false
+    } }
+    assert cur.at_end()
+}
+
+priv fn suite_must_field(c: std.json.Cursor, key: str) -> std.json.Cursor {
+    try { c.field(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        c
+    } }
+}
+
+priv fn suite_must_opt_bool(c: std.json.Cursor, key: str) -> Option<bool> {
+    try { c.opt_bool(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn suite_must_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    try { c.opt_u64(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn suite_must_opt_str(c: std.json.Cursor, key: str) -> Option<str> {
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn suite_must_next_elem(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    try { c.next_elem()? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn suite_must_kind(c: std.json.Cursor) -> std.json.Kind {
+    try { c.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Bool
+    } }
+}
+
+priv fn suite_make_passing_report(name: str, seed: u64, ticks_run: u64) -> PlaytestReport {
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let scenario = PlaytestScenario.new(name, seed)
+        .with_expect(.EntityCountAtLeast(1u64))
+        .with_expect(.NoHierarchyCycles)
+    let snap = PlaytestSnapshot {
+        entity_count: 3u64,
+        has_cycles: false,
+        ui_issue_count: 0u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 1u64,
+        current_frame_hash: 2u64,
+        world_hash: seed + 100u64,
+        ticks_run,
+    }
+    evaluate_scenario(scenario, snap)
+}
+
+priv fn suite_make_failing_report(name: str, seed: u64, ticks_run: u64) -> PlaytestReport {
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let scenario = PlaytestScenario.new(name, seed)
+        .with_expect(.UiAuditClean)
+    let snap = PlaytestSnapshot {
+        entity_count: 1u64,
+        has_cycles: false,
+        ui_issue_count: 2u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 1u64,
+        current_frame_hash: 2u64,
+        world_hash: seed + 200u64,
+        ticks_run,
+    }
+    evaluate_scenario(scenario, snap)
+}
+
+test "aggregate_suite empty suite passes with zero totals" {
+    let reports = Vec.new<PlaytestReport>()
+    let suite = aggregate_suite("empty_suite", move reports)
+    assert suite.suite_name == "empty_suite"
+    assert suite.passed_count == 0u32
+    assert suite.failed_count == 0u32
+    assert suite.total_ticks == 0u64
+    assert suite.all_passed
+    assert suite.reports.is_empty()
+}
+
+test "aggregate_suite all-pass suite sums ticks and sets all_passed true" {
+    let reports = Vec.new<PlaytestReport>()
+    reports.push(suite_make_passing_report("spawn_check", 1u64, 10u64))
+    reports.push(suite_make_passing_report("movement_check", 2u64, 25u64))
+    reports.push(suite_make_passing_report("ui_check", 3u64, 5u64))
+
+    let suite = aggregate_suite("smoke_suite", move reports)
+    assert suite.suite_name == "smoke_suite"
+    assert suite.passed_count == 3u32
+    assert suite.failed_count == 0u32
+    assert suite.total_ticks == 40u64
+    assert suite.all_passed
+    assert suite.reports.len() == 3u64
+}
+
+test "aggregate_suite mixed pass and fail suite computes accurate counts" {
+    let reports = Vec.new<PlaytestReport>()
+    reports.push(suite_make_passing_report("boot", 10u64, 8u64))
+    reports.push(suite_make_failing_report("hud_overlap", 20u64, 15u64))
+    reports.push(suite_make_passing_report("physics_step", 30u64, 12u64))
+    reports.push(suite_make_failing_report("pause_menu", 40u64, 7u64))
+
+    let suite = aggregate_suite("regression", move reports)
+    assert suite.suite_name == "regression"
+    assert suite.passed_count == 2u32
+    assert suite.failed_count == 2u32
+    assert suite.total_ticks == 42u64
+    assert !suite.all_passed
+    assert suite.reports.len() == 4u64
+    assert suite.reports[0].name == "boot"
+    assert suite.reports[0].passed
+    assert suite.reports[1].name == "hud_overlap"
+    assert !suite.reports[1].passed
+}
+
+test "suite_to_json round-trips empty suite through std.json.Cursor" {
+    let reports = Vec.new<PlaytestReport>()
+    let suite = aggregate_suite("empty_json", move reports)
+    let json = suite_to_json(suite)
+    suite_assert_valid_json_object(json)
+
+    let buf = suite_cursor_bytes(json)
+    let root = std.json.Cursor.new(buf.view_of())
+    assert suite_must_opt_str(root, "jsonrpc") == .Some("2.0")
+    assert suite_must_opt_bool(root, "ok") == .Some(true)
+    assert suite_must_opt_str(root, "method") == .Some("vein/playtest_suite_report")
+
+    let res = suite_must_field(root, "result")
+    assert suite_must_opt_str(res, "suite_name") == .Some("empty_json")
+    assert suite_must_opt_u64(res, "passed_count") == .Some(0u64)
+    assert suite_must_opt_u64(res, "failed_count") == .Some(0u64)
+    assert suite_must_opt_u64(res, "total_ticks") == .Some(0u64)
+    assert suite_must_opt_bool(res, "all_passed") == .Some(true)
+
+    let reps_cur = suite_must_field(res, "reports")
+    assert suite_must_kind(reps_cur) == .Array
+    assert suite_must_next_elem(mut reps_cur) is .None
+}
+
+test "suite_to_json round-trips mixed suite and escapes special chars" {
+    let weird_suite = "nightly \"alpha\" \\ run\n1\t2\r3"
+    let weird_scenario = "boss \"beta\" \\ phase\n1"
+
+    let reports = Vec.new<PlaytestReport>()
+    reports.push(suite_make_passing_report("intro", 11u64, 14u64))
+    reports.push(suite_make_failing_report(weird_scenario, 22u64, 9u64))
+
+    let suite = aggregate_suite(weird_suite, move reports)
+    let json = suite_to_json(suite)
+    suite_assert_valid_json_object(json)
+
+    let buf = suite_cursor_bytes(json)
+    let root = std.json.Cursor.new(buf.view_of())
+    assert suite_must_opt_str(root, "jsonrpc") == .Some("2.0")
+    assert suite_must_opt_bool(root, "ok") == .Some(false)
+    assert suite_must_opt_str(root, "method") == .Some("vein/playtest_suite_report")
+
+    let res = suite_must_field(root, "result")
+    assert suite_must_opt_str(res, "suite_name") == .Some(weird_suite)
+    assert suite_must_opt_u64(res, "passed_count") == .Some(1u64)
+    assert suite_must_opt_u64(res, "failed_count") == .Some(1u64)
+    assert suite_must_opt_u64(res, "total_ticks") == .Some(23u64)
+    assert suite_must_opt_bool(res, "all_passed") == .Some(false)
+
+    let reps_cur = suite_must_field(res, "reports")
+    assert suite_must_kind(reps_cur) == .Array
+
+    let .Some(r0) = suite_must_next_elem(mut reps_cur) else {
+        assert false
+        return
+    }
+    assert suite_must_opt_str(r0, "name") == .Some("intro")
+    assert suite_must_opt_bool(r0, "passed") == .Some(true)
+    assert suite_must_opt_u64(r0, "seed") == .Some(11u64)
+    assert suite_must_opt_u64(r0, "ticks_run") == .Some(14u64)
+    assert suite_must_opt_u64(r0, "assertions_passed") == .Some(2u64)
+    assert suite_must_opt_u64(r0, "assertions_failed") == .Some(0u64)
+    assert suite_must_opt_u64(r0, "world_hash") == .Some(111u64)
+    let f0_arr = suite_must_field(r0, "failures")
+    assert suite_must_kind(f0_arr) == .Array
+    assert suite_must_next_elem(mut f0_arr) is .None
+
+    let .Some(r1) = suite_must_next_elem(mut reps_cur) else {
+        assert false
+        return
+    }
+    assert suite_must_opt_str(r1, "name") == .Some(weird_scenario)
+    assert suite_must_opt_bool(r1, "passed") == .Some(false)
+    assert suite_must_opt_u64(r1, "seed") == .Some(22u64)
+    assert suite_must_opt_u64(r1, "ticks_run") == .Some(9u64)
+    assert suite_must_opt_u64(r1, "assertions_passed") == .Some(0u64)
+    assert suite_must_opt_u64(r1, "assertions_failed") == .Some(1u64)
+    assert suite_must_opt_u64(r1, "world_hash") == .Some(222u64)
+    let f1_arr = suite_must_field(r1, "failures")
+    assert suite_must_kind(f1_arr) == .Array
+    let .Some(f1_item) = suite_must_next_elem(mut f1_arr) else {
+        assert false
+        return
+    }
+    assert suite_must_opt_str(f1_item, "kind") == .Some("UiAuditClean")
+    assert suite_must_opt_u64(f1_item, "tick") == .Some(9u64)
+    assert suite_must_opt_str(f1_item, "message") == .Some("UI layout audit reported 2 issue(s)")
+    assert suite_must_next_elem(mut f1_arr) is .None
+
+    assert suite_must_next_elem(mut reps_cur) is .None
+}
+
+test "prop suite counts sum to reports len and all_passed matches zero failures" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let count = random.uint_span(0u64, 20u64)
+    let reports = Vec.new<PlaytestReport>()
+    let expected_ticks: u64 = 0u64
+    for i in 0..count {
+        let should_pass = random.uint_span(0u64, 2u64) == 1u64
+        let ticks = random.uint_span(0u64, 500u64)
+        expected_ticks = expected_ticks + ticks
+        if should_pass {
+            reports.push(suite_make_passing_report("pass", seed + i, ticks))
+        } else {
+            reports.push(suite_make_failing_report("fail", seed + i, ticks))
+        }
+    }
+
+    let suite = aggregate_suite("prop_suite", move reports)
+    let total = suite.passed_count.to_u64() + suite.failed_count.to_u64()
+    assert total == suite.reports.len()
+    assert suite.reports.len() == count
+    assert suite.all_passed == (suite.failed_count == 0u32)
+    assert suite.total_ticks == expected_ticks
+}

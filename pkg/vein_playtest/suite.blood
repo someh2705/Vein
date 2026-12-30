@@ -1,0 +1,115 @@
+namespace vein_playtest
+
+/// Aggregated result across multiple `PlaytestReport` runs in a suite.
+pub struct PlaytestSuiteReport {
+    pub suite_name: str,
+    pub passed_count: u32,
+    pub failed_count: u32,
+    pub total_ticks: u64,
+    pub all_passed: bool,
+    pub reports: Vec<PlaytestReport>,
+}
+
+priv fn suite_push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    out.push_str(vein_inspect.escape_json_string(s))
+    out.push_byte(34u8)
+}
+
+priv fn suite_push_json_bool(mut out: std.bytes.Bytes, v: bool) {
+    if v {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn suite_push_report_object(mut out: std.bytes.Bytes, report: PlaytestReport) {
+    out.push_str("{\"name\":")
+    suite_push_json_str(mut out, report.name)
+    out.push_str(",\"passed\":")
+    suite_push_json_bool(mut out, report.passed)
+    out.push_str(",\"seed\":")
+    out.push_u64(report.seed)
+    out.push_str(",\"ticks_run\":")
+    out.push_u64(report.ticks_run)
+    out.push_str(",\"assertions_passed\":")
+    out.push_u64(report.assertions_passed.to_u64())
+    out.push_str(",\"assertions_failed\":")
+    out.push_u64(report.assertions_failed.to_u64())
+    out.push_str(",\"world_hash\":")
+    out.push_u64(report.world_hash)
+    out.push_str(",\"failures\":[")
+    let nf = report.failures.len()
+    for i in 0..nf {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        let f = report.failures[i]
+        out.push_str("{\"kind\":")
+        suite_push_json_str(mut out, f.kind)
+        out.push_str(",\"tick\":")
+        out.push_u64(f.tick)
+        out.push_str(",\"message\":")
+        suite_push_json_str(mut out, f.message)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}")
+}
+
+/// Aggregates individual scenario reports into a `PlaytestSuiteReport`.
+pub fn aggregate_suite(suite_name: str, move reports: Vec<PlaytestReport>) -> PlaytestSuiteReport {
+    let passed_count: u32 = 0u32
+    let failed_count: u32 = 0u32
+    let total_ticks: u64 = 0u64
+
+    let n = reports.len()
+    for i in 0..n {
+        let r = reports[i]
+        if r.passed {
+            passed_count = passed_count + 1u32
+        } else {
+            failed_count = failed_count + 1u32
+        }
+        total_ticks = total_ticks + r.ticks_run
+    }
+
+    PlaytestSuiteReport {
+        suite_name: suite_name.clone(),
+        passed_count,
+        failed_count,
+        total_ticks,
+        all_passed: failed_count == 0u32,
+        reports,
+    }
+}
+
+/// Serializes a `PlaytestSuiteReport` as a JSON-RPC 2.0 response envelope.
+///
+/// Reuses `vein_inspect.escape_json_string` for all string fields so arbitrary
+/// suite names, scenario names, and failure messages always produce valid JSON.
+pub fn suite_to_json(suite: PlaytestSuiteReport) -> str {
+    let n = suite.reports.len()
+    let out = std.bytes.Bytes.with_capacity(256u64 + std.text.len(suite.suite_name) + n * 192u64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"ok\":")
+    suite_push_json_bool(mut out, suite.all_passed)
+    out.push_str(",\"method\":\"vein/playtest_suite_report\",\"result\":{\"suite_name\":")
+    suite_push_json_str(mut out, suite.suite_name)
+    out.push_str(",\"passed_count\":")
+    out.push_u64(suite.passed_count.to_u64())
+    out.push_str(",\"failed_count\":")
+    out.push_u64(suite.failed_count.to_u64())
+    out.push_str(",\"total_ticks\":")
+    out.push_u64(suite.total_ticks)
+    out.push_str(",\"all_passed\":")
+    suite_push_json_bool(mut out, suite.all_passed)
+    out.push_str(",\"reports\":[")
+    for i in 0..n {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        suite_push_report_object(mut out, suite.reports[i])
+    }
+    out.push_str("]}}")
+    out.into_str_lossy()
+}
