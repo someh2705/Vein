@@ -1,300 +1,292 @@
-<div align="center">
-
-```text
-██╗   ██╗███████╗██╗███╗   ██╗
-██║   ██║██╔════╝██║████╗  ██║
-██║   ██║█████╗  ██║██╔██╗ ██║
-╚██╗ ██╔╝██╔══╝  ██║██║╚██╗██║
- ╚████╔╝ ███████╗██║██║ ╚████║
-  ╚═══╝  ╚══════╝╚═╝╚═╝  ╚═══╝
-```
+# Vein
 
 **A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
 
-`v2.0.0` · `MIT License` · `Blood 0.0.28` · `26/27 Pure Core Packages (caps: [])` · `5 Showcases`
+Vein ships 27 library packages (26 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 5 runnable game examples targeting **Blood `0.0.28`**.
 
-[Website](site/index.html) · [Evaluation Panel](docs/EVALUATION_PANEL.md) · [Vision](docs/AGENDA.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Agent Guide](AGENTS.md) · [Architecture](#architecture) · [Packages](#packages) · [Quickstart](#quickstart) · [Benchmarks](#measured-build-speed) · [Roadmap](#roadmap)
-
-</div>
-
----
-
-Just as veins carry blood, **Vein v2.0.0** is an **agent-native 2D/3D game development platform** built natively for [Blood](https://github.com/anomalyco/blood) (`v0.0.28`). It is engineered to maximize autonomous AI coding-agent productivity with a pure `caps: []` core — letting agents write, simulate, playtest, inspect, audit, and roll back games in tight, deterministic loops without a GUI window or manual clicking.
-
-> [!NOTE]
-> **Status:** **Vein v2.0.0** ships the complete pure-core 2D/3D & autonomous-world stack (**27 library packages**, **26/27 strictly `caps: []`**), **5 runnable showcases** (`orbit_sim`, `vein_arena`, `dungeon_crawler`, `voxel_scout`, `quest_world`), full open-source CI/Pages workflows (`.github/workflows/ci.yml`, `.github/workflows/pages.yml`), contributor/agent guides (`CONTRIBUTING.md`, `AGENTS.md`), zero lint findings / zero advice, and the zero-CDN [Promotional Website](site/index.html). It targets **Blood `0.0.28` (pre-alpha)**; native GPU/windowing adapters, live OS audio output, and Wasm web exports arrive as outer-edge adapters in **v2.1+**.
-
----
-
-## Built for Autonomous Game Creation
-
-Six tangible outcomes power autonomous AI coding workflows and reliable human play:
-
-### 1. 200 ms Agent Feedback Loop
-AI coding agents edit gameplay logic and receive compile-time truth in `0.192s` with `90.8%` of tests cached automatically (baseline measured on the v1.0.0 workspace; v2.0.0 refresh runs via `./scripts/bench_incremental.sh`).
-> *Powered by:* `blood check` & `blood test`
-
-### 2. Headless Autonomous Playtesting (`vein_playtest`)
-Agents boot the full game, script tick-indexed inputs and assertions, aggregate multi-scenario runs into `PlaytestSuiteReport` suites, swap clocks and filesystems in memory, and emit structured **JSON-RPC 2.0** diagnostics (`"method":"vein/playtest_report"`) with zero GUI window.
-> *Powered by:* `vein_playtest.evaluate_scenario`, `PlaytestSuiteReport`, `to_json`, `Clock.Test`, `MemFs`, `ActionMap`
-
-### 3. Live World, Frame, 3D, UI, Audio & Narrative Vision
-Pure `caps: []` introspection lets agents read exact structured truth across every subsystem instead of guessing from screenshots or log dumps:
-- **World, schedule & batch JSON-RPC 2.0 (`vein_inspect`)**: inspect entities, hierarchies, DAG waves, invariants, `vein/version`, and `vein/capabilities` via `dispatch_json` and batch dispatch.
-- **2D/3D SVG frame snapshots (`vein_render`, `vein_render3d`)**: `render_svg` (`SvgSnapshotBackend`) emits standalone `<svg>` markup tagged with `data-entity` and `data-layer`, paired with `CameraRig2D`, 2D point lighting/visibility fans, and `Camera3D` depth-sorted 3D SVG projection.
-- **Automated layout & contrast audit (`vein_ui`)**: `audit_layout` flags `Offscreen`, `Clipped`, `Overlap`, and `ZeroSize` issues with exact overflow pixels, while `theme.blood` performs WCAG 2.1 contrast audits across `Base`, `Elevated`, and `Floating` contexts.
-- **Deterministic PCM probe & DSP (`vein_audio`)**: `render_samples` steps the SoA mixer explicitly (with ADSR, lowpass/delay/soft-clip DSP, and procedural SFX presets) and reports `peak_amplitude`, `rms`, `clipped_count`, `silent`, and `hash`.
-- **World & runtime audits**: reachability/dead-end audits (`vein_dialogue`, `vein_tilemap`, `vein_nav`), exposed-face culling & 3D air connectivity (`vein_voxel`), missing-key checks (`vein_i18n`), p95 budget & JSON telemetry snapshots (`vein_profiler`), and structured command completion (`vein_console`).
-
-### 4. Safe Autonomous Experimentation & Instant Undo
-Agents (and creators) can capture a world snapshot, attempt speculative mutations, and snap cleanly back with zero residual state (`structural_complete=true`). Save slots add FNV-1a checksums and forward `v1 -> v2` migrations.
-> *Powered by:* `WorldCheckpoint`, `World.rollback_to`, `SaveSlot`, `decode_save_json`
-
-### 5. Automatic Guardrails Against Hallucinated Bugs
-Contradictory component combinations, hierarchy cycles, invalid UI layouts, low-contrast palettes, unreachable dialogue/tiles, degenerate physics rays, and unclosed console quotes are caught immediately as structured errors before players ever hit them.
-> *Powered by:* `forbid_pair`, `validate_component_set`, `ChildOf`, bottom-up `OnReady`, `PhysicsError`, `audit_layout`, `audit_theme_contrast`, `std.Tape`
-
-### 6. Zero-Boilerplate Smooth Performance
-Clean, straightforward Blood structs compile without lifetime gymnastics or garbage-collector pauses, using cache-friendly `@derive(Copy, std.SoA)` columns, `SparseSet<T>` / `RingBuffer<T>` pools, and generational `std.SlotMap<T>` handles across physics, 3D, particles, animation, audio, UI, and ECS.
-> *Powered by:* `@derive(Copy, std.SoA)`, `SparseSet<T>`, `RingBuffer<T>`, `vein_physics` / `vein_physics3d`, `vein_voxel`, `vein_particles`, `vein_anim`, `vein_audio`, Zero-RC
-
-Read the full vision and design rules in [The Vein Vision (`docs/AGENDA.md`)](docs/AGENDA.md) and the first-principles scoping decisions in [Evaluation Panel (`docs/EVALUATION_PANEL.md`)](docs/EVALUATION_PANEL.md).
-
----
-
-## The Autonomous Agent Loop
-
-Every stage of building, checking, playtesting, inspecting, and rolling back a game runs cleanly in a deterministic loop from the command line:
-
-```mermaid
-flowchart LR
-    edit["Edit Blood"]
-    check["192ms blood check"]
-    playtest["vein_playtest suites"]
-    inspect["JSON-RPC / SVG / UI / Telemetry"]
-    ship["Safe Undo or Ship v2.0"]
-
-    edit --> check
-    check --> playtest
-    playtest --> inspect
-    inspect --> ship
-    ship -->|"iterate"| edit
-```
-
----
-
-## Architecture
-
-Vein enforces a strict capability boundary between the pure engine core and platform effects. **26 of 27 library packages declare `caps: []`** — core math/ECS/scene, 2D & 3D physics/rendering/voxels, AI, dialogue, save/net, combat/inventory, localization, profiling, console, inspection, and autonomous playtesting run identically inside tests, headless agent loops, CLIs, and future native/web hosts. Clocks, files, and console output enter only through `vein_app` and the 5 runnable showcases.
-
-```mermaid
-flowchart TD
-    apps["5 Showcases: orbit_sim · vein_arena · dungeon_crawler · voxel_scout · quest_world (caps: .Clock, .Fs, .Stdio)"]
-    host["Host Boundary: vein_app (caps: .Clock, .Fs, .Stdio) — lifecycle, input_map, AssetEntityRegistry, Clock.Test, MemFs"]
-    world["Autonomous AI & World (caps: [] · 10 pkgs): vein_ai · vein_dialogue · vein_save · vein_net · vein_combat · vein_inventory · vein_i18n · vein_profiler · vein_console · vein_playtest"]
-    dim3["3D Stack (caps: [] · 3 pkgs): vein_physics3d · vein_render3d · vein_voxel"]
-    dim2["2D Stack (caps: [] · 9 pkgs): vein_physics · vein_render · vein_ui · vein_audio · vein_anim · vein_tilemap · vein_particles · vein_nav · vein_procgen"]
-    core["Core Foundation (caps: [] · 4 pkgs): vein_math · vein_ecs · vein_scene · vein_inspect"]
-    blood_std["Blood std (SlotMap, SoA, Tape, json, f32)"]
-
-    apps --> host
-    apps --> world
-    apps --> dim3
-    apps --> dim2
-    host --> core
-    world --> core
-    world --> dim2
-    dim3 --> core
-    dim3 --> dim2
-    dim2 --> core
-    core --> blood_std
-```
-
----
-
-## Packages
-
-Every workspace member is registered in [`workspace.blood`](workspace.blood) with an explicit capability budget in `package.blood`. **26 of 27 library packages are strictly `caps: []`.**
-
-### Core Foundation (5 packages — 4 pure `caps: []`, 1 host boundary)
-
-| Package | Path | Capability Budget | Purpose |
-|---|---|---|---|
-| `vein_math` | `pkg/vein_math` | `caps: []` | 2D/3D vectors, quaternions, matrices, transforms, `@derive(Copy, std.SoA)` batch motion (`BodyState2D`), `geom` primitives (`Rect2`, `Circle2`, `Segment2`, `Ray`, `Plane3`, `Aabb3`, `Sphere3`), and `curves` (`CubicBezier2`, `CubicBezier3`, `CatmullRom2`) |
-| `vein_ecs` | `pkg/vein_ecs` | `caps: []` | Generational `std.SlotMap` entities, summary-tick component columns, `ChildOf` hierarchies, mutual exclusion (`forbid_pair`, `validate_component_set`), bottom-up `OnReady`, DAG scheduler (`chain_weak`), `query` helpers, `pool` (`SparseSet<T>`, `RingBuffer<T>`), and `snapshot` (`WorldCheckpoint`, `World.rollback_to`) |
-| `vein_scene` | `pkg/vein_scene` | `caps: []` | Composable scene trees with bottom-up `OnReady` and transform propagation, lossless JSON `serde`, and reusable `prefab` templates (`PrefabCatalog`) with offset and tag overrides |
-| `vein_inspect` | `pkg/vein_inspect` | `caps: []` | Pure JSON-RPC 2.0 introspection (`dispatch_json`, `world_summary`, `list_entities`, `inspect_schedule`, `validate_invariants`, `tools/list`) plus `batch` dispatch, `vein/version`, and `vein/capabilities` |
-| `vein_app` | `pkg/vein_app` | `caps: [.Clock, .Fs, .Stdio]` | **Host boundary:** app lifecycle, plugins, game states, `InputState`, declarative `input_map` (`ActionMap`, `axis_1d`), `HeadlessRenderer`, live-reloadable `AssetEntityRegistry`, and swappable `Clock.Test` / `MemFs` services |
-
-### 2D Stack (9 packages — all `caps: []`)
-
-| Package | Path | Capability Budget | Purpose |
-|---|---|---|---|
-| `vein_physics` | `pkg/vein_physics` | `caps: []` | `@derive(Copy, std.SoA)` `RigidBody2D` physics, `SpatialHash2D` broadphase, circle/AABB narrowphase, impulse solver, `raycast_2d`, and `constraints` (distance, spring-damper, speed clamp, swept circle-AABB CCD) |
-| `vein_render` | `pkg/vein_render` | `caps: []` | `Camera2D` culling, z-sorted `DrawList`, `render_headless`, `render_svg` (`SvgSnapshotBackend`), `primitives` (color lerp/HSL, grid, health bar, arrow, AABB, polygon), `camera_rig` (`CameraRig2D` spring follow, deadzone, trauma shake), and `lighting2d` (`PointLight2D`, `OccluderSeg2D`, visibility fan) |
-| `vein_ui` | `pkg/vein_ui` | `caps: []` | Zero-RC `std.SlotMap<UiNode>` flex layout, `hit_test`, automated `audit_layout` with JSON export, `widgets` (panel/button/progress/slot-row, `FocusOrder`), and `theme` (`ThemePalette`, `relative_luminance`, `contrast_ratio`, `audit_theme_contrast`) |
-| `vein_audio` | `pkg/vein_audio` | `caps: []` | Sample-stepped SoA `Voice` bank, `AudioMixer` bus controls, 2D spatial pan/attenuation, deterministic `PcmProbe` (`render_samples`), and `dsp` (ADSR envelope, lowpass/delay/soft-clip, procedural SFX presets) |
-| `vein_anim` | `pkg/vein_anim` | `caps: []` | SoA `TweenTrack` bank (`step_tweens_soa`), `EaseKind` easing curves, `Keyframe` tracks, and animation state machines |
-| `vein_tilemap` | `pkg/vein_tilemap` | `caps: []` | Dense 2D `TileGrid` storage, solid/tile flags, rectangular fills, flood-fill reachability, and connectivity auditing |
-| `vein_particles` | `pkg/vein_particles` | `caps: []` | SoA 2D `ParticleBank` emitter (`emit`, `emit_burst`), expiry compaction, and `DrawList` rendering integration |
-| `vein_nav` | `pkg/vein_nav` | `caps: []` | Deterministic 4/8-way A* pathfinding (`find_path_grid`), BFS distance fields (`compute_distance_field`), and `audit_reachability` |
-| `vein_procgen` | `pkg/vein_procgen` | `caps: []` | SplitMix64 `Prng`, 2D value/fBM noise, weighted selection, connected dungeon generator, and `terrain` (`Biome`, `Heightmap`, `generate_heightmap`, `sample_bilinear`, `smooth_pass`) |
-
-### 3D Stack (3 packages — all `caps: []`)
-
-| Package | Path | Capability Budget | Purpose |
-|---|---|---|---|
-| `vein_physics3d` | `pkg/vein_physics3d` | `caps: []` | Pure SoA `RigidBody3D` stepping (`step_physics3d_soa`), `SpatialHash3D` broadphase, sphere/AABB collisions (`Contact3D`), and typed 3D raycasting (`RayHit3D`) |
-| `vein_render3d` | `pkg/vein_render3d` | `caps: []` | `Camera3D` perspective projection and frustum culling, depth-sorted `DrawList3D` (`Primitive3D`, `push_box`), and 3D SVG snapshot rendering |
-| `vein_voxel` | `pkg/vein_voxel` | `caps: []` | 16×16×16 `VoxelChunk` storage, `fill_box`, `solid_count`, exposed-face culling metric (`count_exposed_faces`), and 3D air connectivity (`is_air_connected`) |
-
-### Autonomous AI & World Systems (10 packages — all `caps: []`)
-
-| Package | Path | Capability Budget | Purpose |
-|---|---|---|---|
-| `vein_ai` | `pkg/vein_ai` | `caps: []` | Flat Zero-RC Behavior Trees (`BtStatus`), Utility AI scoring, JSON decision traces, and 2D `steering` / boids (`seek`, `flee`, `arrive`, `separate`, `align`, `cohesion`) |
-| `vein_dialogue` | `pkg/vein_dialogue` | `caps: []` | `DialogueGraph` nodes/choices, quest logs, reachability and dead-end auditing, and JSON export |
-| `vein_save` | `pkg/vein_save` | `caps: []` | Versioned `SaveSlot` key/value storage, FNV-1a checksums, JSON serde (`encode_save_json`, `decode_save_json`), and forward `v1 -> v2` migrations |
-| `vein_net` | `pkg/vein_net` | `caps: []` | Transport-agnostic `WorldNetSnapshot`, `EntityNetState` hashing, `DeltaPacket` delta sync, and spatial interest radius filtering |
-| `vein_combat` | `pkg/vein_combat` | `caps: []` | `CombatStats`, `DamageKind` mitigation (`compute_damage`), `StatusEffect` DoT stepping (`step_statuses`), and `CooldownMap` |
-| `vein_inventory` | `pkg/vein_inventory` | `caps: []` | `ItemDef`, `ItemStack`, slot/weight-capped `Inventory`, and transactional `Recipe` crafting (`can_craft`, `craft`) |
-| `vein_i18n` | `pkg/vein_i18n` | `caps: []` | `LocaleCatalog` with fallback translation, `format_template` interpolation, and `LocaleAuditReport` missing-key audits |
-| `vein_profiler` | `pkg/vein_profiler` | `caps: []` | `RingBuffer` `FrameProfiler`, phase timing, p95 percentile & budget audit, and `telemetry` (`TelemetryRegistry`, `inc_counter`, `set_gauge`, `telemetry_to_json`) |
-| `vein_console` | `pkg/vein_console` | `caps: []` | Command tokenizer (`tokenize_command`), `ConsoleRegistry` upsert/lookup, sorted `complete_prefix`, `validate_invocation`, and `help_to_json` |
-| `vein_playtest` | `pkg/vein_playtest` | `caps: []` | Tick-indexed `PlaytestAction` scripts, typed `PlaytestExpect` checks, JSON-RPC 2.0 `PlaytestReport`, and `suite` aggregation (`PlaytestSuiteReport`) |
-
-### Runnable Showcases (5 examples — `caps: [.Clock, .Fs, .Stdio]`)
-
-| Showcase | Path | Focus |
-|---|---|---|
-| `orbit_sim` | `examples/orbit_sim` | `ChildOf` orbital hierarchies, 96 SoA asteroids, `forbid_pair` guardrails, checkpoint/rollback undo, and live JSON-RPC 2.0 `vein_inspect` output |
-| `vein_arena` | `examples/vein_arena` | Flagship 120-tick 2D arena uniting 10 core packages: ECS, rollback, physics, raycasting, spatial audio PCM probe, UI layout audit, SVG snapshot, playtest, and inspect |
-| `dungeon_crawler` | `examples/dungeon_crawler` | Autonomous procedural dungeon uniting `vein_procgen`, `vein_tilemap`, `vein_nav` A*, `vein_anim`, `vein_particles`, `vein_audio`, `vein_ui`, `vein_render`, `vein_playtest`, and `vein_inspect` |
-| `voxel_scout` | `examples/voxel_scout` | 3D showcase combining `vein_physics3d`, `vein_render3d` SVG projection, `vein_net` delta sync, `vein_playtest`, and batch `vein_inspect` |
-| `quest_world` | `examples/quest_world` | Autonomous AI & narrative showcase combining `vein_ai` BT/utility, `vein_dialogue` reachability audit, `vein_save` migration, `vein_tilemap`, `vein_nav`, and `vein_inspect` |
-
----
+[Guide](docs/AGENDA.md) · [Examples](#examples) · [Building a Game](#building-a-game) · [Packages](#packages) · [Website](site/index.html) · [Contributing](CONTRIBUTING.md)
 
 ## Quickstart
 
-Install [Blood `0.0.28`](https://github.com/anomalyco/blood), clone Vein, and run from the workspace root:
+Install [Blood `0.0.28`](https://github.com/anomalyco/blood), then clone and run:
 
 ```sh
 git clone https://github.com/someh2705/Vein.git
 cd Vein
 
-# Type-check the full 32-member workspace (27 libraries + 5 showcases)
 blood check
-
-# Run unit and std.Tape property-based tests (reusing unchanged results automatically)
 blood test
 
-# Run all 5 runnable showcases
 blood run vein_arena.main
-blood run orbit_sim.main
 blood run dungeon_crawler.main
 blood run voxel_scout.main
 blood run quest_world.main
+blood run orbit_sim.main
 ```
 
-To explore the interactive, zero-CDN promotional showcase offline (with live canvas simulation, JSON-RPC 2.0 playground, and 27-package explorer), open [`site/index.html`](site/index.html) directly in your browser:
+Pass `--seed 42` to `blood test` to vary `std.Tape` property tests. Run `blood lint` to check style rules.
 
-```sh
-# macOS
-open site/index.html
+## Examples
 
-# Linux
-xdg-open site/index.html
+| Example | Command | What it builds |
+|---|---|---|
+| `vein_arena` | `blood run vein_arena.main` | 120-tick 2D arena: scene graph, SoA rigid bodies, broadphase + impulse solver, raycast line-of-sight, spatial audio, HUD layout audit, SVG frame output, playtest check |
+| `dungeon_crawler` | `blood run dungeon_crawler.main` | Seeded procedural dungeon: room generation, tile connectivity, A* pathfinding, eased hero movement, particle burst, coin SFX, HUD progress bars and hotbar |
+| `voxel_scout` | `blood run voxel_scout.main` | 3D scene: falling crate and scout sphere with ground bounce, 3D spatial hash, target raycast, perspective SVG projection, network delta sync and interest culling |
+| `quest_world` | `blood run quest_world.main` | Village courier: courtyard tilemap, A* detour, behavior tree and utility AI, branching dialogue audit, quest log, `v1 -> v2` save migration with FNV-1a checksum |
+| `orbit_sim` | `blood run orbit_sim.main` | Solar system: parent-child orbital transforms (Sun -> Earth -> Moon, Mars), 96 SoA asteroids, app phase cleanup, checkpoint rollback, ASCII frame output |
+
+## Building a Game
+
+All snippets below use the real APIs from `examples/` and `pkg/`.
+
+### 1. Spawn a scene hierarchy
+
+Define nodes, local positions, tags, and component markers, then spawn them into `app.world` (`examples/vein_arena/main.blood`):
+
+```blood
+let player = vein_scene.SceneNode.new("Player")
+    .with_xyz(-90.0f32, 0.0f32, 0.0f32)
+    .with_tag(1u32)
+    .with_component(vein_app.COMPONENT_TRANSFORM)
+    .with_component(vein_app.COMPONENT_GLOBAL_TRANSFORM)
+
+let beacon = vein_scene.SceneNode.new("Beacon")
+    .with_xyz(0.0f32, -72.0f32, 0.0f32)
+    .with_tag(6u32)
+    .with_component(vein_app.COMPONENT_TRANSFORM)
+
+let root = vein_scene.SceneNode.new("ArenaRoot")
+    .with_xyz(0.0f32, 0.0f32, 0.0f32)
+    .with_component(vein_app.COMPONENT_TRANSFORM)
+    .with_component(vein_app.COMPONENT_GLOBAL_TRANSFORM)
+    .with_child(move player)
+    .with_child(move beacon)
+
+let spawned = vein_scene.spawn_scene(mut app.world, vein_scene.Scene.new("VeinArena", move root))
 ```
 
-> [!TIP]
-> Vein keeps its build cache out of your repo (`~/.cache/blood`). Try `blood test --seed 42` to explore randomized scenarios with `std.Tape`, or `blood lint` to confirm zero lint findings across the entire workspace.
+Child transforms follow their parent automatically after `app.propagate_transforms()`. In `orbit_sim`, rotating `Earth` orbits its child `Moon` with no extra math.
 
-### Sample Output (`blood run orbit_sim.main`)
+### 2. Step 2D physics and cast a line-of-sight ray
 
-```text
-=== Vein orbit_sim (DefaultPlugins, 60Hz FixedUpdate) ===
-OnReady (bottom-up): Moon -> Earth -> Mars -> Sun
-Summary-tick skip check: updated=0, skipped=true
-FixedUpdate order (chain_weak, shuffle_seed=2026): asteroid_soa_step -> orbit_kinematics -> propagate_transforms -> snapshot_telemetry -> render_ascii
-Schedule metrics: edges=4, ambiguities=0, waves=3, first_wave=2
-Legend: S=Sun  E=Earth  m=Moon  M=Mars  .=Asteroid(SoA x96)
+Store moving bodies in a `RigidBody2D.SoA` bank, run broadphase queries with `SpatialHash2D`, resolve contacts, and check line-of-sight (`examples/vein_arena/main.blood`):
 
---- Snapshot: t=0 (ticks=0, entities=6, asteroids=96) ---
-+-----------------------------------------------+
-|                                               |
-|                       .                       |
-|                 ...... .....                  |
-|               ..            ...               |
-|              .                ..              |
-|             ..                  .             |
-|            ..                    .            |
-|         M  .          S      E  m.            |
-|             .                   ..            |
-|             ..                  .             |
-|              .                ..              |
-|               ..           ....               |
-|                 ............                  |
-|                        .                      |
-|                                               |
-+-----------------------------------------------+
-Sun=(0.00, 0.00) Earth=(5.20, 0.00) Moon=(6.80, 0.00) Mars=(-9.80, 0.00)
+```blood
+let rigid = vein_physics.RigidBody2D.SoA.with_capacity(6u64)
+rigid.push(vein_physics.RigidBody2D.dynamic(-90.0f32, 0.0f32, 32.0f32, 6.0f32, 2.0f32, 0.85f32))
+rigid.push(vein_physics.RigidBody2D.static_body(0.0f32, -140.0f32, 0.90f32))
 
-=== Final Summary ===
-Phase transitions: SimPhase.Intro -> SimPhase.Running (despawned 3) | SimPhase.Running -> SimPhase.Done (despawned 2)
-Final phase: SimPhase.Done (transitions=2)
-Entities remaining: 4 (intro_despawned=3, running_despawned=2)
-SoA asteroid count invariant: 96/96
+// Inside your fixed-timestep loop:
+vein_physics.step_physics_soa(mut rigid, 1.0f32 / 60.0f32, 0.0f32, 0.01f32)
+let contacts = vein_physics.detect_contacts_sorted(bodies.view_of())
+for c in contacts.view_of() {
+    let _ = vein_physics.resolve_impulse_soa(mut rigid, ia, ib, c)
+}
 
-=== Live Safety & Inspection Demo ===
-No Impossible States: caught MutuallyExclusive(StaticBody=20, DynamicBody=21) before entering world
-Safe Undo (checkpoint/rollback_to): before=(entities=4, hash=0x4fcd72c193989863) -> speculative=(entities=5, cmds=1, hash=0x587a3117aff291d4) -> restored=(entities=4, cmds=0, hash=0x4fcd72c193989863, structural_complete=true)
-vein/world_summary: {"jsonrpc":"2.0","ok":true,"method":"vein/world_summary","result":{"change_tick":361,"entity_count":4,"parent_links":3,"child_links":3,"observer_count":0,"pending_commands":0,"event_count":0}}
-vein/inspect_schedule: {"jsonrpc":"2.0","ok":true,"method":"vein/inspect_schedule","result":{"label":"FixedUpdate","system_count":5,"resolved_edges":4,"ambiguities_count":0,"parallel_waves_count":3,"order":["asteroid_soa_step","orbit_kinematics","propagate_transforms","snapshot_telemetry","render_ascii"],"has_cycle":false}}
+// Line-of-sight raycast:
+let los_hit = try {
+    vein_physics.raycast_2d(bodies.view_of(), ox, oy, dir.x, dir.y, 500.0f32, LAYER_SOLID)?
+} catch {
+    vein_physics.PhysicsError.ZeroDirectionRay => .None,
+    vein_physics.PhysicsError.InvalidCellSize => .None,
+    vein_physics.PhysicsError.NegativeMaxDist => .None,
+}
 ```
 
----
+### 3. Generate a dungeon, pathfind, and add effects
 
-## Measured Build Speed
+Create a connected map, verify every room is reachable, compute an A* path, tween movement along waypoints, and emit particles (`examples/dungeon_crawler/main.blood`):
 
-Fast feedback turns autonomous edit-test-verify cycles from minutes into seconds. Measured across the **full 32-member v2.0.0 workspace** with `./scripts/bench_incremental.sh` in a clean, isolated copy:
+```blood
+let (grid, rooms) = vein_procgen.generate_dungeon(2026u64, 32u32, 18u32, 8u32)
+let (sx, sy) = rooms[0u64].center()
+let (tx, ty) = rooms[rooms.len() - 1u64].center()
+let start = vein_nav.GridPos.new(sx, sy)
+let goal = vein_nav.GridPos.new(tx, ty)
 
-| Scenario | Command | Time | Notes |
+let reachability = vein_nav.audit_reachability(grid, start, targets.view_of())
+let path = vein_nav.find_path_grid(grid, start, goal, false)
+
+let bank = vein_anim.TweenTrack.SoA.new()
+bank.push(vein_anim.TweenTrack.new(cur_x, next_x, 0.25f32, .EaseInOutCubic, false))
+let _ = vein_anim.step_tweens_soa(mut bank, 0.05f32)
+
+let particles = vein_particles.ParticleBank.new()
+particles.emit_burst(px, py, 24u32, 90.0f32, 0.8f32, 4.0f32, 255u8, 215u8, 64u8, 255u8)
+let _ = particles.step_soa(0.05f32, 45.0f32)
+```
+
+### 4. Handle combat and inventory
+
+`vein_combat` clamps HP, mitigates physical/elemental/true damage, tracks cooldowns, and ticks DoT effects. `vein_inventory` enforces stack limits, weight caps, and all-or-nothing crafting (`pkg/vein_combat/combat.blood`, `pkg/vein_inventory/inventory.blood`):
+
+```blood
+let hero = vein_combat.CombatStats.new(100.0f32, 100.0f32, 18.0f32, 6.0f32, 0.25f32, 2.0f32)
+let slime = vein_combat.CombatStats.new(60.0f32, 60.0f32, 8.0f32, 4.0f32, 0.05f32, 1.5f32)
+
+let dmg = vein_combat.compute_damage(hero, slime, 12.0f32, .Physical, false)
+let _ = slime.apply_damage(dmg)
+
+let inv = vein_inventory.Inventory.new(8u64, 50.0f32)
+let _ = inv.add_item(defs.view_of(), 1u32, 4u32)
+let crafted = vein_inventory.craft(mut inv, defs.view_of(), potion_recipe)
+```
+
+### 5. Wire NPC AI, dialogue, quests, and saves
+
+Drive NPC choices with a flat behavior tree and utility scorer, audit dialogue graphs for dead ends, advance quests, and migrate old save slots (`examples/quest_world/main.blood`):
+
+```blood
+let bt = vein_ai.BehaviorTree.new()
+let has_quest = bt.add_node("has_quest", .Condition { key: COND_HAS_QUEST })
+let deliver = bt.add_node("deliver_relic", .Action { id: ACT_DELIVER_RELIC })
+let seq = bt.add_node("deliver_seq", .Sequence { children: seq_children })
+bt.set_root(seq)
+
+let dialogue_audit = vein_dialogue.audit_dialogue_graph(dialogue)
+let quest_log = vein_dialogue.QuestLog.new()
+quest_log.start(QUEST_SHRINE_DELIVERY)
+if bt_result.status == .Success && dialogue_audit.is_clean() {
+    quest_log.complete(QUEST_SHRINE_DELIVERY)
+}
+
+let migrated = try { vein_save.migrate_to_latest(mut legacy_slot)? } catch {
+    vein_save.SaveError.ChecksumMismatch => vein_save.SaveSlot.new(0u32),
+    vein_save.SaveError.UnsupportedVersion => vein_save.SaveSlot.new(0u32),
+    vein_save.SaveError.CorruptJson => vein_save.SaveSlot.new(0u32),
+}
+let json = vein_save.encode_save_json(migrated)
+```
+
+### 6. Mix spatial audio and lay out a HUD
+
+Trigger procedural SFX with stereo panning and inspect the mixed PCM buffer, then build a flex HUD and catch overlaps or clipped boxes (`examples/dungeon_crawler/main.blood`):
+
+```blood
+let mixer = vein_audio.AudioMixer.new()
+mixer.set_bus_volume(.Master, 0.7f32)?
+mixer.set_bus_volume(.Sfx, 0.8f32)?
+mixer.play_spatial(vein_audio.sfx_coin(), .Sfx, listener_x, listener_y, tx, ty, 24.0f32, 44100u32)?
+let probe = vein_audio.render_samples(mut mixer, 44100u32, 2048u32)?
+
+let tree = vein_ui.UiTree.new()
+let root = tree.add_root(1u64, "HUD", .Row, 1280.0f32, 72.0f32, 12.0f32, 16.0f32, 0.0f32)
+let _ = vein_ui.add_progress_bar(mut tree, status_panel, 11u64, 12u64, "HP", 240.0f32, 24.0f32, 0.85f32)
+let layout = vein_ui.compute_layout(tree, root, 1280.0f32, 720.0f32)
+let audit = vein_ui.audit_layout(layout)
+```
+
+### 7. Test 3D scenes, voxels, and network deltas
+
+Step 3D rigid bodies, project a perspective SVG frame, and encode entity state deltas (`examples/voxel_scout/main.blood`, `pkg/vein_voxel/voxel.blood`):
+
+```blood
+vein_physics3d.step_physics3d_soa(mut bodies, 1.0f32 / 60.0f32, -9.81f32, 0.15f32)
+let cam = vein_render3d.Camera3D.new(
+    vein_math.Vec3.new(6.5f32, 5.0f32, 9.0f32),
+    vein_math.Vec3.new(0.0f32, 2.0f32, -2.5f32),
+    1280.0f32,
+    720.0f32,
+)
+let svg = vein_render3d.render_svg_3d(dl, cam, vein_render.Color.rgb(16u8, 22u8, 36u8))
+
+let delta = vein_net.encode_delta(snap_before, snap_after)
+let reconstructed = vein_net.apply_delta(snap_before, delta)
+
+let chunk = vein_voxel.VoxelChunk.new()
+let _ = chunk.fill_box(0, 0, 0, 15, 2, 15, 1u16)
+let faces = chunk.count_exposed_faces()
+```
+
+### 8. Run automated playtests without a window
+
+Assert bounds, UI cleanliness, raycast hits, and frame progress after stepping the simulation (`examples/vein_arena/main.blood`):
+
+```blood
+let scenario = vein_playtest.PlaytestScenario.new("arena_autonomous_smoke", 1001u64)
+    .with_action(.WaitTicks(120u32))
+    .with_action(.MoveInput { dx: 1.0f32, dy: 0.0f32 })
+    .with_expect(.EntityCountAtLeast(6u64))
+    .with_expect(.NoHierarchyCycles)
+    .with_expect(.UiAuditClean)
+    .with_expect(.BodyInsideBounds {
+        index: IDX_PLAYER,
+        min_x: -260.0f32,
+        max_x: 260.0f32,
+        min_y: -160.0f32,
+        max_y: 160.0f32,
+    })
+    .with_expect(.FrameHashChanged)
+
+let report = vein_playtest.evaluate_scenario(scenario, snap)
+let json = vein_playtest.to_json(report)
+```
+
+## Packages
+
+26 of 27 library packages declare `caps: []` and run without clock, filesystem, or console access. Only `vein_app` holds `[.Clock, .Fs, .Stdio]`.
+
+### Core & App (5)
+
+| Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| Cold `blood check` | `blood check` | **1.474s** (1474 ms) | Clean isolated cache & store |
-| 1-line edit incremental `blood check` | `blood check` | **0.192s** (192 ms) | After 1-line body edit in `Vec4.truncate` (**7.7× faster**) |
-| Full `blood test` | `blood test` | **20.732s** (20732 ms) | `passed=436/436` (`executed=436`, `cached=0`, `skipped=0`) |
-| 1-line edit incremental `blood test` | `blood test` | **2.841s** (2841 ms) | `passed=436/436` (`executed=40`, `cached=396` — **90.8% reused**) |
+| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `Quat`, `Mat4`, `Transform`, `BodyState2D.SoA`, `Fixed32`/`FixedVec2`, geometry primitives, Bezier/Catmull-Rom curves |
+| `vein_ecs` | `pkg/vein_ecs` | `[]` | Entities, `BlueprintRegistry`, component masks, `ChildOf` hierarchies, `forbid_pair` checks, schedules, `SparseSet`/`RingBuffer`, checkpoints |
+| `vein_scene` | `pkg/vein_scene` | `[]` | `SceneNode` trees, bottom-up `OnReady`, JSON serialization, `PrefabCatalog` templates |
+| `vein_inspect` | `pkg/vein_inspect` | `[]` | JSON-RPC 2.0 queries for world counts, entities, schedules, invariants, and batch calls |
+| `vein_app` | `pkg/vein_app` | `[.Clock, .Fs, .Stdio]` | App loop, `FixedTime`, `AppState<S>`, `DespawnOnExit`, `InputState`, `ActionMap`, asset registry, `Clock.Test` / `MemFs` |
 
-_Measured on `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)` (`INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz`, x86\_64). Reproduce anytime with `./scripts/bench_incremental.sh`._
+### 2D (9)
 
----
+| Package | Path | Caps | Game-dev use |
+|---|---|---|---|
+| `vein_physics` | `pkg/vein_physics` | `[]` | `RigidBody2D.SoA`, `SpatialHash2D`, circle/AABB contacts, impulse solver, `raycast_2d`, `TriggerTracker2D`, constraints, swept CCD |
+| `vein_render` | `pkg/vein_render` | `[]` | `Camera2D`, `CameraRig2D` (follow/deadzone/shake), z-sorted `DrawList`, `SpriteAtlas`, primitives, 2D lighting, SVG snapshots |
+| `vein_ui` | `pkg/vein_ui` | `[]` | Flex layout (`UiTree`), hit-testing, panels/buttons/progress bars/slot rows, layout overlap audit, WCAG contrast check |
+| `vein_audio` | `pkg/vein_audio` | `[]` | `AudioMixer`, spatial pan/attenuation, `PcmProbe`, ADSR/lowpass/delay/soft-clip DSP, `StepSequencer`/`midi_to_hz`, procedural SFX |
+| `vein_anim` | `pkg/vein_anim` | `[]` | `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
+| `vein_tilemap` | `pkg/vein_tilemap` | `[]` | Dense 2D `TileGrid`, solid flags, rectangular fills, ASCII preview, connectivity check |
+| `vein_particles` | `pkg/vein_particles` | `[]` | `ParticleBank` emitter, radial bursts, gravity stepping, `DrawList` integration |
+| `vein_nav` | `pkg/vein_nav` | `[]` | 4/8-way A* grid pathfinding (`find_path_grid`), BFS distance fields, reachability checks |
+| `vein_procgen` | `pkg/vein_procgen` | `[]` | Seeded PRNG, 2D value/fBM noise, weighted tables, connected dungeon generator, heightmap terrain and biomes |
 
-## Open-Source Workflows
+### 3D (3)
 
-- **CI (`.github/workflows/ci.yml`):** type-checks, lints, tests, and executes all 5 showcases on every push and pull request.
-- **GitHub Pages (`.github/workflows/pages.yml`):** publishes the zero-CDN promotional site directly from `site/`.
-- **Contributor & Agent Guides:** read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before opening a pull request.
+| Package | Path | Caps | Game-dev use |
+|---|---|---|---|
+| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
+| `vein_render3d` | `pkg/vein_render3d` | `[]` | `Camera3D` perspective projection, frustum culling, depth-sorted `DrawList3D`, 3D SVG snapshots |
+| `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling count, 3D air connectivity |
 
----
+### Gameplay, AI & Tools (10)
 
-## Roadmap
+| Package | Path | Caps | Game-dev use |
+|---|---|---|---|
+| `vein_ai` | `pkg/vein_ai` | `[]` | Behavior trees (`BehaviorTree`), utility scoring (`pick_best_utility`), JSON traces, 2D steering/boids |
+| `vein_dialogue` | `pkg/vein_dialogue` | `[]` | `DialogueGraph` choices and conditions, `QuestLog`, reachability/dead-end audit |
+| `vein_save` | `pkg/vein_save` | `[]` | Versioned `SaveSlot` key/value storage, FNV-1a checksums, JSON encode/decode, `v1 -> v2` migrations |
+| `vein_net` | `pkg/vein_net` | `[]` | `WorldNetSnapshot`, delta packets (`encode_delta`/`apply_delta`), snapshot hashing, interest radius culling |
+| `vein_combat` | `pkg/vein_combat` | `[]` | `CombatStats`, `DamageKind` mitigation, crits, DoT `StatusEffect` stepping, `CooldownMap` |
+| `vein_inventory` | `pkg/vein_inventory` | `[]` | `ItemDef`, `ItemStack`, slot/weight-capped `Inventory`, transactional `Recipe` crafting |
+| `vein_i18n` | `pkg/vein_i18n` | `[]` | `LocaleCatalog`, fallback lookup, template formatting, missing-key audit |
+| `vein_profiler` | `pkg/vein_profiler` | `[]` | `FrameProfiler` ring buffer, p95 frame budget check, `TelemetryRegistry` counters and gauges |
+| `vein_console` | `pkg/vein_console` | `[]` | Developer command tokenizer, `ConsoleRegistry`, prefix autocomplete, help JSON |
+| `vein_playtest` | `pkg/vein_playtest` | `[]` | Scripted actions, typed expectations, `evaluate_scenario`, multi-scenario `PlaytestSuiteReport` |
 
-- **v2.0.0 — Pure 2D/3D & Autonomous World Stack** _(current)_
-  - **27 library packages** (**26/27 strictly `caps: []`**; only `vein_app` holds `[.Clock, .Fs, .Stdio]`) spanning Core, 2D, 3D, and Autonomous AI & World Systems
-  - **5 runnable showcases:** `orbit_sim`, `vein_arena`, `dungeon_crawler`, `voxel_scout` (3D), and `quest_world` (AI + narrative)
-  - Full open-source infrastructure: CI running all 5 showcases, GitHub Pages, `CONTRIBUTING.md`, `AGENTS.md`, zero lint findings / zero advice
-  - Zero-CDN interactive promotional site (`site/index.html`) with 27-package explorer and 5-showcase quickstart
-- **v2.1+ — Outer-Edge Adapters & Collaborative Agent Workflows**
-  - Native GPU rendering & windowing adapters kept strictly outside the `caps: []` core
-  - Live OS audio output backend fed by `vein_audio` mixers & DSP chains
-  - WebAssembly (`wasm`) web exports for instant shareable browser builds
-  - File-watch hot-reload bridges into `AssetEntityRegistry` and collaborative multi-agent tooling over `vein_inspect` batch RPC, `vein_console`, and `vein_profiler` telemetry
+## Build Speed
 
----
+Measured across the 32-member workspace with `./scripts/bench_incremental.sh`:
 
-## Disclaimer & License
+| Scenario | Command | Time | Result |
+|---|---|---|---|
+| Cold type-check | `blood check` | `1.474s` | Clean isolated cache |
+| 1-line edit type-check | `blood check` | `0.192s` | Edit in `Vec4.truncate` (`7.7x` faster) |
+| Full test suite | `blood test` | `20.732s` | `436/436` passed (`0` cached) |
+| 1-line edit test suite | `blood test` | `2.841s` | `436/436` passed (`396` cached, `40` executed) |
 
-Vein `v2.0.0` targets **Blood `0.0.28` (pre-alpha)**. Upstream compiler changes in pre-alpha Blood may require adjustments before Blood reaches 1.0. Do not use Blood's unaudited cryptography or TLS in production systems.
+_Measured on `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`, Intel Xeon Platinum 8581C @ 2.10 GHz (`x86_64`)._
 
-Released under the [MIT License](LICENSE).
+## Compatibility & License
+
+Targets **Blood `0.0.28` (pre-alpha)**; upstream compiler updates may require minor changes before Blood 1.0. Released under the [MIT License](LICENSE).
