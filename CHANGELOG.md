@@ -4,6 +4,75 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [2.0.0] — 2026-12-30
+
+### Major Release — Complete Pure 2D/3D & Autonomous World Stack
+- **32-member workspace (`27` library packages + `5` runnable showcases):** **26/27 library packages strictly `caps: []`** (only `vein_app` holds `[.Clock, .Fs, .Stdio]`).
+- **All 5 showcases live and verified in CI:** `orbit_sim`, `vein_arena`, `dungeon_crawler`, `voxel_scout` (3D), and `quest_world` (AI + narrative).
+- **Zero lint findings / zero advice:** cleaned up across the workspace with `.github/workflows/ci.yml` running type-check, lint, tests, and all 5 showcases.
+- **Documentation & promotional site refreshed for `v2.0.0`:** updated `README.md`, `docs/AGENDA.md`, `CHANGELOG.md`, and zero-CDN `site/` (27-package explorer, 5-showcase quickstart, and fixed JSON syntax highlighting helper in `site/app.js`).
+
+---
+
+## [1.1.0] → [1.41.0] — 2026-12-30 (Release Train)
+
+The 41-release train building out Vein's full 2D, 3D, Autonomous AI, World Systems, and Open-Source Infrastructure stack.
+
+### Core Foundation & Introspection
+- **`v1.3.0` (`vein_scene/serde`):** lossless JSON scene serialization and deserialization (`e060ea8`).
+- **`v1.6.0` (`vein_math/geom`):** pure 2D/3D geometry primitives — `Rect2`, `Circle2`, `Segment2`, `Ray`, `Plane3`, `Aabb3`, `Sphere3` (`b6dec3d`).
+- **`v1.7.0` (`vein_ecs/query`):** `ComponentMask`, `EntityFilter`, sorted `EntitySet`, and `ChangeWindow` query helpers (`07f2917`).
+- **`v1.15.0` (`vein_inspect/batch`):** JSON-RPC 2.0 batch dispatch, `vein/version`, and `vein/capabilities` (`6a18538`).
+- **`v1.22.0` (`vein_ecs/pool`):** generic `SparseSet<T>` and fixed-capacity `RingBuffer<T>` containers (`248fce6`).
+- **`v1.23.0` (`vein_math/curves`):** `CubicBezier2`, `CubicBezier3`, and `CatmullRom2` spline curves (`a2a38e0`).
+- **`v1.27.0` (`vein_app/input_map`):** declarative `ActionMap` input bindings and `axis_1d` helper (`d4d55b6`).
+- **`v1.33.0` (`vein_scene/prefab`):** `PrefabCatalog` reusable templates with offset and tag override spawning (`bb85a33`).
+
+### 2D Stack (Physics, Render, UI, Audio, Anim, Tilemap, Particles, Nav, Procgen)
+- **`v1.2.0` (`vein_anim`):** pure SoA `TweenTrack` bank, easing curves, `KeyframeTrack`, and `AnimStateMachine` (`c0fb2d0`).
+- **`v1.4.0` (`vein_tilemap`):** pure dense `TileGrid` with BFS reachability and connectivity audit (`96f4e42`).
+- **`v1.5.0` (`vein_particles`):** pure SoA 2D `ParticleBank` with expiry compaction and `DrawList` renderer (`f2e7b9a`).
+- **`v1.8.0` (`vein_render/primitives`):** color lerp/HSL and 2D grid, health bar, arrow, AABB, and polygon helpers (`2c52567`).
+- **`v1.9.0` (`vein_nav`):** deterministic 4/8-way A* pathfinding, BFS distance field, and reachability audit (`5dbd1d9`).
+- **`v1.10.0` (`vein_procgen`):** SplitMix64 `Prng`, 2D noise/fBM, weighted pick, and connected dungeon generator (`64449a4`).
+- **`v1.11.0` (`vein_physics/constraints`):** SoA distance constraints, spring-damper, speed clamp, and swept circle-AABB CCD (`d122dfb`).
+- **`v1.12.0` (`vein_audio/dsp`):** ADSR envelope, lowpass/delay/soft-clip DSP, and procedural SFX presets (`85131fc`).
+- **`v1.13.0` (`vein_ui/widgets`):** panel/button/progress/slot-row widget builders and `FocusOrder` navigation (`0e5ebe9`).
+- **`v1.26.0` (`vein_render/camera_rig`):** `CameraRig2D` with spring follow, deadzone, trauma shake, and bounds clamping (`901a4c0`).
+- **`v1.36.0` (`vein_render/lighting2d`):** 2D `PointLight2D`, `OccluderSeg2D` occlusion, and radial visibility fan casting (`f75648d`).
+- **`v1.37.0` (`vein_procgen/terrain`):** `Heightmap` generation, bilinear sampling, smoothing, and `Biome` classification (`dc4f9d6`).
+- **`v1.40.0` (`vein_ui/theme`):** contextual `ThemePalette` (`dark_obsidian`, `light_paper`), sRGB `relative_luminance`, `contrast_ratio`, and WCAG 2.1 `audit_theme_contrast`.
+
+### 3D Stack
+- **`v1.20.0` (`vein_physics3d`):** pure SoA `RigidBody3D`, `SpatialHash3D`, sphere/AABB collisions, and `raycast_3d` (`d2f4ddb`).
+- **`v1.21.0` (`vein_render3d`):** `Camera3D` perspective projection, depth-sorted `DrawList3D`, and 3D SVG snapshots (`81fc834`).
+- **`v1.31.0` (`vein_voxel`):** 16×16×16 `VoxelChunk`, exposed-face culling metric, and 3D air connectivity (`b635cd6`).
+
+### Autonomous AI & World Systems
+- **`v1.16.0` (`vein_ai`):** flat Zero-RC Behavior Trees, Utility AI scoring, and JSON decision traces (`ab6efa0`).
+- **`v1.17.0` (`vein_dialogue`):** `DialogueGraph`, `QuestLog`, and reachability/dead-end auditing (`d01c60c`).
+- **`v1.18.0` (`vein_save`):** versioned `SaveSlot` with FNV-1a checksums, JSON serde, and `v1 -> v2` migration (`a675b8a`).
+- **`v1.19.0` (`vein_net`):** transport-agnostic delta state sync, snapshots, and interest radius filtering (`2435847`).
+- **`v1.28.0` (`vein_playtest/suite`):** `PlaytestSuiteReport` aggregation and JSON-RPC 2.0 suite output (`9455ece`).
+- **`v1.29.0` (`vein_i18n`):** `LocaleCatalog` with fallback translation, templating, and missing-key audit (`1ad4919`).
+- **`v1.30.0` (`vein_profiler`):** `RingBuffer` `FrameProfiler`, p95 percentile, and budget audit (`5c2dad9`).
+- **`v1.32.0` (`vein_combat`):** `CombatStats`, damage mitigation, DoT status effects, and `CooldownMap` (`d17cce6`).
+- **`v1.34.0` (`vein_inventory`):** `ItemStack`, slot/weight-capped `Inventory`, and transactional `Recipe` crafting (`ef8e929`).
+- **`v1.35.0` (`vein_ai/steering`):** 2D steering and boids behaviors (`seek`, `flee`, `arrive`, `separate`, `align`, `cohesion`) (`2e45ecc`).
+- **`v1.39.0` (`vein_console`):** `tokenize_command`, `ConsoleRegistry`, sorted `complete_prefix`, `validate_invocation`, and `help_to_json`.
+- **`v1.41.0` (`vein_profiler/telemetry`):** `TelemetryRegistry` named saturating counters, normalized gauges, and sorted `telemetry_to_json` export.
+
+### Runnable Showcases
+- **`v1.14.0` (`examples/dungeon_crawler`):** autonomous procedural dungeon uniting procgen, tilemap, nav, anim, particles, audio, ui, render, playtest, and inspect (`751c6cc`).
+- **`v1.24.0` (`examples/voxel_scout`):** 3D showcase uniting `vein_physics3d`, `vein_render3d` SVG, `vein_net` delta sync, `vein_playtest`, and batch `vein_inspect` (`9ce4caf`).
+- **`v1.25.0` (`examples/quest_world`):** autonomous AI & narrative showcase uniting `vein_ai` BT/utility, `vein_dialogue` audit, `vein_save` migration, and pathfinding (`97a3df7`).
+
+### Open-Source Infrastructure & Quality
+- **`v1.1.0` (CI/Pages & guides):** added `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `CONTRIBUTING.md`, and `AGENTS.md` (`8420d3e`).
+- **`v1.38.0` (Zero-advice lint & CI sync):** resolved `CameraRig2D` copy lint advice and enabled all 5 showcases in CI (`fd06b6c`).
+
+---
+
 ## [1.0.0] — 2026-12-30
 
 ### Stable 1.0 Core Release

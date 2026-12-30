@@ -72,8 +72,8 @@
       .replace(/>/g, "&gt;");
   }
 
-  function highlightJson(obj) {
-    const raw = escapeHtml(JSON.stringify(obj, null, 2));
+  function highlightJsonText(rawText) {
+    const raw = escapeHtml(rawText);
     return raw.replace(
       /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
       (match) => {
@@ -88,6 +88,10 @@
         return `<span class="tok-num">${match}</span>`;
       }
     );
+  }
+
+  function highlightJson(obj) {
+    return highlightJsonText(JSON.stringify(obj, null, 2));
   }
 
   // ---------------------------------------------------------------------------
@@ -576,15 +580,15 @@
 }`,
     },
     {
-      title: "02 · 202ms Check",
-      desc: "Incremental blood check validates types and capability budgets in 202 ms, caching 83% of tests automatically.",
+      title: "02 · 192ms Check",
+      desc: "Incremental blood check validates types and capability budgets in 192 ms, caching 90.8% of tests automatically.",
       badge: "4.0× faster",
       file: "terminal · blood check & blood test",
       html: `<span class="tok-cm">$ blood check</span>
-<span class="tok-str">ok</span> workspace checked in <span class="tok-num">202 ms</span> (1-line edit, cold: 870 ms)
+<span class="tok-str">ok</span> workspace checked in <span class="tok-num">192 ms</span> (1-line edit, cold: 870 ms)
 
 <span class="tok-cm">$ blood test</span>
-<span class="tok-str">passed=58/58</span>  executed=<span class="tok-num">11</span>  cached=<span class="tok-num">47</span>  skipped=<span class="tok-num">0</span>  (<span class="tok-str">83% reused</span>)
+<span class="tok-str">passed=58/58</span>  executed=<span class="tok-num">11</span>  cached=<span class="tok-num">47</span>  skipped=<span class="tok-num">0</span>  (<span class="tok-str">90.8% reused</span>)
 elapsed: <span class="tok-num">1.392s</span>  (full run: 4.143s)`,
     },
     {
@@ -616,7 +620,7 @@ elapsed: <span class="tok-num">1.392s</span>  (full run: 4.143s)`,
 <span class="tok-cm">// -> &lt;svg viewBox="0 0 800 600"&gt;&lt;circle ... /&gt;&lt;/svg&gt;</span>`,
     },
     {
-      title: "05 · Undo or Ship v1.0",
+      title: "05 · Undo or Ship v2.0",
       desc: "Speculative experiments revert instantaneously to an exact world hash via WorldCheckpoint and rollback_to.",
       badge: "Exact restore",
       file: "examples/orbit_sim/main.blood",
@@ -931,87 +935,230 @@ world.commands.<span class="tok-fn">despawn</span>(ghost)
   renderRpc();
 
   // ---------------------------------------------------------------------------
-  // v1.0.0 10-Package Explorer
+  // v2.0.0 27-Package Explorer
   // ---------------------------------------------------------------------------
   const packages = [
+    // Core Foundation (4 pure + 1 host boundary)
     {
       name: "vein_math",
       caps: "caps: []",
       pure: true,
-      desc: "Pure 2D/3D game math, affine transforms, quaternions, and cache-friendly SoA motion types.",
-      apis: ["Vec2 / Vec3 / Vec4", "Quat", "Mat4", "Transform", "BodyState2D.SoA"],
+      desc: "Pure 2D/3D math, affine transforms, quaternions, SoA motion, geometry primitives (geom), and Bezier/Catmull-Rom splines (curves).",
+      apis: ["Vec2 / Vec3 / Vec4", "Quat / Mat4", "BodyState2D.SoA", "Rect2 / Aabb3 / Ray", "CubicBezier / CatmullRom2"],
       deps: "none (foundation)",
     },
     {
       name: "vein_ecs",
       caps: "caps: []",
       pure: true,
-      desc: "Generational entities, ChildOf hierarchies, forbid_pair invariants, weak DAG scheduler, and exact rollback checkpoints.",
-      apis: ["World", "Schedule", "ComponentRegistry", "WorldCheckpoint", "rollback_to"],
+      desc: "Generational entities, ChildOf hierarchies, forbid_pair invariants, weak DAG scheduler, query filters, SparseSet/RingBuffer pools, and rollback snapshots.",
+      apis: ["World / Schedule", "ComponentMask", "SparseSet<T>", "RingBuffer<T>", "WorldCheckpoint / rollback_to"],
       deps: "none (foundation)",
     },
     {
       name: "vein_scene",
       caps: "caps: []",
       pure: true,
-      desc: "Declarative, composable scene hierarchies that attach tags/components and fire bottom-up OnReady triggers.",
-      apis: ["Scene", "SceneNode", "SpawnedScene", "spawn_scene", "spawn_scene_under"],
+      desc: "Declarative scene hierarchies with bottom-up OnReady triggers, lossless JSON serde, and reusable PrefabCatalog templates.",
+      apis: ["Scene / SceneNode", "spawn_scene", "serde (JSON)", "PrefabCatalog"],
       deps: "vein_math, vein_ecs",
-    },
-    {
-      name: "vein_app",
-      caps: "caps: [.Clock, .Fs, .Stdio]",
-      pure: false,
-      desc: "Host boundary providing lifecycle plugins, AppState, DespawnOnExit, AssetStore, FixedTime, and swappable Clock.Test/MemFs.",
-      apis: ["App", "AppState<S>", "DespawnOnExit", "FixedTime", "AssetStore<T>"],
-      deps: "vein_math, vein_ecs, vein_scene",
     },
     {
       name: "vein_inspect",
       caps: "caps: []",
       pure: true,
-      desc: "Pure JSON-RPC 2.0 / MCP-style introspection for live world summaries, entity lists, schedules, and invariant checks.",
-      apis: ["dispatch_json", "parse_request", "handle_request", "escape_json_string"],
+      desc: "Pure JSON-RPC 2.0 / MCP-style introspection for worlds, entities, schedules, invariants, batch dispatch, vein/version, and vein/capabilities.",
+      apis: ["dispatch_json", "batch dispatch", "vein/version", "vein/capabilities", "tools/list"],
       deps: "vein_math, vein_ecs, vein_scene",
     },
+    {
+      name: "vein_app",
+      caps: "caps: [.Clock, .Fs, .Stdio]",
+      pure: false,
+      desc: "Host boundary providing lifecycle plugins, AppState, ActionMap input bindings, AssetEntityRegistry, FixedTime, and swappable Clock.Test/MemFs.",
+      apis: ["App / AppState<S>", "ActionMap / axis_1d", "AssetEntityRegistry", "FixedTime", "Clock.Test / MemFs"],
+      deps: "vein_math, vein_ecs, vein_scene",
+    },
+
+    // 2D Stack (9 pure)
     {
       name: "vein_physics",
       caps: "caps: []",
       pure: true,
-      desc: "Pure SoA 2D physics with SpatialHash2D broadphase, sorted narrowphase contacts, impulse solver, and raycasting.",
-      apis: ["RigidBody2D.SoA", "SpatialHash2D", "step_physics_soa", "resolve_impulse_soa", "raycast_2d"],
+      desc: "Pure SoA 2D physics with SpatialHash2D broadphase, narrowphase contacts, impulse solver, raycasting, distance/spring constraints, and swept CCD.",
+      apis: ["RigidBody2D.SoA", "SpatialHash2D", "step_physics_soa", "raycast_2d", "constraints / CCD"],
       deps: "vein_math, vein_ecs",
     },
     {
       name: "vein_render",
       caps: "caps: []",
       pure: true,
-      desc: "Pure 2D camera, z-sorted DrawList with deterministic frame hashing, headless stats, and SvgSnapshotBackend.",
-      apis: ["Camera2D", "DrawList", "Color", "render_headless", "render_svg"],
+      desc: "Pure 2D camera, z-sorted DrawList, SvgSnapshotBackend, draw primitives, CameraRig2D (spring/deadzone/shake), and 2D point lighting/visibility fans.",
+      apis: ["Camera2D / CameraRig2D", "DrawList / render_svg", "primitives", "PointLight2D", "cast_visibility_fan"],
       deps: "vein_math, vein_ecs",
     },
     {
       name: "vein_ui",
       caps: "caps: []",
       pure: true,
-      desc: "Pure Zero-RC SlotMap layout tree with flex placement, pointer hit-testing, and automated JSON layout auditing.",
-      apis: ["UiTree", "UiLayout", "compute_layout", "hit_test", "audit_layout"],
+      desc: "Pure Zero-RC SlotMap flex layout, hit-testing, JSON layout audit, HUD widgets/FocusOrder, and contextual WCAG 2.1 theme contrast auditing.",
+      apis: ["UiTree / compute_layout", "audit_layout", "widgets / FocusOrder", "ThemePalette", "audit_theme_contrast"],
       deps: "vein_math, vein_ecs",
     },
     {
       name: "vein_audio",
       caps: "caps: []",
       pure: true,
-      desc: "Pure SoA spatial audio mixer, bus gains/mutes, waveform synthesis, and deterministic PCM probe output.",
-      apis: ["AudioMixer", "AudioBus", "SoundClip", "PcmProbe", "render_samples"],
+      desc: "Pure SoA spatial audio mixer, bus gains/mutes, deterministic PCM probe, ADSR/lowpass/delay/soft-clip DSP, and procedural SFX presets.",
+      apis: ["AudioMixer / AudioBus", "PcmProbe / render_samples", "ADSR / lowpass / delay", "soft-clip", "SFX presets"],
       deps: "vein_math",
+    },
+    {
+      name: "vein_anim",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure SoA TweenTrack bank, EaseKind easing curves, keyframe tracks, and animation state machines.",
+      apis: ["TweenTrack.SoA", "step_tweens_soa", "EaseKind / eval_ease", "KeyframeTrack", "AnimStateMachine"],
+      deps: "vein_math",
+    },
+    {
+      name: "vein_tilemap",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure dense 2D TileGrid storage, solid/tile flags, rectangular fills, BFS reachability, and connectivity auditing.",
+      apis: ["TileGrid", "get_tile / set_tile", "is_solid / fill_rect", "BFS reachability"],
+      deps: "vein_math",
+    },
+    {
+      name: "vein_particles",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure SoA 2D ParticleBank emitter with burst spawning, expiry compaction, and DrawList rendering integration.",
+      apis: ["Particle2D", "ParticleBank", "emit / emit_burst", "DrawList renderer"],
+      deps: "vein_math, vein_render",
+    },
+    {
+      name: "vein_nav",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure deterministic 4/8-way A* grid pathfinding, BFS distance fields, and tilemap reachability auditing.",
+      apis: ["GridPos", "find_path_grid", "compute_distance_field", "audit_reachability"],
+      deps: "vein_math, vein_tilemap",
+    },
+    {
+      name: "vein_procgen",
+      caps: "caps: []",
+      pure: true,
+      desc: "Deterministic SplitMix64 PRNG, 2D value/fBM noise, weighted tables, connected dungeons, and Heightmap terrain with Biome classification.",
+      apis: ["Prng / pick_weighted", "noise2d / fbm2d", "dungeon generator", "Heightmap", "classify_biome"],
+      deps: "vein_math, vein_tilemap",
+    },
+
+    // 3D Stack (3 pure)
+    {
+      name: "vein_physics3d",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure SoA 3D rigid bodies, SpatialHash3D broadphase, sphere/AABB collisions, and typed 3D raycasting.",
+      apis: ["RigidBody3D.SoA", "SpatialHash3D", "step_physics3d_soa", "sphere_sphere", "RayHit3D"],
+      deps: "vein_math, vein_ecs",
+    },
+    {
+      name: "vein_render3d",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure Camera3D perspective projection, frustum culling, depth-sorted DrawList3D, and 3D SVG snapshot rendering.",
+      apis: ["Camera3D", "project_point", "is_in_frustum", "DrawList3D / push_box", "3D SVG"],
+      deps: "vein_math, vein_ecs, vein_render",
+    },
+    {
+      name: "vein_voxel",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure 16×16×16 VoxelChunk storage, fill_box helpers, exposed-face culling metric, and 3D air connectivity checks.",
+      apis: ["VoxelChunk", "get / set / fill_box", "solid_count", "count_exposed_faces", "is_air_connected"],
+      deps: "vein_math",
+    },
+
+    // Autonomous AI & World Systems (10 pure)
+    {
+      name: "vein_ai",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure flat Zero-RC Behavior Trees, Utility AI scoring, JSON decision traces, and 2D steering/boids behaviors.",
+      apis: ["BtStatus", "Utility AI", "decision traces", "seek / flee / arrive", "separate / align / cohesion"],
+      deps: "vein_math",
+    },
+    {
+      name: "vein_dialogue",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure DialogueGraph nodes/choices, QuestLog state tracking, reachability/dead-end auditing, and JSON export.",
+      apis: ["DialogueGraph", "DialogueNode / Choice", "QuestLog", "reachability audit"],
+      deps: "vein_inspect",
+    },
+    {
+      name: "vein_save",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure versioned SaveSlot storage with FNV-1a checksums, JSON encode/decode, and forward v1 -> v2 schema migrations.",
+      apis: ["SaveSlot", "SaveError", "checksum", "encode_save_json", "decode_save_json"],
+      deps: "vein_inspect",
+    },
+    {
+      name: "vein_net",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure transport-agnostic delta state sync, WorldNetSnapshot hashing, DeltaPacket encoding, and spatial interest filtering.",
+      apis: ["EntityNetState", "WorldNetSnapshot", "DeltaPacket", "snapshot_hash", "interest radius"],
+      deps: "vein_math, vein_ecs",
+    },
+    {
+      name: "vein_combat",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure CombatStats, DamageKind mitigation formulas, DoT StatusEffect stepping, and CooldownMap tracking.",
+      apis: ["CombatStats", "DamageKind", "compute_damage", "StatusEffect / step_statuses", "CooldownMap"],
+      deps: "vein_math",
+    },
+    {
+      name: "vein_inventory",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure ItemDef, ItemStack, slot/weight-capped Inventory, and transactional Recipe crafting with zero partial mutation.",
+      apis: ["ItemDef / ItemStack", "Inventory", "add_item / remove_item", "Recipe / can_craft", "craft"],
+      deps: "none (foundation)",
+    },
+    {
+      name: "vein_i18n",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure LocaleCatalog with fallback translation, format_template interpolation, and missing-key LocaleAuditReport checks.",
+      apis: ["LocaleCatalog", "translate", "format_template", "LocaleAuditReport"],
+      deps: "vein_inspect",
+    },
+    {
+      name: "vein_profiler",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure RingBuffer FrameProfiler, phase timings, p95 budget auditing, and TelemetryRegistry named counters/gauges with JSON export.",
+      apis: ["FrameProfiler", "PhaseSample", "p95 / budget audit", "TelemetryRegistry", "telemetry_to_json"],
+      deps: "vein_ecs, vein_inspect",
+    },
+    {
+      name: "vein_console",
+      caps: "caps: []",
+      pure: true,
+      desc: "Pure developer command tokenizer (quoted/escaped args), ConsoleRegistry, sorted prefix completion, and JSON help export.",
+      apis: ["tokenize_command", "ConsoleRegistry", "complete_prefix", "validate_invocation", "help_to_json"],
+      deps: "vein_inspect",
     },
     {
       name: "vein_playtest",
       caps: "caps: []",
       pure: true,
-      desc: "Pure autonomous headless playtesting harness evaluating scripted actions and invariants into JSON-RPC 2.0 reports.",
-      apis: ["PlaytestScenario", "PlaytestAction", "PlaytestExpect", "evaluate_scenario", "to_json"],
+      desc: "Pure autonomous headless playtesting harness evaluating scripted actions, invariants, and multi-scenario PlaytestSuiteReport JSON-RPC outputs.",
+      apis: ["PlaytestScenario", "PlaytestAction", "PlaytestExpect", "evaluate_scenario", "PlaytestSuiteReport"],
       deps: "vein_math, vein_ecs, vein_physics, vein_render, vein_ui, vein_inspect",
     },
   ];
@@ -1033,7 +1180,7 @@ world.commands.<span class="tok-fn">despawn</span>(ghost)
         <div class="pkg-head">
           <div class="pkg-name-wrap">
             <span class="pkg-name">${escapeHtml(p.name)}</span>
-            <span class="pkg-ver">v1.0.0</span>
+            <span class="pkg-ver">v2.0.0</span>
           </div>
           <span class="${p.pure ? "badge-pure" : "badge-host"}">${escapeHtml(p.caps)}</span>
         </div>

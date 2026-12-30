@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein v1.0.0 — The Agent-Native Game Engine for Blood</title>
-  <meta name="description" content="Vein v1.0.0 is an agent-native game development platform built for Blood. Write, playtest, inspect, and ship games in sub-second loops with a pure caps: [] core." />
+  <title>Vein v2.0.0 — The Agent-Native Game Engine for Blood</title>
+  <meta name="description" content="Vein v2.0.0 is an agent-native 2D/3D game development platform built for Blood. 27 packages (26/27 pure caps: []), 5 runnable showcases, and sub-second incremental loops." />
   <meta name="theme-color" content="#09090B" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090B'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23E11D48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='16' cy='10' r='2.2' fill='%23FB7185'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -17,7 +17,7 @@
   <!-- Top Navigation -->
   <header class="site-header" id="top">
     <div class="container nav-inner">
-      <a href="#top" class="brand" aria-label="Vein v1.0.0 Home">
+      <a href="#top" class="brand" aria-label="Vein v2.0.0 Home">
         <svg class="brand-logo" width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <rect x="1" y="1" width="30" height="30" rx="8" fill="#111115" stroke="#27272F" stroke-width="1.5"/>
           <path d="M8.5 9.5L16 23.5L23.5 9.5" stroke="#E11D48" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -25,7 +25,7 @@
           <circle cx="16" cy="23.5" r="2" fill="#FB7185"/>
         </svg>
         <span class="brand-name">Vein</span>
-        <span class="version-pill">v1.0.0</span>
+        <span class="version-pill">v2.0.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -71,7 +71,7 @@
       <div class="container hero-grid">
         <div class="hero-copy">
           <div class="hero-meta">
-            <span class="badge-pure">caps: [] core · 9/10 packages pure</span>
+            <span class="badge-pure">caps: [] core · 26/27 packages pure</span>
             <span class="meta-sep">·</span>
             <span class="meta-text">Blood 0.0.28</span>
           </div>
@@ -79,7 +79,7 @@
           <h1 id="hero-title">The agent-native game engine for Blood.</h1>
 
           <p class="hero-sub">
-            Built for autonomous AI coding agents to write, playtest, inspect, and ship games in sub-second loops — zero bloat, pure <code>caps: []</code> core.
+            Built for autonomous AI coding agents to write, playtest, inspect, and ship 2D/3D games in sub-second loops — 27 packages, 5 showcases, pure <code>caps: []</code> core.
           </p>
 
           <div class="hero-ctas">
@@ -100,16 +100,16 @@
 
           <div class="hero-stats" aria-label="Key release metrics">
             <div class="stat-chip">
-              <span class="stat-value">202 ms</span>
+              <span class="stat-value">192 ms</span>
               <span class="stat-label">1-line check</span>
             </div>
             <div class="stat-chip">
-              <span class="stat-value">83%</span>
+              <span class="stat-value">90.8%</span>
               <span class="stat-label">tests cached</span>
             </div>
             <div class="stat-chip">
-              <span class="stat-value">10</span>
-              <span class="stat-label">modular crates</span>
+              <span class="stat-value">27</span>
+              <span class="stat-label">library packages</span>
             </div>
             <div class="stat-chip">
               <span class="stat-value emerald">0 GC</span>
@@ -147,7 +147,7 @@
             </div>
             <div class="hud-cell">
               <span class="hud-k">Check</span>
-              <span class="hud-v emerald" id="hudCheck">202 ms</span>
+              <span class="hud-v emerald" id="hudCheck">192 ms</span>
             </div>
             <div class="hud-cell">
               <span class="hud-k">Tick</span>
@@ -228,7 +228,7 @@
             </button>
             <button class="loop-step" type="button" role="tab" aria-selected="false" data-stage="1">
               <span class="step-num">02</span>
-              <span class="step-name">202ms Check</span>
+              <span class="step-name">192ms Check</span>
               <span class="step-progress" aria-hidden="true"></span>
             </button>
             <button class="loop-step" type="button" role="tab" aria-selected="false" data-stage="2">
@@ -243,7 +243,7 @@
             </button>
             <button class="loop-step" type="button" role="tab" aria-selected="false" data-stage="4">
               <span class="step-num">05</span>
-              <span class="step-name">Undo or Ship v1.0</span>
+              <span class="step-name">Undo or Ship v2.0</span>
               <span class="step-progress" aria-hidden="true"></span>
             </button>
           </div>
@@ -292,10 +292,10 @@
                   <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                 </svg>
               </div>
-              <span class="pillar-metric emerald">202 ms</span>
+              <span class="pillar-metric emerald">192 ms</span>
             </div>
             <h3>200 ms Feedback Loop</h3>
-            <p>Incremental compilation delivers type-checked truth in a fraction of a second while caching 83% of unchanged tests automatically.</p>
+            <p>Incremental compilation delivers type-checked truth in a fraction of a second while caching 90.8% of unchanged tests automatically.</p>
             <div class="pillar-apis">
               <code>blood check</code>
               <code>blood test</code>
@@ -454,82 +454,90 @@
       </div>
     </section>
 
-    <!-- v1.0.0 Architecture & 10-Package Explorer -->
+    <!-- v2.0.0 Architecture & 27-Package Explorer -->
     <section class="section" id="packages" aria-labelledby="packages-title">
       <div class="container">
         <div class="section-head">
           <span class="eyebrow">Architecture</span>
-          <h2 id="packages-title">Ten focused packages. One pure core boundary.</h2>
+          <h2 id="packages-title">Twenty-seven focused packages. One pure core boundary.</h2>
           <p class="section-desc">
-            Nine of ten library packages declare <code>caps: []</code> — zero filesystem, clock, or console effects — keeping simulation logic deterministic across tests, headless agents, and native hosts.
+            Twenty-six of twenty-seven library packages declare <code>caps: []</code> — zero filesystem, clock, or console effects — keeping 2D, 3D, AI, and world simulation deterministic across tests, headless agents, and native hosts.
           </p>
         </div>
 
         <!-- Inline SVG Layer Diagram -->
-        <div class="arch-diagram glass" aria-label="Vein v1.0.0 layered architecture diagram">
-          <svg viewBox="0 0 960 220" class="arch-svg" role="img" aria-label="Layered dependency diagram showing runnable apps at top, host boundary vein_app, pure caps: [] subsystems in the middle, and foundation packages at the bottom">
+        <div class="arch-diagram glass" aria-label="Vein v2.0.0 layered architecture diagram">
+          <svg viewBox="0 0 960 290" class="arch-svg" role="img" aria-label="Layered dependency diagram showing 5 runnable showcases at top, host boundary vein_app on the right, and 26 pure caps: [] packages grouped across AI/World, 3D, 2D, and Core Foundation">
             <!-- Pure boundary box -->
-            <rect x="20" y="72" width="700" height="132" rx="12" fill="rgba(16, 185, 129, 0.05)" stroke="rgba(16, 185, 129, 0.35)" stroke-dasharray="6 4"/>
-            <text x="36" y="92" fill="#10B981" font-size="11" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">PURE CORE · caps: [] (9/10 PACKAGES)</text>
+            <rect x="20" y="68" width="704" height="206" rx="12" fill="rgba(16, 185, 129, 0.05)" stroke="rgba(16, 185, 129, 0.35)" stroke-dasharray="6 4"/>
+            <text x="36" y="88" fill="#10B981" font-size="11" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">PURE CORE · caps: [] (26/27 LIBRARY PACKAGES)</text>
 
             <!-- Host boundary box -->
-            <rect x="740" y="72" width="200" height="132" rx="12" fill="rgba(225, 29, 72, 0.06)" stroke="rgba(225, 29, 72, 0.38)" stroke-dasharray="6 4"/>
-            <text x="756" y="92" fill="#FB7185" font-size="11" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">HOST BOUNDARY</text>
+            <rect x="742" y="68" width="198" height="206" rx="12" fill="rgba(225, 29, 72, 0.06)" stroke="rgba(225, 29, 72, 0.38)" stroke-dasharray="6 4"/>
+            <text x="758" y="88" fill="#FB7185" font-size="11" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">HOST BOUNDARY (1/27)</text>
 
-            <!-- Top apps row -->
-            <rect x="210" y="14" width="230" height="36" rx="8" fill="#18181F" stroke="#27272F"/>
-            <text x="325" y="36" text-anchor="middle" fill="#FAFAFA" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_arena (flagship)</text>
+            <!-- Top 5 showcases row -->
+            <rect x="20" y="14" width="176" height="34" rx="8" fill="#18181F" stroke="#27272F"/>
+            <text x="108" y="35" text-anchor="middle" fill="#FAFAFA" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_arena</text>
 
-            <rect x="490" y="14" width="210" height="36" rx="8" fill="#18181F" stroke="#27272F"/>
-            <text x="595" y="36" text-anchor="middle" fill="#D4D4D8" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">orbit_sim (showcase)</text>
+            <rect x="206" y="14" width="176" height="34" rx="8" fill="#18181F" stroke="#27272F"/>
+            <text x="294" y="35" text-anchor="middle" fill="#E4E4E7" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">orbit_sim</text>
+
+            <rect x="392" y="14" width="176" height="34" rx="8" fill="#18181F" stroke="#27272F"/>
+            <text x="480" y="35" text-anchor="middle" fill="#E4E4E7" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">dungeon_crawler</text>
+
+            <rect x="578" y="14" width="176" height="34" rx="8" fill="#18181F" stroke="#27272F"/>
+            <text x="666" y="35" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">voxel_scout (3D)</text>
+
+            <rect x="764" y="14" width="176" height="34" rx="8" fill="#18181F" stroke="#27272F"/>
+            <text x="852" y="35" text-anchor="middle" fill="#FB7185" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">quest_world (AI)</text>
 
             <!-- Connectors from apps -->
-            <line x1="325" y1="50" x2="325" y2="72" stroke="#3F3F46" stroke-width="1.5"/>
-            <line x1="595" y1="50" x2="595" y2="72" stroke="#3F3F46" stroke-width="1.5"/>
-            <path d="M440 32 L840 32 L840 72" fill="none" stroke="rgba(225, 29, 72, 0.45)" stroke-width="1.5"/>
+            <line x1="372" y1="48" x2="372" y2="68" stroke="#3F3F46" stroke-width="1.5"/>
+            <line x1="841" y1="48" x2="841" y2="68" stroke="rgba(225, 29, 72, 0.45)" stroke-width="1.5"/>
 
-            <!-- Middle pure subsystem row -->
-            <rect x="36" y="106" width="124" height="36" rx="7" fill="#111115" stroke="#27272F"/>
-            <text x="98" y="128" text-anchor="middle" fill="#E4E4E7" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_playtest</text>
+            <!-- Row 1: Autonomous AI & World Systems (10 pkgs) -->
+            <rect x="36" y="102" width="672" height="58" rx="8" fill="#111115" stroke="#27272F"/>
+            <text x="50" y="119" fill="#A1A1AA" font-size="9.5" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">AUTONOMOUS AI &amp; WORLD SYSTEMS (10)</text>
+            <text x="50" y="136" fill="#E4E4E7" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_ai · vein_dialogue · vein_save · vein_net · vein_combat</text>
+            <text x="50" y="152" fill="#E4E4E7" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_inventory · vein_i18n · vein_profiler · vein_console · vein_playtest</text>
 
-            <rect x="170" y="106" width="120" height="36" rx="7" fill="#111115" stroke="#27272F"/>
-            <text x="230" y="128" text-anchor="middle" fill="#E4E4E7" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_inspect</text>
+            <!-- Row 2: 2D Stack (9 pkgs) & 3D Stack (3 pkgs) -->
+            <rect x="36" y="170" width="448" height="44" rx="8" fill="#111115" stroke="#27272F"/>
+            <text x="50" y="187" fill="#A1A1AA" font-size="9.5" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2D STACK (9)</text>
+            <text x="50" y="204" fill="#E4E4E7" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">physics · render · ui · audio · anim · tilemap · particles · nav · procgen</text>
 
-            <rect x="300" y="106" width="118" height="36" rx="7" fill="#111115" stroke="#27272F"/>
-            <text x="359" y="128" text-anchor="middle" fill="#E4E4E7" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_physics</text>
+            <rect x="496" y="170" width="212" height="44" rx="8" fill="#111115" stroke="rgba(56, 189, 248, 0.35)"/>
+            <text x="510" y="187" fill="#7DD3FC" font-size="9.5" font-weight="600" letter-spacing="0.06em" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3D STACK (3)</text>
+            <text x="510" y="204" fill="#E4E4E7" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">physics3d · render3d · voxel</text>
 
-            <rect x="428" y="106" width="110" height="36" rx="7" fill="#111115" stroke="#27272F"/>
-            <text x="483" y="128" text-anchor="middle" fill="#E4E4E7" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_render</text>
+            <!-- Row 3: Foundation pure row (4 pkgs) -->
+            <rect x="36" y="224" width="159" height="36" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
+            <text x="115" y="246" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_math</text>
 
-            <rect x="548" y="106" width="72" height="36" rx="7" fill="#111115" stroke="#27272F"/>
-            <text x="584" y="128" text-anchor="middle" fill="#E4E4E7" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_ui</text>
+            <rect x="207" y="224" width="159" height="36" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
+            <text x="286" y="246" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_ecs</text>
 
-            <rect x="630" y="106" width="74" height="36" rx="7" fill="#111115" stroke="#27272F"/>
-            <text x="667" y="128" text-anchor="middle" fill="#E4E4E7" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_audio</text>
+            <rect x="378" y="224" width="159" height="36" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
+            <text x="457" y="246" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_scene</text>
 
-            <!-- Foundation pure row -->
-            <rect x="36" y="156" width="212" height="34" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
-            <text x="142" y="177" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_math</text>
-
-            <rect x="262" y="156" width="212" height="34" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
-            <text x="368" y="177" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_ecs</text>
-
-            <rect x="488" y="156" width="216" height="34" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
-            <text x="596" y="177" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_scene</text>
+            <rect x="549" y="224" width="159" height="36" rx="7" fill="#18181F" stroke="rgba(16, 185, 129, 0.35)"/>
+            <text x="628" y="246" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_inspect</text>
 
             <!-- Host box contents -->
-            <rect x="758" y="108" width="164" height="44" rx="7" fill="#18181F" stroke="rgba(225, 29, 72, 0.5)"/>
-            <text x="840" y="128" text-anchor="middle" fill="#FAFAFA" font-size="12.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_app</text>
-            <text x="840" y="143" text-anchor="middle" fill="#FB7185" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">.Clock · .Fs · .Stdio</text>
+            <rect x="758" y="110" width="166" height="60" rx="8" fill="#18181F" stroke="rgba(225, 29, 72, 0.5)"/>
+            <text x="841" y="132" text-anchor="middle" fill="#FAFAFA" font-size="13" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">vein_app</text>
+            <text x="841" y="150" text-anchor="middle" fill="#FB7185" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">.Clock · .Fs · .Stdio</text>
 
-            <text x="840" y="176" text-anchor="middle" fill="#A1A1AA" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Clock.Test · MemFs</text>
-            <text x="840" y="191" text-anchor="middle" fill="#71717A" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Swappable in tests</text>
+            <text x="841" y="206" text-anchor="middle" fill="#D4D4D8" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ActionMap · InputState</text>
+            <text x="841" y="224" text-anchor="middle" fill="#A1A1AA" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Clock.Test · MemFs</text>
+            <text x="841" y="242" text-anchor="middle" fill="#71717A" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">AssetEntityRegistry</text>
           </svg>
         </div>
 
         <div class="pkg-filters" role="group" aria-label="Filter packages by capability budget">
-          <button type="button" class="filter-btn active" data-filter="all">All (10)</button>
-          <button type="button" class="filter-btn" data-filter="pure">Pure Core caps: [] (9)</button>
+          <button type="button" class="filter-btn active" data-filter="all">All (27)</button>
+          <button type="button" class="filter-btn" data-filter="pure">Pure Core caps: [] (26)</button>
           <button type="button" class="filter-btn" data-filter="host">Host Boundary (1)</button>
         </div>
 
@@ -551,23 +559,23 @@
 
         <!-- BENCH_DATA_START -->
         <div class="bench-layout" id="benchSection"
-             data-cold-check-ms="1310"
-             data-inc-check-ms="202"
-             data-full-test-ms="8872"
-             data-inc-test-ms="1953"
-             data-tests-passed="141"
-             data-tests-cached="117"
-             data-tests-executed="24">
+             data-cold-check-ms="1474"
+             data-inc-check-ms="192"
+             data-full-test-ms="20732"
+             data-inc-test-ms="2841"
+             data-tests-passed="436"
+             data-tests-cached="396"
+             data-tests-executed="40">
           <div class="bench-kpis">
             <div class="bench-kpi glass">
-              <span class="kpi-num crimson">6.5×</span>
+              <span class="kpi-num crimson">7.7×</span>
               <span class="kpi-label">Faster incremental <code>blood check</code></span>
-              <span class="kpi-sub">1,310 ms cold → 202 ms after 1-line edit</span>
+              <span class="kpi-sub">1,474 ms cold → 192 ms after 1-line edit</span>
             </div>
             <div class="bench-kpi glass">
-              <span class="kpi-num emerald">83%</span>
+              <span class="kpi-num emerald">91%</span>
               <span class="kpi-label">Test suite cached automatically</span>
-              <span class="kpi-sub">117 of 141 tests reused (24 executed)</span>
+              <span class="kpi-sub">396 of 436 tests reused (40 executed)</span>
             </div>
           </div>
 
@@ -575,21 +583,21 @@
             <div class="bench-group">
               <div class="bench-group-head">
                 <span>Type-check · <code>blood check</code></span>
-                <span class="bench-callout crimson">6.5× faster</span>
+                <span class="bench-callout crimson">7.7× faster</span>
               </div>
               <div class="bar-row">
                 <span class="bar-label">Cold check</span>
                 <div class="bar-track">
-                  <div class="bar-fill bar-muted" data-width="14.8"></div>
+                  <div class="bar-fill bar-muted" data-width="7.1"></div>
                 </div>
-                <span class="bar-val">1,310 ms</span>
+                <span class="bar-val">1,474 ms</span>
               </div>
               <div class="bar-row">
                 <span class="bar-label">1-line edit</span>
                 <div class="bar-track">
-                  <div class="bar-fill bar-crimson" data-width="2.3"></div>
+                  <div class="bar-fill bar-crimson" data-width="1.2"></div>
                 </div>
-                <span class="bar-val accent">202 ms</span>
+                <span class="bar-val accent">192 ms</span>
               </div>
             </div>
 
@@ -597,27 +605,27 @@
 
             <div class="bench-group">
               <div class="bench-group-head">
-                <span>Test suite · <code>blood test</code> (141/141 passed)</span>
-                <span class="bench-callout emerald">83% cached</span>
+                <span>Test suite · <code>blood test</code> (436/436 passed)</span>
+                <span class="bench-callout emerald">91% cached</span>
               </div>
               <div class="bar-row">
                 <span class="bar-label">Full test</span>
                 <div class="bar-track">
                   <div class="bar-fill bar-muted" data-width="100"></div>
                 </div>
-                <span class="bar-val">8,872 ms</span>
+                <span class="bar-val">20,732 ms</span>
               </div>
               <div class="bar-row">
                 <span class="bar-label">1-line edit</span>
                 <div class="bar-track">
-                  <div class="bar-fill bar-emerald" data-width="22.0"></div>
+                  <div class="bar-fill bar-emerald" data-width="13.7"></div>
                 </div>
-                <span class="bar-val emerald">1,953 ms</span>
+                <span class="bar-val emerald">2,841 ms</span>
               </div>
             </div>
 
             <p class="bench-footnote">
-              Measured across all 12 v1.0.0 workspace members on <code>blood 0.0.28</code> (<code>#de7e0ab5</code>) · 1-line body edit in <code>Vec4.truncate</code> · reproduce anytime with <code>./scripts/bench_incremental.sh</code>.
+              Measured across all 32 v2.0.0 workspace members on <code>blood 0.0.28</code> (<code>#de7e0ab5</code>) · 1-line body edit in <code>Vec4.truncate</code> · reproduce anytime with <code>./scripts/bench_incremental.sh</code>.
             </p>
           </div>
         </div>
@@ -632,7 +640,7 @@
           <span class="eyebrow">Quickstart</span>
           <h2 id="quickstart-title">From clone to running simulation in seconds.</h2>
           <p class="section-desc">
-            Clone the repository and run the workspace check, cached tests, and flagship v1.0.0 showcases with Blood <code>0.0.28</code>.
+            Clone the repository and run the 32-member workspace check, cached tests, and all 5 Vein v2.0.0 showcases with Blood <code>0.0.28</code>.
           </p>
         </div>
 
@@ -640,7 +648,7 @@
           <div class="cmd-card glass">
             <div class="cmd-meta">
               <span class="cmd-step">01</span>
-              <span class="cmd-desc">Type-check the entire workspace</span>
+              <span class="cmd-desc">Type-check the 32-member workspace</span>
             </div>
             <div class="cmd-line">
               <code id="cmdCheck">blood check</code>
@@ -662,7 +670,7 @@
           <div class="cmd-card glass">
             <div class="cmd-meta">
               <span class="cmd-step">03</span>
-              <span class="cmd-desc">Run the 10-package flagship demo</span>
+              <span class="cmd-desc">Flagship 2D arena showcase</span>
             </div>
             <div class="cmd-line">
               <code id="cmdArena">blood run vein_arena.main</code>
@@ -673,25 +681,73 @@
           <div class="cmd-card glass">
             <div class="cmd-meta">
               <span class="cmd-step">04</span>
-              <span class="cmd-desc">Run orbital hierarchy &amp; live JSON demo</span>
+              <span class="cmd-desc">Orbital hierarchy &amp; live JSON-RPC</span>
             </div>
             <div class="cmd-line">
               <code id="cmdOrbit">blood run orbit_sim.main</code>
               <button type="button" class="copy-btn" data-copy-target="cmdOrbit">Copy</button>
             </div>
           </div>
+
+          <div class="cmd-card glass">
+            <div class="cmd-meta">
+              <span class="cmd-step">05</span>
+              <span class="cmd-desc">Procedural dungeon, A* nav &amp; particles</span>
+            </div>
+            <div class="cmd-line">
+              <code id="cmdDungeon">blood run dungeon_crawler.main</code>
+              <button type="button" class="copy-btn" data-copy-target="cmdDungeon">Copy</button>
+            </div>
+          </div>
+
+          <div class="cmd-card glass">
+            <div class="cmd-meta">
+              <span class="cmd-step">06</span>
+              <span class="cmd-desc">3D physics, SVG projection &amp; net delta</span>
+            </div>
+            <div class="cmd-line">
+              <code id="cmdVoxel">blood run voxel_scout.main</code>
+              <button type="button" class="copy-btn" data-copy-target="cmdVoxel">Copy</button>
+            </div>
+          </div>
+
+          <div class="cmd-card glass">
+            <div class="cmd-meta">
+              <span class="cmd-step">07</span>
+              <span class="cmd-desc">Autonomous AI, dialogue audit &amp; saves</span>
+            </div>
+            <div class="cmd-line">
+              <code id="cmdQuest">blood run quest_world.main</code>
+              <button type="button" class="copy-btn" data-copy-target="cmdQuest">Copy</button>
+            </div>
+          </div>
+
+          <div class="cmd-card glass">
+            <div class="cmd-meta">
+              <span class="cmd-step">08</span>
+              <span class="cmd-desc">Fuzz randomized std.Tape scenarios</span>
+            </div>
+            <div class="cmd-line">
+              <code id="cmdSeed">blood test --seed 42</code>
+              <button type="button" class="copy-btn" data-copy-target="cmdSeed">Copy</button>
+            </div>
+          </div>
         </div>
 
         <div class="clone-box glass">
           <div class="code-bar">
-            <span class="code-filename">Clone &amp; verify</span>
+            <span class="code-filename">Clone &amp; verify all 5 showcases</span>
             <button type="button" class="copy-btn" data-copy-target="cloneSnippet">Copy all</button>
           </div>
-          <pre class="code-pre"><code id="cloneSnippet"><span class="tok-cm"># Clone Vein and run the sub-second feedback loop</span>
+          <pre class="code-pre"><code id="cloneSnippet"><span class="tok-cm"># Clone Vein v2.0.0 and run the full check, lint, test, and 5 showcases</span>
 git clone https://github.com/someh2705/Vein.git
 cd Vein
-blood check &amp;&amp; blood test
-blood run vein_arena.main</code></pre>
+blood check &amp;&amp; blood lint &amp;&amp; blood test
+blood run vein_arena.main
+blood run orbit_sim.main
+blood run dungeon_crawler.main
+blood run voxel_scout.main
+blood run quest_world.main</code></pre>
         </div>
       </div>
     </section>
@@ -705,7 +761,7 @@ blood run vein_arena.main</code></pre>
           <path d="M8.5 9.5L16 23.5L23.5 9.5" stroke="#E11D48" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
           <circle cx="16" cy="23.5" r="2" fill="#FB7185"/>
         </svg>
-        <span>MIT License · Blood 0.0.28 · Vein v1.0.0</span>
+        <span>MIT License · Blood 0.0.28 · Vein v2.0.0</span>
       </div>
       <div class="footer-links">
         <a href="#loop">Agent Loop</a>
