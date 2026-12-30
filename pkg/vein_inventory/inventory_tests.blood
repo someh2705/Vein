@@ -1,0 +1,232 @@
+namespace vein_inventory
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn sample_defs() -> Vec<ItemDef> {
+    let defs = Vec.new<ItemDef>()
+    defs.push(ItemDef { id: 1u32, max_stack: 5u32, weight: 1.0f32 })
+    defs.push(ItemDef { id: 2u32, max_stack: 10u32, weight: 0.5f32 })
+    defs.push(ItemDef { id: 3u32, max_stack: 2u32, weight: 3.0f32 })
+    defs.push(ItemDef { id: 4u32, max_stack: 0u32, weight: 1.0f32 })
+    defs
+}
+
+priv fn assert_slots_equal(a: Vec<ItemStack>, b: Vec<ItemStack>) {
+    assert a.len() == b.len()
+    let n = a.len()
+    for i in 0..n {
+        assert a[i] == b[i]
+    }
+}
+
+priv fn snapshot_slots(inv: Inventory) -> Vec<ItemStack> {
+    let out = Vec.new<ItemStack>()
+    for s in inv.slots.view_of() {
+        out.push(s)
+    }
+    out
+}
+
+test "vein_inventory version matches 1.34.0" {
+    assert version() == "1.34.0"
+}
+
+test "add_item splits stacks and fills partial stacks first" {
+    let defs = sample_defs()
+    let inv = Inventory.new(5u64, 100.0f32)
+
+    assert inv.add_item(defs.view_of(), 1u32, 3u32) == 0u32
+    assert inv.used_slots() == 1u64
+    assert inv.count_of(1u32) == 3u32
+    assert inv.slots[0] == ItemStack { item_id: 1u32, count: 3u32 }
+
+    // Adding 9 fills existing slot (3 -> 5), opens slot 1 (5), opens slot 2 (2).
+    assert inv.add_item(defs.view_of(), 1u32, 9u32) == 0u32
+    assert inv.used_slots() == 3u64
+    assert inv.count_of(1u32) == 12u32
+    assert inv.slots[0] == ItemStack { item_id: 1u32, count: 5u32 }
+    assert inv.slots[1] == ItemStack { item_id: 1u32, count: 5u32 }
+    assert inv.slots[2] == ItemStack { item_id: 1u32, count: 2u32 }
+    assert approx_f32(inv.total_weight(defs.view_of()), 12.0f32, 1.0e-5f32)
+
+    // Zero count, unknown item, and max_stack == 0 do not mutate inventory.
+    assert inv.add_item(defs.view_of(), 1u32, 0u32) == 0u32
+    assert inv.add_item(defs.view_of(), 99u32, 4u32) == 4u32
+    assert inv.add_item(defs.view_of(), 4u32, 2u32) == 2u32
+    assert inv.used_slots() == 3u64
+}
+
+test "add_item enforces slot cap and returns leftover" {
+    let defs = sample_defs()
+    let inv = Inventory.new(2u64, 100.0f32)
+
+    let leftover = inv.add_item(defs.view_of(), 1u32, 13u32)
+    assert leftover == 3u32
+    assert inv.used_slots() == 2u64
+    assert inv.count_of(1u32) == 10u32
+    assert inv.slots[0] == ItemStack { item_id: 1u32, count: 5u32 }
+    assert inv.slots[1] == ItemStack { item_id: 1u32, count: 5u32 }
+
+    // Adding more when all slots are full leaves everything over.
+    assert inv.add_item(defs.view_of(), 1u32, 4u32) == 4u32
+    assert inv.add_item(defs.view_of(), 2u32, 1u32) == 1u32
+}
+
+test "add_item enforces weight cap and returns leftover" {
+    let defs = sample_defs()
+    let inv = Inventory.new(10u64, 7.0f32)
+
+    // Item 3 weighs 3.0 each; only 2 fit within 7.0 max_weight.
+    assert inv.add_item(defs.view_of(), 3u32, 5u32) == 3u32
+    assert inv.count_of(3u32) == 2u32
+    assert approx_f32(inv.total_weight(defs.view_of()), 6.0f32, 1.0e-5f32)
+
+    // Remaining weight is 1.0; item 2 weighs 0.5 each so 2 fit.
+    assert inv.add_item(defs.view_of(), 2u32, 4u32) == 2u32
+    assert inv.count_of(2u32) == 2u32
+    assert approx_f32(inv.total_weight(defs.view_of()), 7.0f32, 1.0e-5f32)
+
+    // Inventory is now at exact weight limit.
+    assert inv.add_item(defs.view_of(), 1u32, 1u32) == 1u32
+    assert inv.add_item(defs.view_of(), 2u32, 1u32) == 1u32
+}
+
+test "remove_item compacts empty slots and preserves order" {
+    let defs = sample_defs()
+    let inv = Inventory.new(6u64, 100.0f32)
+
+    assert inv.add_item(defs.view_of(), 1u32, 5u32) == 0u32
+    assert inv.add_item(defs.view_of(), 2u32, 4u32) == 0u32
+    assert inv.add_item(defs.view_of(), 1u32, 3u32) == 0u32
+    assert inv.add_item(defs.view_of(), 3u32, 1u32) == 0u32
+    assert inv.used_slots() == 4u64
+
+    // Removing 6 units of item 1 clears slot 0 and reduces slot 2 from 3 to 2.
+    assert inv.remove_item(1u32, 6u32) == 6u32
+    assert inv.count_of(1u32) == 2u32
+    assert inv.used_slots() == 3u64
+    assert inv.slots[0] == ItemStack { item_id: 2u32, count: 4u32 }
+    assert inv.slots[1] == ItemStack { item_id: 1u32, count: 2u32 }
+    assert inv.slots[2] == ItemStack { item_id: 3u32, count: 1u32 }
+
+    // Removing more than present removes actual available count only.
+    assert inv.remove_item(1u32, 99u32) == 2u32
+    assert inv.count_of(1u32) == 0u32
+    assert inv.used_slots() == 2u64
+    assert inv.slots[0] == ItemStack { item_id: 2u32, count: 4u32 }
+    assert inv.slots[1] == ItemStack { item_id: 3u32, count: 1u32 }
+
+    // Removing zero or missing item changes nothing.
+    assert inv.remove_item(2u32, 0u32) == 0u32
+    assert inv.remove_item(77u32, 5u32) == 0u32
+    assert inv.used_slots() == 2u64
+}
+
+test "can_craft and craft succeed when inputs free space and weight" {
+    let defs = sample_defs()
+    // Exactly 2 slots, weight cap 3.0: holds 2x item 1 (2.0) + 2x item 2 (1.0).
+    let inv = Inventory.new(2u64, 3.0f32)
+    assert inv.add_item(defs.view_of(), 1u32, 2u32) == 0u32
+    assert inv.add_item(defs.view_of(), 2u32, 2u32) == 0u32
+
+    let inputs = Vec.new<ItemStack>()
+    inputs.push(ItemStack { item_id: 1u32, count: 2u32 })
+    inputs.push(ItemStack { item_id: 2u32, count: 2u32 })
+    let recipe = Recipe {
+        inputs: inputs,
+        output: ItemStack { item_id: 3u32, count: 1u32 },
+    }
+
+    // Output weighs 3.0 and needs 1 slot: fits only after consuming inputs.
+    assert can_craft(inv, defs.view_of(), recipe)
+    assert craft(mut inv, defs.view_of(), recipe)
+    assert inv.used_slots() == 1u64
+    assert inv.count_of(1u32) == 0u32
+    assert inv.count_of(2u32) == 0u32
+    assert inv.count_of(3u32) == 1u32
+    assert approx_f32(inv.total_weight(defs.view_of()), 3.0f32, 1.0e-5f32)
+}
+
+test "craft fails transactionally with zero partial mutation" {
+    let defs = sample_defs()
+
+    // Case 1: duplicate input id totals exceed available quantity.
+    let inv1 = Inventory.new(4u64, 20.0f32)
+    assert inv1.add_item(defs.view_of(), 1u32, 3u32) == 0u32
+    let before1 = snapshot_slots(inv1)
+    let dup_inputs = Vec.new<ItemStack>()
+    dup_inputs.push(ItemStack { item_id: 1u32, count: 2u32 })
+    dup_inputs.push(ItemStack { item_id: 1u32, count: 2u32 })
+    let dup_recipe = Recipe {
+        inputs: dup_inputs,
+        output: ItemStack { item_id: 2u32, count: 1u32 },
+    }
+    assert !can_craft(inv1, defs.view_of(), dup_recipe)
+    assert !craft(mut inv1, defs.view_of(), dup_recipe)
+    assert_slots_equal(inv1.slots, before1)
+
+    // Case 2: inputs available, but output exceeds weight cap even after consuming inputs.
+    let inv2 = Inventory.new(4u64, 2.0f32)
+    assert inv2.add_item(defs.view_of(), 1u32, 1u32) == 0u32
+    assert inv2.add_item(defs.view_of(), 2u32, 1u32) == 0u32
+    let before2 = snapshot_slots(inv2)
+    let heavy_inputs = Vec.new<ItemStack>()
+    heavy_inputs.push(ItemStack { item_id: 1u32, count: 1u32 })
+    let heavy_recipe = Recipe {
+        inputs: heavy_inputs,
+        output: ItemStack { item_id: 3u32, count: 1u32 },
+    }
+    assert !can_craft(inv2, defs.view_of(), heavy_recipe)
+    assert !craft(mut inv2, defs.view_of(), heavy_recipe)
+    assert_slots_equal(inv2.slots, before2)
+
+    // Case 3: inputs available, but output does not fit in remaining slots.
+    let inv3 = Inventory.new(2u64, 100.0f32)
+    assert inv3.add_item(defs.view_of(), 1u32, 5u32) == 0u32
+    assert inv3.add_item(defs.view_of(), 2u32, 4u32) == 0u32
+    let before3 = snapshot_slots(inv3)
+    let slot_inputs = Vec.new<ItemStack>()
+    slot_inputs.push(ItemStack { item_id: 1u32, count: 1u32 })
+    let slot_recipe = Recipe {
+        inputs: slot_inputs,
+        output: ItemStack { item_id: 3u32, count: 1u32 },
+    }
+    assert !can_craft(inv3, defs.view_of(), slot_recipe)
+    assert !craft(mut inv3, defs.view_of(), slot_recipe)
+    assert_slots_equal(inv3.slots, before3)
+}
+
+test "prop add and remove conserve item counts" (seed: u64, mut random: std.Tape) {
+    let defs = sample_defs()
+    let max_slots = random.uint_span(0u64, 6u64)
+    let max_weight = random.uint_span(0u64, 40u64).to_f32() * 0.5f32
+    let inv = Inventory.new(max_slots, max_weight)
+
+    let steps = random.uint_span(1u64, 24u64)
+    for _ in 0..steps {
+        let item_id = random.uint_span(1u64, 4u64).to_u32()
+        if random.bool() {
+            let requested = random.uint_span(0u64, 15u64).to_u32()
+            let before = inv.count_of(item_id)
+            let leftover = inv.add_item(defs.view_of(), item_id, requested)
+            let after = inv.count_of(item_id)
+            let added = after - before
+            assert added + leftover == requested
+            assert inv.used_slots() <= inv.max_slots
+            assert inv.total_weight(defs.view_of()) <= inv.max_weight + 1.0e-4f32
+        } else {
+            let k = random.uint_span(0u64, 15u64).to_u32()
+            let before = inv.count_of(item_id)
+            let removed = inv.remove_item(item_id, k)
+            let after = inv.count_of(item_id)
+            let expected_removed = if k < before { k } else { before }
+            assert removed == expected_removed
+            assert before - after == expected_removed
+            for s in inv.slots.view_of() {
+                assert s.count > 0u32
+            }
+        }
+    }
+}
