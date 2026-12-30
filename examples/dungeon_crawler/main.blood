@@ -1,0 +1,634 @@
+namespace dungeon_crawler
+
+priv const DUNGEON_SEED: u64 = 2026u64
+priv const MAP_WIDTH: u32 = 32u32
+priv const MAP_HEIGHT: u32 = 18u32
+priv const MAX_ROOMS: u32 = 8u32
+priv const TILE_PX: f32 = 32.0f32
+
+priv const VIEWPORT_W: f32 = 1280.0f32
+priv const VIEWPORT_H: f32 = 720.0f32
+
+priv const SEGMENT_DURATION_S: f32 = 0.25f32
+priv const ANIM_DT_S: f32 = 0.05f32
+priv const MAX_ANIM_STEPS_PER_SEG: u32 = 20u32
+
+priv const BURST_COUNT: u32 = 24u32
+priv const BURST_SPEED: f32 = 90.0f32
+priv const BURST_LIFETIME_S: f32 = 0.8f32
+priv const BURST_SIZE: f32 = 4.0f32
+priv const PARTICLE_DT_S: f32 = 0.05f32
+priv const PARTICLE_STEPS: u32 = 4u32
+priv const PARTICLE_GRAVITY_Y: f32 = 45.0f32
+
+priv const SAMPLE_RATE_HZ: u32 = 44100u32
+priv const AUDIO_FRAMES: u32 = 2048u32
+priv const AUDIO_MAX_DIST: f32 = 24.0f32
+
+priv const UI_HUD_ROOT: u64 = 1u64
+priv const UI_STATUS_PANEL: u64 = 10u64
+priv const UI_HP_TRACK: u64 = 11u64
+priv const UI_HP_FILL: u64 = 12u64
+priv const UI_XP_TRACK: u64 = 13u64
+priv const UI_XP_FILL: u64 = 14u64
+priv const UI_HOTBAR_PANEL: u64 = 20u64
+priv const UI_SLOT_ROW: u64 = 21u64
+priv const UI_FIRST_SLOT: u64 = 30u64
+priv const UI_SLOT_COUNT: u32 = 4u32
+
+priv const COMP_TRANSFORM: u32 = 1u32
+priv const COMP_RENDER: u32 = 2u32
+priv const COMP_AUDIO: u32 = 3u32
+
+priv const LAYER_FLOOR: i32 = 0
+priv const LAYER_WALL: i32 = 1
+priv const LAYER_PATH: i32 = 2
+priv const LAYER_MARKERS: i32 = 3
+priv const LAYER_PARTICLES: i32 = 4
+priv const LAYER_HERO: i32 = 5
+
+/// Full deterministic result of the autonomous `dungeon_crawler` showcase run.
+pub struct DungeonRunResult {
+    pub seed: u64,
+    pub grid: vein_tilemap.TileGrid,
+    pub rooms: Vec<vein_procgen.Room>,
+    pub walkable_tiles: u64,
+    pub is_connected: bool,
+    pub ascii_map: str,
+    pub start_pos: vein_nav.GridPos,
+    pub treasure_pos: vein_nav.GridPos,
+    pub reachability: vein_nav.ReachabilityReport,
+    pub path: vein_nav.PathResult,
+    pub hero_final_x: f32,
+    pub hero_final_y: f32,
+    pub tween_steps: u64,
+    pub tween_segments_completed: u64,
+    pub burst_emitted: u64,
+    pub burst_alive: u64,
+    pub burst_expired: u64,
+    pub particles_rendered: u64,
+    pub audio_ok: bool,
+    pub audio_probe: vein_audio.PcmProbe,
+    pub ui_audit: vein_ui.UiAuditReport,
+    pub ui_slot_hit: Option<u64>,
+    pub ui_hp_bar_exists: bool,
+    pub initial_frame_hash: u64,
+    pub frame_stats: vein_render.HeadlessFrameStats,
+    pub svg_snapshot: str,
+    pub svg_has_header: bool,
+    pub svg_entity_markers: u64,
+    pub entity_count: u64,
+    pub has_cycles: bool,
+    pub world_hash: u64,
+    pub playtest_report: vein_playtest.PlaytestReport,
+    pub playtest_json: str,
+    pub world_summary_json: str,
+}
+
+priv fn cell_center_px(cell: i32) -> f32 {
+    (cell.to_f32() + 0.5f32) * TILE_PX
+}
+
+priv fn starts_with_bytes(haystack: str, needle: str) -> bool {
+    let hn = std.text.len(haystack)
+    let nn = std.text.len(needle)
+    if nn > hn {
+        return false
+    }
+    for i in 0..nn {
+        if std.text.byte(haystack, i) != std.text.byte(needle, i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn count_substring(haystack: str, needle: str) -> u64 {
+    let hn = std.text.len(haystack)
+    let nn = std.text.len(needle)
+    if nn == 0u64 || nn > hn {
+        return 0u64
+    }
+    let count = 0u64
+    let limit = hn - nn + 1u64
+    for i in 0..limit {
+        let matched = for j in 0..nn {
+            if std.text.byte(haystack, i + j) != std.text.byte(needle, j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+priv fn fmt_f32(v: f32) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, v.to_f64(), 3u8)
+    out
+}
+
+priv fn fmt_hex64(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(18u64)
+    out.push_str("0x")
+    out.push_hex(v, 16u64, .Lower)
+    out.into_str_lossy()
+}
+
+priv fn empty_audio_probe() -> vein_audio.PcmProbe {
+    vein_audio.PcmProbe {
+        samples_interleaved: Vec.new<f32>(),
+        frames: 0u32,
+        peak_amplitude: 0.0f32,
+        rms: 0.0f32,
+        clipped_count: 0u32,
+        silent: true,
+        hash: 0u64,
+    }
+}
+
+priv fn animate_hero_along_path(steps: [vein_nav.GridPos]) -> (f32, f32, u64, u64) {
+    let n = steps.len()
+    if n == 0u64 {
+        return (0.0f32, 0.0f32, 0u64, 0u64)
+    }
+    let cur_x = steps[0u64].x.to_f32()
+    let cur_y = steps[0u64].y.to_f32()
+    if n == 1u64 {
+        return (cur_x, cur_y, 0u64, 0u64)
+    }
+
+    let bank = vein_anim.TweenTrack.SoA.new()
+    let total_steps = 0u64
+    let completed_segs = 0u64
+    for i in 1..n {
+        let tx = steps[i].x.to_f32()
+        let ty = steps[i].y.to_f32()
+        bank.clear()
+        bank.push(vein_anim.TweenTrack.new(cur_x, tx, SEGMENT_DURATION_S, .EaseInOutCubic, false))
+        bank.push(vein_anim.TweenTrack.new(cur_y, ty, SEGMENT_DURATION_S, .EaseInOutCubic, false))
+
+        let finished_tracks = 0u64
+        for _ in 0..MAX_ANIM_STEPS_PER_SEG {
+            let newly = vein_anim.step_tweens_soa(mut bank, ANIM_DT_S)
+            total_steps = total_steps + 1u64
+            finished_tracks = finished_tracks + newly
+            if finished_tracks >= 2u64 {
+                break
+            }
+        }
+        let cols = bank.view_of()
+        cur_x = cols.current[0u64]
+        cur_y = cols.current[1u64]
+        if cols.finished[0u64] != 0u8 && cols.finished[1u64] != 0u8 {
+            completed_segs = completed_segs + 1u64
+        }
+    }
+    (cur_x, cur_y, total_steps, completed_segs)
+}
+
+priv fn simulate_treasure_audio(
+    hero_x: f32,
+    hero_y: f32,
+    treasure_x: f32,
+    treasure_y: f32,
+) -> (bool, vein_audio.PcmProbe) {
+    let mixer = vein_audio.AudioMixer.new()
+    let coin = vein_audio.sfx_coin()
+    // Offset the listener slightly so spatial panning engages cleanly across stereo channels.
+    let listener_x = hero_x - 2.0f32
+    let listener_y = hero_y
+    let probe = try {
+        mixer.set_bus_volume(.Master, 0.7f32)?
+        mixer.set_bus_volume(.Sfx, 0.8f32)?
+        mixer.play_spatial(
+            coin,
+            .Sfx,
+            listener_x,
+            listener_y,
+            treasure_x,
+            treasure_y,
+            AUDIO_MAX_DIST,
+            SAMPLE_RATE_HZ,
+        )?
+        vein_audio.render_samples(mut mixer, SAMPLE_RATE_HZ, AUDIO_FRAMES)?
+    } catch {
+        vein_audio.AudioError.InvalidSampleRate => return (false, empty_audio_probe()),
+        vein_audio.AudioError.NegativeVolume => return (false, empty_audio_probe()),
+    }
+    (true, move probe)
+}
+
+priv fn build_hud_and_audit() -> (vein_ui.UiAuditReport, Option<u64>, bool) {
+    let tree = vein_ui.UiTree.new()
+    let root = tree.add_root(
+        UI_HUD_ROOT,
+        "DungeonHUD",
+        .Row,
+        VIEWPORT_W,
+        72.0f32,
+        12.0f32,
+        16.0f32,
+        0.0f32,
+    )
+    let .Some(status_panel) = vein_ui.add_panel(
+        mut tree,
+        root,
+        UI_STATUS_PANEL,
+        "StatusPanel",
+        .Row,
+        460.0f32,
+        48.0f32,
+        8.0f32,
+        12.0f32,
+    ) else {
+        let layout = vein_ui.compute_layout(tree, root, VIEWPORT_W, VIEWPORT_H)
+        return (vein_ui.audit_layout(layout), .None, false)
+    }
+    let _ = vein_ui.add_progress_bar(
+        mut tree,
+        status_panel,
+        UI_HP_TRACK,
+        UI_HP_FILL,
+        "HP",
+        240.0f32,
+        24.0f32,
+        0.85f32,
+    )
+    let _ = vein_ui.add_progress_bar(
+        mut tree,
+        status_panel,
+        UI_XP_TRACK,
+        UI_XP_FILL,
+        "XP",
+        180.0f32,
+        24.0f32,
+        0.65f32,
+    )
+    let .Some(hotbar_panel) = vein_ui.add_panel(
+        mut tree,
+        root,
+        UI_HOTBAR_PANEL,
+        "HotbarPanel",
+        .Row,
+        224.0f32,
+        48.0f32,
+        6.0f32,
+        8.0f32,
+    ) else {
+        let layout = vein_ui.compute_layout(tree, root, VIEWPORT_W, VIEWPORT_H)
+        return (vein_ui.audit_layout(layout), .None, false)
+    }
+    let _ = vein_ui.add_slot_row(
+        mut tree,
+        hotbar_panel,
+        UI_SLOT_ROW,
+        UI_FIRST_SLOT,
+        UI_SLOT_COUNT,
+        36.0f32,
+        8.0f32,
+    )
+
+    let layout = vein_ui.compute_layout(tree, root, VIEWPORT_W, VIEWPORT_H)
+    let audit = vein_ui.audit_layout(layout)
+    let hp_exists = match vein_ui.rect_of(layout, UI_HP_TRACK) {
+        .Some(_) => true,
+        .None => false,
+    }
+    let slot_hit: Option<u64> = match vein_ui.rect_of(layout, UI_FIRST_SLOT) {
+        .Some(r) => vein_ui.hit_test(layout, r.x + r.w * 0.5f32, r.y + r.h * 0.5f32),
+        .None => .None,
+    }
+    (audit, slot_hit, hp_exists)
+}
+
+priv fn build_dungeon_world(room_count: u64) -> (vein_ecs.World, vein_ecs.Schedule, u64, u64, u64) {
+    let world = vein_ecs.World.new()
+    let root = world.spawn()
+    let map_ent = match world.spawn_child(root) {
+        .Some(e) => e,
+        .None => world.spawn(),
+    }
+    let hero_ent = match world.spawn_child(root) {
+        .Some(e) => e,
+        .None => world.spawn(),
+    }
+    let treasure_ent = match world.spawn_child(root) {
+        .Some(e) => e,
+        .None => world.spawn(),
+    }
+    let _ = world.spawn_child(root)
+    for _ in 0..room_count {
+        let _ = world.spawn_child(map_ent)
+    }
+    let _ = world.mark_ready_subtree(root)
+    let _ = world.increment_tick()
+
+    let sched = vein_ecs.Schedule.for_label(.Update)
+    let s_anim = sched.add_system(
+        "dungeon_anim",
+        vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(COMP_TRANSFORM)),
+    )
+    let s_audio = sched.add_system(
+        "dungeon_audio",
+        vein_ecs.AccessSet.read_write(
+            vein_ecs.AccessSet.bit(COMP_TRANSFORM),
+            vein_ecs.AccessSet.bit(COMP_AUDIO),
+        ),
+    )
+    let s_render = sched.add_system(
+        "dungeon_render",
+        vein_ecs.AccessSet.read_write(
+            vein_ecs.AccessSet.bit(COMP_TRANSFORM),
+            vein_ecs.AccessSet.bit(COMP_RENDER),
+        ),
+    )
+    sched.after(s_audio, s_anim)
+    sched.after(s_render, s_anim)
+    let schedule_order_len = try {
+        let order = sched.build_order()?
+        order.len()
+    } catch {
+        vein_ecs.ScheduleError.CycleDetected { remaining } => remaining,
+        vein_ecs.ScheduleError.UnknownSystem { id } => id,
+    }
+    let _ = schedule_order_len
+
+    (move world, move sched, map_ent.raw(), hero_ent.raw(), treasure_ent.raw())
+}
+
+priv fn build_initial_draw_list(
+    grid: vein_tilemap.TileGrid,
+    map_raw: u64,
+) -> vein_render.DrawList {
+    let dl = vein_render.DrawList.new()
+    dl.push_clear(vein_render.Color.rgb(15u8, 18u8, 28u8))
+    let wall_color = vein_render.Color.rgb(44u8, 52u8, 72u8)
+    let floor_color = vein_render.Color.rgb(92u8, 102u8, 122u8)
+    for y in 0..grid.height {
+        for x in 0..grid.width {
+            let ix = x.to_i32()
+            let iy = y.to_i32()
+            let px = x.to_f32() * TILE_PX
+            let py = y.to_f32() * TILE_PX
+            if grid.is_solid(ix, iy) {
+                dl.push_rect(map_raw, LAYER_WALL, px, py, TILE_PX, TILE_PX, wall_color)
+            } else {
+                dl.push_rect(map_raw, LAYER_FLOOR, px, py, TILE_PX, TILE_PX, floor_color)
+            }
+        }
+    }
+    dl
+}
+
+priv fn render_scene(
+    grid: vein_tilemap.TileGrid,
+    path_steps: [vein_nav.GridPos],
+    start_pos: vein_nav.GridPos,
+    treasure_pos: vein_nav.GridPos,
+    hero_x: f32,
+    hero_y: f32,
+    particles: vein_particles.ParticleBank,
+    map_raw: u64,
+    hero_raw: u64,
+    treasure_raw: u64,
+) -> (vein_render.DrawList, u64) {
+    let dl = build_initial_draw_list(grid, map_raw)
+    let path_color = vein_render.Color.cyan()
+    if path_steps.len() > 1u64 {
+        for i in 1..path_steps.len() {
+            let a = path_steps[i - 1u64]
+            let b = path_steps[i]
+            dl.push_line(
+                map_raw,
+                LAYER_PATH,
+                cell_center_px(a.x),
+                cell_center_px(a.y),
+                cell_center_px(b.x),
+                cell_center_px(b.y),
+                path_color,
+                4.0f32,
+            )
+        }
+    }
+    let sx = cell_center_px(start_pos.x)
+    let sy = cell_center_px(start_pos.y)
+    let tx = cell_center_px(treasure_pos.x)
+    let ty = cell_center_px(treasure_pos.y)
+    dl.push_circle(map_raw, LAYER_MARKERS, sx, sy, 8.0f32, vein_render.Color.emerald())
+    dl.push_circle(treasure_raw, LAYER_MARKERS, tx, ty, 11.0f32, vein_render.Color.gold())
+    dl.push_label(treasure_raw, LAYER_MARKERS, tx - 24.0f32, ty - 18.0f32, 12.0f32, vein_render.Color.white(), "TREASURE")
+
+    let particles_pushed = particles.render_to_draw_list(mut dl, LAYER_PARTICLES)
+    let hx = cell_center_px(0) + hero_x * TILE_PX
+    let hy = cell_center_px(0) + hero_y * TILE_PX
+    dl.push_circle(hero_raw, LAYER_HERO, hx, hy, 10.0f32, vein_render.Color.crimson())
+    dl.push_label(hero_raw, LAYER_HERO, hx - 16.0f32, hy - 18.0f32, 12.0f32, vein_render.Color.white(), "HERO")
+    dl.sort_by_layer()
+    (move dl, particles_pushed)
+}
+
+/// Runs the complete autonomous procedural dungeon crawler showcase.
+pub fn run_dungeon_showcase() -> DungeonRunResult {
+    // 1. Procedural dungeon generation
+    let (grid, rooms) = vein_procgen.generate_dungeon(
+        DUNGEON_SEED,
+        MAP_WIDTH,
+        MAP_HEIGHT,
+        MAX_ROOMS,
+    )
+    let is_connected = grid.is_fully_connected()
+    let walkable_tiles = grid.walkable_count()
+    let ascii_map = grid.to_ascii()
+
+    // 2. Reachability audit and 4-way A* pathfinding
+    let (sx, sy) = if rooms.len() > 0u64 { rooms[0u64].center() } else { (1i32, 1i32) }
+    let start_pos = vein_nav.GridPos.new(sx, sy)
+    let last_idx = if rooms.len() > 0u64 { rooms.len() - 1u64 } else { 0u64 }
+    let (tx, ty) = if rooms.len() > 0u64 { rooms[last_idx].center() } else { (1i32, 1i32) }
+    let treasure_pos = vein_nav.GridPos.new(tx, ty)
+
+    let targets = Vec.new<vein_nav.GridPos>()
+    if rooms.len() > 1u64 {
+        for i in 1..rooms.len() {
+            let (rx, ry) = rooms[i].center()
+            targets.push(vein_nav.GridPos.new(rx, ry))
+        }
+    }
+    let reachability = vein_nav.audit_reachability(grid, start_pos, targets.view_of())
+    let path = vein_nav.find_path_grid(grid, start_pos, treasure_pos, false)
+
+    // 3. Animate hero along A* waypoints with SoA EaseInOutCubic tweens
+    let (hero_final_x, hero_final_y, tween_steps, tween_segments_completed) =
+        animate_hero_along_path(path.steps.view_of())
+
+    // 4. Emit treasure celebration radial burst and step SoA particle bank
+    let particles = vein_particles.ParticleBank.new()
+    let treasure_px_x = cell_center_px(treasure_pos.x)
+    let treasure_px_y = cell_center_px(treasure_pos.y)
+    particles.emit_burst(
+        treasure_px_x,
+        treasure_px_y,
+        BURST_COUNT,
+        BURST_SPEED,
+        BURST_LIFETIME_S,
+        BURST_SIZE,
+        255u8,
+        215u8,
+        64u8,
+        255u8,
+    )
+    let burst_emitted = particles.len()
+    let burst_expired = 0u64
+    for _ in 0..PARTICLE_STEPS {
+        burst_expired = burst_expired + particles.step_soa(PARTICLE_DT_S, PARTICLE_GRAVITY_Y)
+    }
+    let burst_alive = particles.len()
+
+    // 5. Spatial coin SFX synthesized through headless AudioMixer
+    let (audio_ok, audio_probe) = simulate_treasure_audio(
+        hero_final_x,
+        hero_final_y,
+        treasure_pos.x.to_f32(),
+        treasure_pos.y.to_f32(),
+    )
+
+    // 6. UI HUD layout & audit at 1280x720
+    let (ui_audit, ui_slot_hit, ui_hp_bar_exists) = build_hud_and_audit()
+
+    // 7. ECS world & schedule for vein_inspect + entity markers
+    let (world, sched, map_raw, hero_raw, treasure_raw) = build_dungeon_world(rooms.len())
+    let entity_count = world.entity_count()
+    let has_cycles = world.hierarchy.has_cycles()
+    let world_hash = world.state_hash()
+
+    // 8. Headless rendering + SVG snapshot
+    let initial_dl = build_initial_draw_list(grid, map_raw)
+    let initial_frame_hash = initial_dl.frame_hash()
+    let (final_dl, particles_rendered) = render_scene(
+        grid,
+        path.steps.view_of(),
+        start_pos,
+        treasure_pos,
+        hero_final_x,
+        hero_final_y,
+        particles,
+        map_raw,
+        hero_raw,
+        treasure_raw,
+    )
+    let cam = vein_render.Camera2D.new(VIEWPORT_W, VIEWPORT_H)
+    cam.with_center(
+        MAP_WIDTH.to_f32() * TILE_PX * 0.5f32,
+        MAP_HEIGHT.to_f32() * TILE_PX * 0.5f32,
+    )
+    cam.with_zoom(1.0f32)
+    let frame_stats = vein_render.render_headless(final_dl)
+    let svg_snapshot = vein_render.render_svg(final_dl, cam)
+    let svg_has_header = starts_with_bytes(svg_snapshot, "<svg")
+    let svg_entity_markers = count_substring(svg_snapshot, "data-entity=")
+
+    // 9. Playtest scenario evaluation -> JSON-RPC 2.0
+    let scenario = vein_playtest.PlaytestScenario.new("dungeon_crawler_smoke", DUNGEON_SEED)
+        .with_action(.WaitTicks(tween_steps.to_u32()))
+        .with_action(.Checkpoint)
+        .with_expect(.EntityCountAtLeast(4u64))
+        .with_expect(.NoHierarchyCycles)
+        .with_expect(.UiAuditClean)
+        .with_expect(.FrameHashChanged)
+    let snap = vein_playtest.PlaytestSnapshot {
+        entity_count,
+        has_cycles,
+        ui_issue_count: ui_audit.issue_count(),
+        bodies: [],
+        initial_frame_hash,
+        current_frame_hash: frame_stats.frame_hash,
+        world_hash,
+        ticks_run: tween_steps,
+    }
+    let playtest_report = vein_playtest.evaluate_scenario(scenario, snap)
+    let playtest_json = vein_playtest.to_json(playtest_report)
+
+    // 10. Live JSON-RPC 2.0 vein/world_summary
+    let world_summary_json = vein_inspect.dispatch_json(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"vein/world_summary\"}",
+        world,
+        sched,
+    )
+
+    DungeonRunResult {
+        seed: DUNGEON_SEED,
+        grid,
+        rooms,
+        walkable_tiles,
+        is_connected,
+        ascii_map,
+        start_pos,
+        treasure_pos,
+        reachability,
+        path,
+        hero_final_x,
+        hero_final_y,
+        tween_steps,
+        tween_segments_completed,
+        burst_emitted,
+        burst_alive,
+        burst_expired,
+        particles_rendered,
+        audio_ok,
+        audio_probe,
+        ui_audit,
+        ui_slot_hit,
+        ui_hp_bar_exists,
+        initial_frame_hash,
+        frame_stats,
+        svg_snapshot,
+        svg_has_header,
+        svg_entity_markers,
+        entity_count,
+        has_cycles,
+        world_hash,
+        playtest_report,
+        playtest_json,
+        world_summary_json,
+    }
+}
+
+/// Formats the showcase report including ASCII dungeon preview and JSON-RPC 2.0 outputs.
+pub fn format_report(r: DungeonRunResult) -> str {
+    let slot_desc = match r.ui_slot_hit {
+        .Some(id) => "${id}",
+        .None => "none",
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("=== Vein v1.14.0 Dungeon Crawler Showcase (seed=${r.seed}, ${MAP_WIDTH}x${MAP_HEIGHT}) ===\n")
+    out.push_str("Procgen/Tilemap: rooms=${r.rooms.len()}, walkable=${r.walkable_tiles}, is_fully_connected=${r.is_connected}\n")
+    out.push_str("--- ASCII Map Preview ---\n")
+    out.push_str(r.ascii_map)
+    if std.text.len(r.ascii_map) == 0u64 || std.text.byte(r.ascii_map, std.text.len(r.ascii_map) - 1u64) != 10u8 {
+        out.push_str("\n")
+    }
+    out.push_str("Nav: start=(${r.start_pos.x},${r.start_pos.y}), treasure=(${r.treasure_pos.x},${r.treasure_pos.y}), reachable=${r.reachability.reachable_targets}/${r.reachability.total_targets}, all_reachable=${r.reachability.all_reachable}\n")
+    out.push_str("A* Path: found=${r.path.found}, steps=${r.path.steps.len()}, cost=${r.path.cost}\n")
+    out.push_str("Anim (EaseInOutCubic SoA): hero_final=(${fmt_f32(r.hero_final_x)},${fmt_f32(r.hero_final_y)}), segments=${r.tween_segments_completed}, tween_steps=${r.tween_steps}\n")
+    out.push_str("Particles: emitted=${r.burst_emitted}, alive=${r.burst_alive}, expired=${r.burst_expired}, rendered=${r.particles_rendered}\n")
+    out.push_str("Audio PcmProbe: ok=${r.audio_ok}, frames=${r.audio_probe.frames}, peak=${fmt_f32(r.audio_probe.peak_amplitude)}, rms=${fmt_f32(r.audio_probe.rms)}, clipped=${r.audio_probe.clipped_count}, silent=${r.audio_probe.silent}, hash=${fmt_hex64(r.audio_probe.hash)}\n")
+    out.push_str("UI HUD (1280x720): nodes=${r.ui_audit.node_count}, issues=${r.ui_audit.issue_count()}, is_clean=${r.ui_audit.is_clean()}, hp_bar=${r.ui_hp_bar_exists}, slot0_hit=${slot_desc}\n")
+    out.push_str("Render: draw_calls=${r.frame_stats.draw_calls}, frame_hash=${fmt_hex64(r.initial_frame_hash)}->${fmt_hex64(r.frame_stats.frame_hash)}, svg_bytes=${std.text.len(r.svg_snapshot)}, svg_header=${r.svg_has_header}, data_entity_markers=${r.svg_entity_markers}\n")
+    out.push_str("vein_playtest: ${r.playtest_json}\n")
+    out.push_str("vein_inspect: ${r.world_summary_json}")
+    out.into_str_lossy()
+}
+
+/// Entry point running the autonomous Vein v1.14.0 dungeon crawler showcase.
+pub fn main() needs { std.sys.Stdio } {
+    provide { vein_app.StdioRenderer } {
+        let result = run_dungeon_showcase()
+        let report = format_report(result)
+        vein_app.Renderer.submit_frame(result.tween_steps, report)
+    }
+}

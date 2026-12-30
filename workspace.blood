@@ -16,8 +16,12 @@ Workspace {
         "pkg/vein_particles",
         "pkg/vein_nav",
         "pkg/vein_procgen",
+        "pkg/vein_ai",
+        "pkg/vein_dialogue",
+        "pkg/vein_save",
         "examples/orbit_sim",
         "examples/vein_arena",
+        "examples/dungeon_crawler",
     ]
     toolchain: "0.0.28"
 }

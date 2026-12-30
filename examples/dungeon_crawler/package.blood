@@ -1,0 +1,24 @@
+/// dungeon_crawler: Autonomous procedural dungeon showcase uniting procgen, tilemap, nav, anim, particles, audio, ui, render, playtest, and inspect.
+Package {
+    name: "dungeon_crawler"
+    version: "1.14.0"
+    src: "."
+    entry: "dungeon_crawler.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_scene" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vein_inspect" }
+        Dep { name: "vein_render" }
+        Dep { name: "vein_ui" }
+        Dep { name: "vein_audio" }
+        Dep { name: "vein_playtest" }
+        Dep { name: "vein_anim" }
+        Dep { name: "vein_tilemap" }
+        Dep { name: "vein_particles" }
+        Dep { name: "vein_nav" }
+        Dep { name: "vein_procgen" }
+    ]
+}
