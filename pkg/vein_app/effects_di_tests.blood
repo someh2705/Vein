@@ -1,0 +1,186 @@
+namespace vein_app
+
+// Sample gameplay helper with zero `mut` subsystem params and read-only `GameTime`.
+priv fn run_gameplay_step(tag: str) needs { GameTime, AudioCue, Renderer } {
+    let snap = GameTime.snapshot()
+    AudioCue.play_sfx(tag, 0.75f32)
+    Renderer.submit_frame(snap.frame_count, "${tag}:${snap.delta_secs}")
+}
+
+// Helper declaring composite `HeadlessRig` to verify 1-line rig substitution.
+priv fn run_under_rig(tag: str) needs { HeadlessRig } {
+    GameTimeCtrl.tick()
+    run_gameplay_step(tag)
+}
+
+test "effects_di HeadlessRig advances real 60Hz dt and swaps cleanly" {
+    provide { HeadlessRig } {
+        assert GameTime.frame_count() == 0u64
+        assert GameTime.delta_ns() == 0u64
+
+        run_under_rig("jump")
+        let snap = GameTime.snapshot()
+        assert snap.frame_count == 1u64
+        assert snap.delta_ns == FIXED_60HZ_DT_NS
+        assert snap.elapsed_ns == FIXED_60HZ_DT_NS
+        assert GameTime.delta_secs() == snap.delta_secs
+        assert GameTime.elapsed_secs() == snap.elapsed_secs
+
+        GameTimeCtrl.advance_ns(50_000_000u64)
+        assert GameTime.frame_count() == 2u64
+        assert GameTime.delta_ns() == 50_000_000u64
+
+        GameTimeCtrl.reset()
+        assert GameTime.frame_count() == 0u64
+        assert GameTime.delta_ns() == 0u64
+    }
+
+    // CountRenderer stacks directly on top of HeadlessRig.
+    provide { HeadlessRig, CountRenderer } {
+        run_under_rig("a")
+        run_under_rig("b")
+        assert FrameMetrics.submitted() == 2u64
+        FrameMetrics.reset()
+        assert FrameMetrics.submitted() == 0u64
+    }
+
+    // Swap HeadlessRig for custom Fixed step without Clock.
+    provide { GameTime.Fixed(8_333_333u64), HeadlessRenderer, AudioCue.Silent } {
+        run_under_rig("tick120")
+        assert GameTime.delta_ns() == 8_333_333u64
+    }
+
+    // Zero-dt Fixed(0) advances frame count without stalling errors.
+    provide { GameTime.Fixed(0u64), HeadlessRenderer, AudioCue.Silent } {
+        run_under_rig("zero_dt")
+        assert GameTime.frame_count() == 1u64
+        assert GameTime.delta_ns() == 0u64
+    }
+}
+
+test "effects_di TestSpyRig CountRenderer drain snapshot and RecordedFrame Eq" {
+    provide { TestSpyRig, CountRenderer } {
+        assert RenderSpy.frame_count() == 0u64
+        assert RenderSpy.last_frame() is .None
+        assert RenderSpy.last_frame_id() is .None
+        assert FrameMetrics.submitted() == 0u64
+        assert AudioCueCtrl.event_count() == 0u64
+
+        run_under_rig("step")
+        AudioCue.play_sfx("neg", -2.0f32)
+        AudioCue.play_sfx("nan", std.f32.NAN)
+        AudioCue.play_sfx("pinf", std.f32.INFINITY)
+        AudioCue.play_sfx("ninf", -std.f32.INFINITY)
+        AudioCue.stop_all()
+
+        run_under_rig("dash")
+
+        assert FrameMetrics.submitted() == 2u64
+        assert RenderSpy.frame_count() == 2u64
+        assert RenderSpy.last_frame_id() == .Some(2u64)
+        let .Some(last_text) = RenderSpy.last_frame() else {
+            assert false
+            return
+        }
+        assert last_text.starts_with("dash:")
+
+        let snap_frames = RenderSpy.frames_snapshot()
+        assert snap_frames.len() == 2u64
+        assert snap_frames[0u64].frame == 1u64
+        assert snap_frames[1u64].frame == 2u64
+
+        let drained_frames = RenderSpy.drain_frames()
+        assert drained_frames.len() == 2u64
+        assert drained_frames[0u64] == snap_frames[0u64]
+        assert drained_frames[1u64] == snap_frames[1u64]
+        assert RenderSpy.frame_count() == 0u64
+
+        // AudioCueCtrl captures sanitized PlaySfx events (neg/NaN/±Inf -> 0.0) and StopAll.
+        assert AudioCueCtrl.event_count() == 7u64
+        let snap_evs = AudioCueCtrl.events_snapshot()
+        assert snap_evs.len() == 7u64
+        let evs = AudioCueCtrl.drain_events()
+        assert evs.len() == 7u64
+        assert AudioCueCtrl.event_count() == 0u64
+        match evs[0u64] {
+            .PlaySfx { cue, gain } => {
+                assert cue == "step"
+                assert gain == 0.75f32
+            },
+            .StopAll => assert false,
+        }
+        for idx in 1u64..5u64 {
+            match evs[idx] {
+                .PlaySfx { cue: _, gain } => assert gain == 0.0f32,
+                .StopAll => assert false,
+            }
+        }
+        assert evs[5u64] is .StopAll
+        match evs[6u64] {
+            .PlaySfx { cue, gain } => {
+                assert cue == "dash"
+                assert gain == 0.75f32
+            },
+            .StopAll => assert false,
+        }
+
+        FrameMetrics.reset()
+        assert FrameMetrics.submitted() == 0u64
+        RenderSpy.clear()
+        AudioCueCtrl.clear()
+
+        // Leave non-zero state behind so the next provide block proves isolation.
+        run_under_rig("leaked")
+        assert RenderSpy.frame_count() == 1u64
+        assert AudioCueCtrl.event_count() == 1u64
+        assert FrameMetrics.submitted() == 1u64
+    }
+
+    // Fresh state isolation across consecutive provide blocks.
+    provide { TestSpyRig, CountRenderer } {
+        assert RenderSpy.frame_count() == 0u64
+        assert AudioCueCtrl.event_count() == 0u64
+        assert FrameMetrics.submitted() == 0u64
+    }
+}
+
+test "effects_di AudioCue.Silent layer works explicitly alongside GameTime and Renderer" {
+    provide { GameTime.Fixed60, HeadlessRenderer, AudioCue.Silent } {
+        AudioCue.play_sfx("silent_cue", 0.5f32)
+        AudioCue.stop_all()
+        GameTimeCtrl.tick()
+        assert GameTime.frame_count() == 1u64
+    }
+}
+
+test "effects_di GameTime.FromClock anchors live uptime on init reset and advance" {
+    provide { std.sys.Clock.Test } {
+        // Simulate 12 hours of OS uptime BEFORE entering GameTime.FromClock.
+        std.sys.Clock.TestControl.advance(std.time.nanos(43_200_000_000_000u64))
+
+        provide { GameTime.FromClock } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(16_666_667u64))
+            GameTimeCtrl.tick()
+            assert GameTime.frame_count() == 1u64
+            assert GameTime.delta_ns() == 16_666_667u64
+
+            // Advance wall clock, reset, advance 8 ms -> delta must be exactly 8 ms.
+            std.sys.Clock.TestControl.advance(std.time.nanos(5_000_000_000u64))
+            GameTimeCtrl.reset()
+            assert GameTime.frame_count() == 0u64
+            assert GameTime.delta_ns() == 0u64
+
+            std.sys.Clock.TestControl.advance(std.time.nanos(8_000_000u64))
+            GameTimeCtrl.tick()
+            assert GameTime.frame_count() == 1u64
+            assert GameTime.delta_ns() == 8_000_000u64
+
+            // Manual advance_ns re-anchors last_tick_ns so subsequent tick stays exact.
+            std.sys.Clock.TestControl.advance(std.time.nanos(2_000_000_000u64))
+            GameTimeCtrl.advance_ns(10_000_000u64)
+            std.sys.Clock.TestControl.advance(std.time.nanos(5_000_000u64))
+            GameTimeCtrl.tick()
+            assert GameTime.delta_ns() == 5_000_000u64
+        }
+    }
+}

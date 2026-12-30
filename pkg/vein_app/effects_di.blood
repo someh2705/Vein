@@ -1,0 +1,334 @@
+namespace vein_app
+
+// Effect-driven subsystem dependency injection for Vein (`v3.21.0`).
+//
+// Subsystem-boundary Mutex rule:
+// Effects and layers belong at frame-driver, subsystem, I/O, and test-seam boundaries
+// (`GameTime`, `GameTimeCtrl`, `AudioCue`, `Renderer`, `RenderSpy`, `FrameMetrics`,
+// `Clock`, `Fs`, `Stdio`). Hot per-entity physics and transform loops should operate
+// directly on contiguous SoA `view_of_mut()` slices rather than acquiring a `Mutex`
+// per entity.
+//
+// Real `vein_app.Time` and `vein_app.Renderer` are reused directly with zero mirror
+// structs. `std.sys.Clock` is kept out of `HeadlessRig` and `TestSpyRig` so headless
+// gameplay code never leaks a host clock capability or stalls at `dt == 0.0`.
+
+/// Fixed 60 Hz frame duration in nanoseconds (`1 / 60` s, rounded up).
+pub const FIXED_60HZ_DT_NS: u64 = 16_666_667u64
+
+/// Read-only frame timing service for gameplay systems.
+/// Separated from `GameTimeCtrl` so gameplay cannot accidentally double-tick the clock.
+/// Prefer `snapshot()` when reading multiple timing fields together to avoid torn reads
+/// across concurrent `fork` tasks.
+pub shareable service GameTime {
+    fn delta_ns() -> u64;
+    fn delta_secs() -> f32;
+    fn elapsed_secs() -> f32;
+    fn frame_count() -> u64;
+    fn snapshot() -> Time;
+}
+
+/// Driver-only control surface for advancing or resetting `GameTime`.
+pub shareable service GameTimeCtrl {
+    fn tick();
+    fn advance_ns(dt_ns: u64);
+    fn reset();
+}
+
+priv fn new_time_mutex() -> std.sync.Mutex<Time> {
+    std.sync.Mutex.new(Time.new())
+}
+
+priv fn new_synced_time_mutex() -> std.sync.Mutex<Time> needs { std.sys.Clock } {
+    let t = Time.new()
+    t.last_tick_ns = std.sys.Clock.now()
+    std.sync.Mutex.new(t)
+}
+
+priv fn time_delta_ns(slot: view std.sync.Mutex<Time>) -> u64 {
+    slot.with { t => t.delta_ns }
+}
+
+priv fn time_delta_secs(slot: view std.sync.Mutex<Time>) -> f32 {
+    slot.with { t => t.delta_secs }
+}
+
+priv fn time_elapsed_secs(slot: view std.sync.Mutex<Time>) -> f32 {
+    slot.with { t => t.elapsed_secs }
+}
+
+priv fn time_frame_count(slot: view std.sync.Mutex<Time>) -> u64 {
+    slot.with { t => t.frame_count }
+}
+
+priv fn time_snapshot(slot: view std.sync.Mutex<Time>) -> Time {
+    slot.with { t => t }
+}
+
+priv fn time_advance_ns(slot: view std.sync.Mutex<Time>, dt_ns: u64) {
+    slot.with { mut t => t.advance_ns(dt_ns) }
+}
+
+priv fn time_reset(slot: view std.sync.Mutex<Time>) {
+    slot.with { mut t =>
+        t = Time.new()
+    }
+}
+
+/// Clock-backed timing layer deriving monotonic deltas from `std.sys.Clock`.
+///
+/// Anchors `last_tick_ns` to `std.sys.Clock.now()` both on layer initialization and
+/// on `reset()` / `advance_ns()` so live OS uptime never causes a first-tick spike.
+/// All `Clock.now()` reads happen outside the mutex.
+pub layer GameTime.FromClock(): GameTime, GameTimeCtrl needs { std.sys.Clock } {
+    let slot: std.sync.Mutex<Time> = new_synced_time_mutex()
+
+    fn delta_ns() -> u64 { time_delta_ns(slot) }
+    fn delta_secs() -> f32 { time_delta_secs(slot) }
+    fn elapsed_secs() -> f32 { time_elapsed_secs(slot) }
+    fn frame_count() -> u64 { time_frame_count(slot) }
+    fn snapshot() -> Time { time_snapshot(slot) }
+
+    fn tick() {
+        let now = std.sys.Clock.now()
+        slot.with { mut t =>
+            let dt_ns = if now >= t.last_tick_ns { now - t.last_tick_ns } else { 0u64 }
+            t.last_tick_ns = now
+            t.advance_ns(dt_ns)
+        }
+    }
+
+    fn advance_ns(dt_ns: u64) {
+        let now = std.sys.Clock.now()
+        slot.with { mut t =>
+            t.last_tick_ns = now
+            t.advance_ns(dt_ns)
+        }
+    }
+
+    fn reset() {
+        let now = std.sys.Clock.now()
+        slot.with { mut t =>
+            t = Time.new()
+            t.last_tick_ns = now
+        }
+    }
+}
+
+/// Deterministic fixed-step timing layer advancing by `dt_ns` on every `tick()`.
+/// Passing `0u64` is permitted and produces zero-delta ticks.
+/// Carries zero `std.sys.Clock` dependency.
+pub layer GameTime.Fixed(dt_ns: u64): GameTime, GameTimeCtrl {
+    let slot: std.sync.Mutex<Time> = new_time_mutex()
+
+    fn delta_ns() -> u64 { time_delta_ns(slot) }
+    fn delta_secs() -> f32 { time_delta_secs(slot) }
+    fn elapsed_secs() -> f32 { time_elapsed_secs(slot) }
+    fn frame_count() -> u64 { time_frame_count(slot) }
+    fn snapshot() -> Time { time_snapshot(slot) }
+    fn tick() { time_advance_ns(slot, dt_ns) }
+    fn advance_ns(step_ns: u64) { time_advance_ns(slot, step_ns) }
+    fn reset() { time_reset(slot) }
+}
+
+/// Zero-arg deterministic 60 Hz timing layer (`FIXED_60HZ_DT_NS` per `tick()`).
+/// Safe for headless composite rigs without leaking `std.sys.Clock`.
+pub layer GameTime.Fixed60(): GameTime, GameTimeCtrl {
+    let slot: std.sync.Mutex<Time> = new_time_mutex()
+
+    fn delta_ns() -> u64 { time_delta_ns(slot) }
+    fn delta_secs() -> f32 { time_delta_secs(slot) }
+    fn elapsed_secs() -> f32 { time_elapsed_secs(slot) }
+    fn frame_count() -> u64 { time_frame_count(slot) }
+    fn snapshot() -> Time { time_snapshot(slot) }
+    fn tick() { time_advance_ns(slot, FIXED_60HZ_DT_NS) }
+    fn advance_ns(step_ns: u64) { time_advance_ns(slot, step_ns) }
+    fn reset() { time_reset(slot) }
+}
+
+/// Captured event emitted through the `AudioCue` service boundary.
+/// Under `AudioCue.Record`, negative or non-finite `gain` values are sanitized to `0.0f32`.
+@derive(Show)
+pub enum AudioCueEvent {
+    PlaySfx { cue: str, gain: f32 },
+    StopAll,
+}
+
+priv fn sanitize_cue_gain(gain: f32) -> f32 {
+    if std.f32.is_finite(gain) && gain > 0.0f32 {
+        gain
+    } else {
+        0.0f32
+    }
+}
+
+priv fn new_audio_events_mutex() -> std.sync.Mutex<Vec<AudioCueEvent>> {
+    std.sync.Mutex.new(Vec.new<AudioCueEvent>())
+}
+
+/// Pure audio cue seam (no dependency on `vein_audio`).
+/// Defaults to `AudioCue.Silent` so headless builds and unit tests incur zero audio I/O.
+/// Under `AudioCue.Record`, negative or non-finite `gain` values are sanitized to `0.0f32`.
+pub shareable service AudioCue default AudioCue.Silent {
+    fn play_sfx(cue: str, gain: f32);
+    fn stop_all();
+}
+
+/// Inspection control service paired with `AudioCue.Record`.
+pub shareable service AudioCueCtrl {
+    fn event_count() -> u64;
+    fn events_snapshot() -> Vec<AudioCueEvent>;
+    fn drain_events() -> Vec<AudioCueEvent>;
+    fn clear();
+}
+
+/// Silent no-op `AudioCue` layer.
+pub layer AudioCue.Silent: AudioCue {
+    fn play_sfx(_cue: str, _gain: f32) {}
+    fn stop_all() {}
+}
+
+/// Recording `AudioCue` layer capturing both `PlaySfx` and `StopAll` events in order.
+/// Sanitizes negative/non-finite `gain` values to `0.0f32` and clones `cue` outside the lock.
+pub layer AudioCue.Record(): AudioCue, AudioCueCtrl {
+    let slot: std.sync.Mutex<Vec<AudioCueEvent>> = new_audio_events_mutex()
+
+    fn play_sfx(cue: str, gain: f32) {
+        let clean_gain = sanitize_cue_gain(gain)
+        let owned_cue = cue.clone()
+        slot.with { mut events =>
+            events.push(.PlaySfx { cue: owned_cue, gain: clean_gain })
+        }
+    }
+
+    fn stop_all() {
+        slot.with { mut events =>
+            events.push(.StopAll)
+        }
+    }
+
+    fn event_count() -> u64 {
+        slot.with { events => events.len() }
+    }
+
+    fn events_snapshot() -> Vec<AudioCueEvent> {
+        slot.with { events => events.clone() }
+    }
+
+    fn drain_events() -> Vec<AudioCueEvent> {
+        slot.with { mut events => std.mem.take(mut events) }
+    }
+
+    fn clear() {
+        slot.with { mut events => events.clear() }
+    }
+}
+
+/// Captured frame payload recorded by `RecordRenderer`.
+@derive(Eq, Show)
+pub struct RecordedFrame {
+    pub frame: u64,
+    pub text: str,
+}
+
+priv fn new_frames_mutex() -> std.sync.Mutex<Vec<RecordedFrame>> {
+    std.sync.Mutex.new(Vec.new<RecordedFrame>())
+}
+
+/// Inspection service exposing frames captured by `RecordRenderer`.
+pub shareable service RenderSpy {
+    fn frame_count() -> u64;
+    fn last_frame() -> Option<str>;
+    fn last_frame_id() -> Option<u64>;
+    fn frames_snapshot() -> Vec<RecordedFrame>;
+    fn drain_frames() -> Vec<RecordedFrame>;
+    fn clear();
+}
+
+/// Spy `Renderer` layer capturing `(frame, text)` submissions in memory for assertions.
+/// Clones `text` outside the mutex critical section.
+pub layer RecordRenderer(): Renderer, RenderSpy {
+    let slot: std.sync.Mutex<Vec<RecordedFrame>> = new_frames_mutex()
+
+    fn submit_frame(frame: u64, text: str) {
+        let owned_text = text.clone()
+        slot.with { mut frames =>
+            frames.push(RecordedFrame { frame, text: owned_text })
+        }
+    }
+
+    fn frame_count() -> u64 {
+        slot.with { frames => frames.len() }
+    }
+
+    fn last_frame() -> Option<str> {
+        slot.with { frames =>
+            let n = frames.len()
+            if n == 0u64 {
+                .None
+            } else {
+                .Some(frames[n - 1u64].text.clone())
+            }
+        }
+    }
+
+    fn last_frame_id() -> Option<u64> {
+        slot.with { frames =>
+            let n = frames.len()
+            if n == 0u64 {
+                .None
+            } else {
+                .Some(frames[n - 1u64].frame)
+            }
+        }
+    }
+
+    fn frames_snapshot() -> Vec<RecordedFrame> {
+        slot.with { frames => frames.clone() }
+    }
+
+    fn drain_frames() -> Vec<RecordedFrame> {
+        slot.with { mut frames => std.mem.take(mut frames) }
+    }
+
+    fn clear() {
+        slot.with { mut frames => frames.clear() }
+    }
+}
+
+priv fn new_counter_atomic() -> std.sync.Atomic<u64> {
+    std.sync.Atomic.new(0u64)
+}
+
+/// Lock-free counter service tracking frames forwarded through `CountRenderer`.
+pub shareable service FrameMetrics {
+    fn submitted() -> u64;
+    fn reset();
+}
+
+/// Middleware `Renderer` layer forwarding each frame first, then incrementing a
+/// lock-free atomic counter with `Release`/`Acquire` ordering.
+pub layer CountRenderer(): Renderer, FrameMetrics needs { Renderer } {
+    let counter: std.sync.Atomic<u64> = new_counter_atomic()
+
+    fn submit_frame(frame: u64, text: str) {
+        Renderer.submit_frame(frame, text)
+        let _ = counter.fetch_add(1u64, .Release)
+    }
+
+    fn submitted() -> u64 {
+        counter.load(.Acquire)
+    }
+
+    fn reset() {
+        counter.store(0u64, .Release)
+    }
+}
+
+/// Silent deterministic 60 Hz rig with zero host capabilities (`Clock`/`Fs`/`Stdio`).
+pub layer HeadlessRig = { GameTime.Fixed60, HeadlessRenderer, AudioCue.Silent }
+
+/// Deterministic 60 Hz test rig capturing rendered frames and audio cues in memory.
+/// To drive time from a scripted clock instead, provide `std.sys.Clock.Test` and
+/// `GameTime.FromClock` alongside `RecordRenderer` and `AudioCue.Record`.
+pub layer TestSpyRig = { GameTime.Fixed60, RecordRenderer, AudioCue.Record }
