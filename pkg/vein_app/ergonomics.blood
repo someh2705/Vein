@@ -1,0 +1,66 @@
+namespace vein_app
+
+/// Spawns a live entity in `app.world` and initializes both its local and global
+/// `Transform` at `(pos.x, pos.y, 0.0)` with identity rotation and unit scale.
+///
+/// The transform is stamped with the world's current `change_tick`, so the next
+/// `propagate_transforms()` observes it whenever `change_tick > last_transform_sync_tick`.
+pub fn spawn_at(mut app: App, pos: vein_math.Vec2) -> vein_ecs.Entity {
+    let entity = app.world.spawn()
+    let t = vein_math.Transform.from_xyz(pos.x, pos.y, 0.0f32)
+    app.set_transform(entity, t)
+    entity
+}
+
+/// Returns the 2D local position `(x, y)` of a live `entity`, or `.None` if
+/// `entity` is dead or has no local `Transform`.
+pub fn position_of(app: App, entity: vein_ecs.Entity) -> Option<vein_math.Vec2> {
+    if !app.world.is_alive(entity) {
+        return .None
+    }
+    match app.local_transforms.get_view(entity) {
+        .Some(t) => .Some(vein_math.Vec2.new(t.translation.x, t.translation.y)),
+        .None => .None,
+    }
+}
+
+/// Updates a live entity's 2D local position to `(pos.x, pos.y)`.
+///
+/// Preserves existing `z`, `rotation`, and `scale` when a local `Transform` already
+/// exists; otherwise initializes a new transform at `(pos.x, pos.y, 0.0)`.
+/// For root entities (no parent), `global_transforms` is refreshed immediately;
+/// child entities refresh on the next `propagate_transforms()` after a tick advance.
+/// Does nothing if `entity` is not alive.
+pub fn set_position(mut app: App, entity: vein_ecs.Entity, pos: vein_math.Vec2) {
+    if !app.world.is_alive(entity) {
+        return
+    }
+    let updated = match app.local_transforms.get_view(entity) {
+        .Some(existing) => {
+            let t = existing.to_owned()
+            vein_math.Transform {
+                translation: vein_math.Vec3.new(pos.x, pos.y, t.translation.z),
+                rotation: t.rotation,
+                scale: t.scale,
+            }
+        },
+        .None => vein_math.Transform.from_xyz(pos.x, pos.y, 0.0f32),
+    }
+    app.set_transform(entity, updated)
+    if app.world.hierarchy.parent_of(entity) is .None {
+        let tick = app.world.change_tick()
+        app.global_transforms.insert(
+            entity,
+            vein_math.GlobalTransform.from_transform(updated),
+            tick,
+        )
+    }
+}
+
+/// Advances `app.world`'s monotonic change tick `count` times without touching
+/// `Clock`, `Fs`, or `Stdio`.
+pub fn step_ticks(mut app: App, count: u64) {
+    for _ in 0u64..count {
+        let _ = app.world.increment_tick()
+    }
+}
