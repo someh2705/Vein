@@ -1,0 +1,276 @@
+namespace vein_combat
+
+priv fn finite_or_default(x: f32, fallback: f32) -> f32 {
+    if std.f32.is_finite(x) {
+        x
+    } else {
+        fallback
+    }
+}
+
+priv fn finite_nonneg(x: f32) -> f32 {
+    if std.f32.is_finite(x) && x > 0.0f32 {
+        x
+    } else {
+        0.0f32
+    }
+}
+
+/// Pure combat attributes and vitals for an entity.
+///
+/// Invariant when mutated through `CombatStats.new`, `apply_damage`, and `heal`:
+/// `max_hp >= 0.0` and `0.0 <= hp <= max_hp`.
+@derive(Copy, Show)
+pub struct CombatStats {
+    pub max_hp: f32,
+    pub hp: f32,
+    pub attack: f32,
+    pub defense: f32,
+    pub crit_rate: f32,
+    pub crit_mult: f32,
+}
+
+/// Creates a sanitized `CombatStats` value with `hp` clamped to `[0.0, max_hp]`.
+pub fn CombatStats.new(
+    max_hp: f32,
+    hp: f32,
+    attack: f32,
+    defense: f32,
+    crit_rate: f32,
+    crit_mult: f32,
+) -> CombatStats {
+    let eff_max = finite_nonneg(max_hp)
+    let eff_hp = std.f32.clamp(finite_or_default(hp, 0.0f32), 0.0f32, eff_max)
+    let eff_attack = finite_nonneg(attack)
+    let eff_defense = finite_nonneg(defense)
+    let eff_crit_rate = std.f32.clamp(finite_or_default(crit_rate, 0.0f32), 0.0f32, 1.0f32)
+    let raw_mult = finite_or_default(crit_mult, 1.0f32)
+    let eff_crit_mult = if raw_mult >= 0.0f32 { raw_mult } else { 1.0f32 }
+    CombatStats {
+        max_hp: eff_max,
+        hp: eff_hp,
+        attack: eff_attack,
+        defense: eff_defense,
+        crit_rate: eff_crit_rate,
+        crit_mult: eff_crit_mult,
+    }
+}
+
+/// Returns `true` when `s.hp` is finite and strictly greater than `0.0`.
+pub fn CombatStats.is_alive(s: CombatStats) -> bool {
+    std.f32.is_finite(s.hp) && s.hp > 0.0f32
+}
+
+/// Applies non-negative `amount` of damage, clamping `s.hp` to `[0.0, max_hp]`.
+///
+/// Returns the actual HP removed. Negative or non-finite damage deals `0.0`.
+pub fn CombatStats.apply_damage(mut s: CombatStats, amount: f32) -> f32 {
+    let eff_max = finite_nonneg(s.max_hp)
+    let prev = std.f32.clamp(finite_or_default(s.hp, 0.0f32), 0.0f32, eff_max)
+    s.max_hp = eff_max
+    if !std.f32.is_finite(amount) || amount <= 0.0f32 {
+        s.hp = prev
+        return 0.0f32
+    }
+    let next = std.f32.clamp(prev - amount, 0.0f32, eff_max)
+    s.hp = next
+    let dealt = prev - next
+    if std.f32.is_finite(dealt) && dealt > 0.0f32 {
+        dealt
+    } else {
+        0.0f32
+    }
+}
+
+/// Restores up to `amount` HP, clamping `s.hp` to `[0.0, max_hp]`.
+///
+/// Returns the actual HP restored. Negative or non-finite healing restores `0.0`.
+pub fn CombatStats.heal(mut s: CombatStats, amount: f32) -> f32 {
+    let eff_max = finite_nonneg(s.max_hp)
+    let prev = std.f32.clamp(finite_or_default(s.hp, 0.0f32), 0.0f32, eff_max)
+    s.max_hp = eff_max
+    if !std.f32.is_finite(amount) || amount <= 0.0f32 {
+        s.hp = prev
+        return 0.0f32
+    }
+    let next = std.f32.clamp(prev + amount, 0.0f32, eff_max)
+    s.hp = next
+    let restored = next - prev
+    if std.f32.is_finite(restored) && restored > 0.0f32 {
+        restored
+    } else {
+        0.0f32
+    }
+}
+
+/// Damage mitigation channel.
+@derive(Copy, Eq, Show)
+pub enum DamageKind {
+    Physical,
+    Elemental,
+    True,
+}
+
+/// Computes mitigated damage from `attacker` against `defender`.
+///
+/// `raw = max(0, base_damage) + max(0, attacker.attack)`.
+/// - `Physical`: `max(0, raw - defense)`
+/// - `Elemental`: `max(0, raw - defense * 0.5)`
+/// - `True`: `raw` (ignores defense)
+///
+/// When `is_crit` is `true`, multiplies by `attacker.crit_mult` (falling back to `1.0`
+/// if non-finite or non-positive). Always returns a finite value `>= 0.0`.
+pub fn compute_damage(
+    attacker: CombatStats,
+    defender: CombatStats,
+    base_damage: f32,
+    kind: DamageKind,
+    is_crit: bool,
+) -> f32 {
+    let raw = finite_nonneg(base_damage) + finite_nonneg(attacker.attack)
+    let def = finite_nonneg(defender.defense)
+    let mitigated = match kind {
+        .Physical => std.f32.max(0.0f32, raw - def),
+        .Elemental => std.f32.max(0.0f32, raw - (def * 0.5f32)),
+        .True => raw,
+    }
+    let mult = if is_crit {
+        let cm = finite_or_default(attacker.crit_mult, 1.0f32)
+        if cm > 0.0f32 { cm } else { 1.0f32 }
+    } else {
+        1.0f32
+    }
+    let total = mitigated * mult
+    if std.f32.is_finite(total) && total > 0.0f32 {
+        total
+    } else {
+        0.0f32
+    }
+}
+
+/// Active stacked damage-over-time status effect.
+@derive(Copy, Show)
+pub struct StatusEffect {
+    pub id: u32,
+    pub remaining_s: f32,
+    pub stacks: u32,
+    pub dps: f32,
+}
+
+/// Advances all active status effects by `dt` seconds and returns total DoT damage.
+///
+/// Each effect deals `min(dt, remaining_s) * stacks * dps` damage. Expired effects
+/// (`remaining_s <= 0.0` or non-finite) are compacted out in order.
+pub fn step_statuses(mut statuses: Vec<StatusEffect>, dt: f32) -> f32 {
+    let step_dt = finite_nonneg(dt)
+    let total = 0.0f32
+    let write: u64 = 0
+    let count = statuses.len()
+    for i in 0..count {
+        let st = statuses[i]
+        if !std.f32.is_finite(st.remaining_s) || st.remaining_s <= 0.0f32 {
+            continue
+        }
+        if step_dt > 0.0f32 {
+            let tick = std.f32.min(step_dt, st.remaining_s)
+            let dps = finite_nonneg(st.dps)
+            let dmg = tick * st.stacks.to_f32() * dps
+            if std.f32.is_finite(dmg) && dmg > 0.0f32 {
+                let candidate = total + dmg
+                if std.f32.is_finite(candidate) {
+                    total = candidate
+                }
+            }
+            let next_rem = st.remaining_s - step_dt
+            if std.f32.is_finite(next_rem) && next_rem > 0.0f32 {
+                statuses[write] = StatusEffect {
+                    id: st.id,
+                    remaining_s: next_rem,
+                    stacks: st.stacks,
+                    dps: st.dps,
+                }
+                write = write + 1
+            }
+        } else {
+            statuses[write] = st
+            write = write + 1
+        }
+    }
+    while statuses.len() > write {
+        try {
+            let _ = statuses.pop()?
+        } catch {
+            std.NotFound => break
+        }
+    }
+    total
+}
+
+/// Pure skill cooldown tracker mapping `skill_id: u32 -> remaining_s: f32`.
+pub struct CooldownMap {
+    priv entries: std.Map<u32, f32>,
+}
+
+/// Creates an empty `CooldownMap`.
+pub fn CooldownMap.new() -> CooldownMap {
+    CooldownMap {
+        entries: std.Map.new<u32, f32>(),
+    }
+}
+
+/// Returns the remaining cooldown seconds for `id`, or `0.0` if ready.
+pub fn CooldownMap.remaining(m: CooldownMap, id: u32) -> f32 {
+    match m.entries.get_view(id) {
+        .Some(v) => {
+            let rem: f32 = v
+            if std.f32.is_finite(rem) && rem > 0.0f32 {
+                rem
+            } else {
+                0.0f32
+            }
+        }
+        .None => 0.0f32,
+    }
+}
+
+/// Returns `true` when skill `id` has no active cooldown remaining.
+pub fn CooldownMap.is_ready(m: CooldownMap, id: u32) -> bool {
+    m.remaining(id) <= 0.0f32
+}
+
+/// Starts a cooldown of `duration_s` seconds for `id` if it is currently ready.
+///
+/// Returns `true` if triggered, or `false` if already on cooldown or if `duration_s`
+/// is non-positive or non-finite.
+pub fn CooldownMap.trigger(mut m: CooldownMap, id: u32, duration_s: f32) -> bool {
+    if !m.is_ready(id) {
+        return false
+    }
+    if !std.f32.is_finite(duration_s) || duration_s <= 0.0f32 {
+        return false
+    }
+    m.entries.insert(id, duration_s)
+    true
+}
+
+/// Advances all active cooldowns by `dt` seconds and removes expired entries.
+pub fn CooldownMap.step(mut m: CooldownMap, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        return
+    }
+    let keys = Vec.new<u32>()
+    for k in m.entries.keys_view() {
+        keys.push(k)
+    }
+    let n = keys.len()
+    for i in 0..n {
+        let id = keys[i]
+        let cur = m.remaining(id)
+        let next = cur - dt
+        if !std.f32.is_finite(next) || next <= 0.0f32 {
+            let _ = m.entries.remove(id)
+        } else {
+            m.entries.insert(id, next)
+        }
+    }
+}

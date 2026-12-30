@@ -1,0 +1,210 @@
+namespace vein_combat
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+priv fn draw_damage_kind(mut t: std.Tape) -> DamageKind {
+    let idx = t.uint_span(0u64, 2u64)
+    if idx == 0u64 {
+        .Physical
+    } else if idx == 1u64 {
+        .Elemental
+    } else {
+        .True
+    }
+}
+
+priv fn draw_stats(mut t: std.Tape) -> CombatStats {
+    let max_hp = draw_f32_scaled(mut t, -50, 500, 1.0f32)
+    let hp = draw_f32_scaled(mut t, -50, 600, 1.0f32)
+    let attack = draw_f32_scaled(mut t, -20, 200, 0.5f32)
+    let defense = draw_f32_scaled(mut t, -20, 200, 0.5f32)
+    let crit_rate = draw_f32_scaled(mut t, -20, 120, 0.01f32)
+    let crit_mult = draw_f32_scaled(mut t, -10, 40, 0.25f32)
+    CombatStats.new(max_hp, hp, attack, defense, crit_rate, crit_mult)
+}
+
+test "vein_combat version matches 1.32.0" {
+    assert version() == "1.32.0"
+}
+
+test "CombatStats apply_damage heal and is_alive clamping" {
+    let s = CombatStats.new(100.0f32, 120.0f32, 10.0f32, 5.0f32, 0.25f32, 2.0f32)
+    assert s.hp == 100.0f32
+    assert s.is_alive()
+
+    let neg_dmg = s.apply_damage(-15.0f32)
+    assert neg_dmg == 0.0f32
+    assert s.hp == 100.0f32
+
+    let d1 = s.apply_damage(35.0f32)
+    assert approx_f32(d1, 35.0f32, 1.0e-5f32)
+    assert approx_f32(s.hp, 65.0f32, 1.0e-5f32)
+    assert s.is_alive()
+
+    let neg_heal = s.heal(-10.0f32)
+    assert neg_heal == 0.0f32
+    assert approx_f32(s.hp, 65.0f32, 1.0e-5f32)
+
+    let h1 = s.heal(20.0f32)
+    assert approx_f32(h1, 20.0f32, 1.0e-5f32)
+    assert approx_f32(s.hp, 85.0f32, 1.0e-5f32)
+
+    let h2 = s.heal(50.0f32)
+    assert approx_f32(h2, 15.0f32, 1.0e-5f32)
+    assert approx_f32(s.hp, 100.0f32, 1.0e-5f32)
+
+    let d2 = s.apply_damage(250.0f32)
+    assert approx_f32(d2, 100.0f32, 1.0e-5f32)
+    assert s.hp == 0.0f32
+    assert !s.is_alive()
+
+    let d3 = s.apply_damage(10.0f32)
+    assert d3 == 0.0f32
+    assert s.hp == 0.0f32
+    assert !s.is_alive()
+
+    let h3 = s.heal(40.0f32)
+    assert approx_f32(h3, 40.0f32, 1.0e-5f32)
+    assert s.is_alive()
+}
+
+test "CombatStats handles non-finite inputs cleanly" {
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    let s = CombatStats.new(100.0f32, 50.0f32, 10.0f32, 10.0f32, 0.5f32, 2.0f32)
+    assert s.apply_damage(nan) == 0.0f32
+    assert s.apply_damage(inf) == 0.0f32
+    assert s.hp == 50.0f32
+    assert s.heal(nan) == 0.0f32
+    assert s.heal(inf) == 0.0f32
+    assert s.hp == 50.0f32
+}
+
+test "compute_damage handles Physical Elemental True and crits" {
+    let atk = CombatStats.new(100.0f32, 100.0f32, 20.0f32, 0.0f32, 0.5f32, 2.0f32)
+    let def = CombatStats.new(100.0f32, 100.0f32, 0.0f32, 16.0f32, 0.0f32, 1.5f32)
+
+    // raw = 30 + 20 = 50
+    let phys = compute_damage(atk, def, 30.0f32, .Physical, false)
+    let elem = compute_damage(atk, def, 30.0f32, .Elemental, false)
+    let tru = compute_damage(atk, def, 30.0f32, .True, false)
+
+    assert approx_f32(phys, 34.0f32, 1.0e-5f32)
+    assert approx_f32(elem, 42.0f32, 1.0e-5f32)
+    assert approx_f32(tru, 50.0f32, 1.0e-5f32)
+
+    assert approx_f32(compute_damage(atk, def, 30.0f32, .Physical, true), 68.0f32, 1.0e-5f32)
+    assert approx_f32(compute_damage(atk, def, 30.0f32, .Elemental, true), 84.0f32, 1.0e-5f32)
+    assert approx_f32(compute_damage(atk, def, 30.0f32, .True, true), 100.0f32, 1.0e-5f32)
+
+    let high_def = CombatStats.new(100.0f32, 100.0f32, 0.0f32, 999.0f32, 0.0f32, 1.0f32)
+    assert compute_damage(atk, high_def, 10.0f32, .Physical, false) == 0.0f32
+    assert compute_damage(atk, high_def, 10.0f32, .Elemental, false) == 0.0f32
+    assert approx_f32(compute_damage(atk, high_def, 10.0f32, .True, false), 30.0f32, 1.0e-5f32)
+
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    let nan_out = compute_damage(atk, def, nan, .True, false)
+    assert std.f32.is_finite(nan_out) && nan_out >= 0.0f32
+    let inf_out = compute_damage(atk, def, inf, .True, true)
+    assert std.f32.is_finite(inf_out) && inf_out >= 0.0f32
+    let nan_phys = compute_damage(atk, def, nan, .Physical, true)
+    assert std.f32.is_finite(nan_phys) && nan_phys >= 0.0f32
+}
+
+test "step_statuses accumulates DoT and compacts expired effects" {
+    let statuses = Vec.new<StatusEffect>()
+    // Short burn: 0.5s left, 2 stacks, 10 dps -> over dt=1.0s deals 0.5*2*10 = 10.0, expires
+    statuses.push(StatusEffect { id: 1u32, remaining_s: 0.5f32, stacks: 2u32, dps: 10.0f32 })
+    // Poison: 3.0s left, 3 stacks, 4 dps -> over dt=1.0s deals 1.0*3*4 = 12.0, 2.0s left
+    statuses.push(StatusEffect { id: 2u32, remaining_s: 3.0f32, stacks: 3u32, dps: 4.0f32 })
+    // Already expired entry should be dropped without damage
+    statuses.push(StatusEffect { id: 3u32, remaining_s: 0.0f32, stacks: 5u32, dps: 20.0f32 })
+    // Bleed: 1.0s left, 1 stack, 7 dps -> over dt=1.0s deals 7.0, expires
+    statuses.push(StatusEffect { id: 4u32, remaining_s: 1.0f32, stacks: 1u32, dps: 7.0f32 })
+
+    let dmg1 = step_statuses(mut statuses, 1.0f32)
+    assert approx_f32(dmg1, 29.0f32, 1.0e-5f32)
+    assert statuses.len() == 1u64
+    assert statuses[0].id == 2u32
+    assert approx_f32(statuses[0].remaining_s, 2.0f32, 1.0e-5f32)
+
+    let dmg_zero = step_statuses(mut statuses, 0.0f32)
+    assert dmg_zero == 0.0f32
+    assert statuses.len() == 1u64
+
+    let dmg2 = step_statuses(mut statuses, 5.0f32)
+    assert approx_f32(dmg2, 24.0f32, 1.0e-5f32)
+    assert statuses.len() == 0u64
+}
+
+test "CooldownMap trigger reject while active and step to ready" {
+    let cd = CooldownMap.new()
+    assert cd.is_ready(1u32)
+    assert cd.remaining(1u32) == 0.0f32
+
+    assert !cd.trigger(1u32, 0.0f32)
+    assert !cd.trigger(1u32, -2.0f32)
+    assert cd.is_ready(1u32)
+
+    assert cd.trigger(1u32, 2.5f32)
+    assert !cd.is_ready(1u32)
+    assert approx_f32(cd.remaining(1u32), 2.5f32, 1.0e-5f32)
+    assert !cd.trigger(1u32, 5.0f32)
+    assert approx_f32(cd.remaining(1u32), 2.5f32, 1.0e-5f32)
+
+    assert cd.trigger(2u32, 1.0f32)
+    cd.step(1.0f32)
+    assert cd.is_ready(2u32)
+    assert cd.remaining(2u32) == 0.0f32
+    assert !cd.is_ready(1u32)
+    assert approx_f32(cd.remaining(1u32), 1.5f32, 1.0e-5f32)
+
+    cd.step(-0.5f32)
+    assert approx_f32(cd.remaining(1u32), 1.5f32, 1.0e-5f32)
+
+    cd.step(2.0f32)
+    assert cd.is_ready(1u32)
+    assert cd.remaining(1u32) == 0.0f32
+    assert cd.trigger(1u32, 3.0f32)
+}
+
+test "prop compute_damage is always finite and non-negative" (seed: u64, mut random: std.Tape) {
+    let atk = draw_stats(mut random)
+    let def = draw_stats(mut random)
+    let base_damage = draw_f32_scaled(mut random, -200, 1000, 0.5f32)
+    let kind = draw_damage_kind(mut random)
+    let is_crit = random.bool()
+    let dmg = compute_damage(atk, def, base_damage, kind, is_crit)
+    assert std.f32.is_finite(dmg)
+    assert dmg >= 0.0f32
+
+    let phys = compute_damage(atk, def, base_damage, .Physical, is_crit)
+    let elem = compute_damage(atk, def, base_damage, .Elemental, is_crit)
+    let tru = compute_damage(atk, def, base_damage, .True, is_crit)
+    assert phys <= elem
+    assert elem <= tru
+}
+
+test "prop apply_damage keeps hp within [0, max_hp]" (seed: u64, mut random: std.Tape) {
+    let s = draw_stats(mut random)
+    let steps = random.uint_span(1u64, 16u64)
+    for _ in 0..steps {
+        let amt = draw_f32_scaled(mut random, -100, 400, 0.5f32)
+        let prev = s.hp
+        let dealt = s.apply_damage(amt)
+        assert std.f32.is_finite(s.hp)
+        assert std.f32.is_finite(s.max_hp)
+        assert std.f32.is_finite(dealt)
+        assert dealt >= 0.0f32
+        assert s.hp >= 0.0f32
+        assert s.hp <= s.max_hp
+        assert s.hp <= prev
+    }
+}

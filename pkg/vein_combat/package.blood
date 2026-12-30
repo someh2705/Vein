@@ -1,0 +1,10 @@
+/// vein_combat: Pure combat stats, damage calculation, status effects, DoT stepping, and cooldowns.
+Package {
+    name: "vein_combat"
+    version: "1.32.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+    ]
+}

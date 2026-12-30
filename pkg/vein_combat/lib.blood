@@ -1,0 +1,4 @@
+namespace vein_combat
+
+/// Version string for vein_combat.
+pub fn version() -> str { "1.32.0" }
