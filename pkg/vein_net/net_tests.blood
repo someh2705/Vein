@@ -1,0 +1,313 @@
+namespace vein_net
+
+priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    raw.to_f32() * scale
+}
+
+priv fn assert_sorted(s: WorldNetSnapshot) {
+    let n = s.entities.len()
+    if n <= 1u64 {
+        return
+    }
+    for i in 1u64..n {
+        assert s.entities[i - 1u64].entity_raw < s.entities[i].entity_raw
+    }
+}
+
+test "version is 1.19.0" {
+    assert version() == "1.19.0"
+}
+
+test "EntityNetState new approx_eq and state_hash" {
+    let a = EntityNetState.new(10u64, 1.0f32, 2.0f32, 3.0f32, 7u32)
+    let b = EntityNetState.new(10u64, 1.05f32, 1.95f32, 3.0f32, 7u32)
+    let diff_id = EntityNetState.new(11u64, 1.0f32, 2.0f32, 3.0f32, 7u32)
+    let diff_flags = EntityNetState.new(10u64, 1.0f32, 2.0f32, 3.0f32, 8u32)
+
+    assert EntityNetState.approx_eq(a, b, 0.1f32)
+    assert !EntityNetState.approx_eq(a, b, 0.01f32)
+    assert !EntityNetState.approx_eq(a, diff_id, 1.0f32)
+    assert !EntityNetState.approx_eq(a, diff_flags, 1.0f32)
+    assert !EntityNetState.approx_eq(a, a, -0.1f32)
+    assert !EntityNetState.approx_eq(a, a, std.f32.NAN)
+
+    assert a.state_hash() == EntityNetState.new(10u64, 1.0f32, 2.0f32, 3.0f32, 7u32).state_hash()
+    assert a.state_hash() != b.state_hash()
+    assert a.state_hash() != diff_id.state_hash()
+    assert a.state_hash() != diff_flags.state_hash()
+
+    let pz = EntityNetState.new(1u64, 0.0f32, -0.0f32, 0.0f32, 0u32)
+    let nz = EntityNetState.new(1u64, -0.0f32, 0.0f32, -0.0f32, 0u32)
+    assert pz.state_hash() == nz.state_hash()
+
+    let nan_a = EntityNetState.new(1u64, std.f32.NAN, 0.0f32, 0.0f32, 0u32)
+    let nan_b = EntityNetState.new(1u64, std.f32.NAN, 0.0f32, 0.0f32, 0u32)
+    assert nan_a.state_hash() == nan_b.state_hash()
+}
+
+test "WorldNetSnapshot upsert maintains sorted order and updates existing" {
+    let s1 = WorldNetSnapshot.new(1u64)
+    s1.upsert(EntityNetState.new(30u64, 3.0f32, 0.0f32, 0.0f32, 0u32))
+    s1.upsert(EntityNetState.new(10u64, 1.0f32, 0.0f32, 0.0f32, 1u32))
+    s1.upsert(EntityNetState.new(20u64, 2.0f32, 0.0f32, 0.0f32, 2u32))
+
+    assert s1.len() == 3u64
+    assert_sorted(s1)
+    assert s1.entities[0].entity_raw == 10u64
+    assert s1.entities[1].entity_raw == 20u64
+    assert s1.entities[2].entity_raw == 30u64
+
+    let s2 = WorldNetSnapshot.new(1u64)
+    s2.upsert(EntityNetState.new(20u64, 2.0f32, 0.0f32, 0.0f32, 2u32))
+    s2.upsert(EntityNetState.new(30u64, 3.0f32, 0.0f32, 0.0f32, 0u32))
+    s2.upsert(EntityNetState.new(10u64, 1.0f32, 0.0f32, 0.0f32, 1u32))
+    assert s1.snapshot_hash() == s2.snapshot_hash()
+
+    let updated = EntityNetState.new(20u64, 9.0f32, 8.0f32, 7.0f32, 5u32)
+    s1.upsert(updated)
+    assert s1.len() == 3u64
+    assert_sorted(s1)
+    assert s1.snapshot_hash() != s2.snapshot_hash()
+
+    match s1.get(20u64) {
+        .Some(st) => {
+            assert st.x == 9.0f32
+            assert st.y == 8.0f32
+            assert st.z == 7.0f32
+            assert st.flags == 5u32
+        },
+        .None => assert false,
+    }
+    match s1.get(999u64) {
+        .Some(_) => assert false,
+        .None => {},
+    }
+}
+
+test "WorldNetSnapshot remove preserves order and handles missing" {
+    let s = WorldNetSnapshot.new(4u64)
+    assert !s.remove(1u64)
+
+    s.upsert(EntityNetState.new(10u64, 1.0f32, 0.0f32, 0.0f32, 0u32))
+    s.upsert(EntityNetState.new(20u64, 2.0f32, 0.0f32, 0.0f32, 0u32))
+    s.upsert(EntityNetState.new(30u64, 3.0f32, 0.0f32, 0.0f32, 0u32))
+    s.upsert(EntityNetState.new(40u64, 4.0f32, 0.0f32, 0.0f32, 0u32))
+
+    assert !s.remove(25u64)
+    assert s.remove(20u64)
+    assert s.len() == 3u64
+    assert_sorted(s)
+    assert s.entities[0].entity_raw == 10u64
+    assert s.entities[1].entity_raw == 30u64
+    assert s.entities[2].entity_raw == 40u64
+
+    assert s.remove(10u64)
+    assert s.remove(40u64)
+    assert s.len() == 1u64
+    assert s.entities[0].entity_raw == 30u64
+    assert s.remove(30u64)
+    assert s.len() == 0u64
+    assert !s.remove(30u64)
+}
+
+test "encode_delta skips unchanged entities and reports spawns updates removals" {
+    let base = WorldNetSnapshot.new(10u64)
+    base.upsert(EntityNetState.new(1u64, 0.0f32, 0.0f32, 0.0f32, 0u32))
+    base.upsert(EntityNetState.new(2u64, 5.0f32, 5.0f32, 5.0f32, 1u32))
+    base.upsert(EntityNetState.new(3u64, 1.0f32, 2.0f32, 3.0f32, 2u32))
+    base.upsert(EntityNetState.new(5u64, 9.0f32, 9.0f32, 9.0f32, 3u32))
+
+    let same_delta = encode_delta(base, base)
+    assert is_empty(same_delta)
+    assert changed_count(same_delta) == 0u64
+    assert same_delta.base_tick == 10u64
+    assert same_delta.target_tick == 10u64
+
+    let next = WorldNetSnapshot.new(11u64)
+    next.upsert(EntityNetState.new(1u64, 0.0f32, 0.0f32, 0.0f32, 0u32))
+    next.upsert(EntityNetState.new(3u64, 1.0f32, 2.0f32, 3.0f32, 9u32))
+    next.upsert(EntityNetState.new(4u64, 4.0f32, 4.0f32, 4.0f32, 0u32))
+    next.upsert(EntityNetState.new(5u64, 10.0f32, 9.0f32, 9.0f32, 3u32))
+    next.upsert(EntityNetState.new(8u64, -2.0f32, 1.0f32, 0.0f32, 4u32))
+
+    let delta = encode_delta(base, next)
+    assert !is_empty(delta)
+    assert delta.base_tick == 10u64
+    assert delta.target_tick == 11u64
+    assert delta.removed.len() == 1u64
+    assert delta.removed[0] == 2u64
+    assert delta.spawned_or_changed.len() == 4u64
+    assert delta.spawned_or_changed[0].entity_raw == 3u64
+    assert delta.spawned_or_changed[1].entity_raw == 4u64
+    assert delta.spawned_or_changed[2].entity_raw == 5u64
+    assert delta.spawned_or_changed[3].entity_raw == 8u64
+    assert changed_count(delta) == 5u64
+
+    let rebuilt = apply_delta(base, delta)
+    assert rebuilt.tick == next.tick
+    assert rebuilt.len() == next.len()
+    assert_sorted(rebuilt)
+    assert rebuilt.snapshot_hash() == next.snapshot_hash()
+
+    // Base snapshot remains untouched.
+    assert base.tick == 10u64
+    assert base.len() == 4u64
+}
+
+test "apply_delta handles tick-only delta missing removal and remove then upsert" {
+    let base = WorldNetSnapshot.new(2u64)
+    base.upsert(EntityNetState.new(10u64, 1.0f32, 2.0f32, 3.0f32, 1u32))
+
+    let tick_only = WorldNetSnapshot.new(3u64)
+    tick_only.upsert(EntityNetState.new(10u64, 1.0f32, 2.0f32, 3.0f32, 1u32))
+    let d_empty = encode_delta(base, tick_only)
+    assert is_empty(d_empty)
+    let r_empty = apply_delta(base, d_empty)
+    assert r_empty.tick == 3u64
+    assert r_empty.snapshot_hash() == tick_only.snapshot_hash()
+    assert r_empty.snapshot_hash() != base.snapshot_hash()
+
+    let removed = Vec.new<u64>()
+    removed.push(999u64)
+    removed.push(10u64)
+    let upserts = Vec.new<EntityNetState>()
+    upserts.push(EntityNetState.new(10u64, 7.0f32, 8.0f32, 9.0f32, 4u32))
+    let custom = DeltaPacket {
+        base_tick: 2u64,
+        target_tick: 5u64,
+        spawned_or_changed: upserts,
+        removed,
+    }
+    let applied = apply_delta(base, custom)
+    assert applied.tick == 5u64
+    assert applied.len() == 1u64
+    match applied.get(10u64) {
+        .Some(st) => {
+            assert st.x == 7.0f32
+            assert st.flags == 4u32
+        },
+        .None => assert false,
+    }
+}
+
+test "filter_by_interest_radius culls inside outside edge and invalid radius" {
+    let snap = WorldNetSnapshot.new(42u64)
+    snap.upsert(EntityNetState.new(1u64, 0.0f32, 0.0f32, 0.0f32, 0u32))
+    snap.upsert(EntityNetState.new(2u64, 3.0f32, 4.0f32, 0.0f32, 0u32))
+    snap.upsert(EntityNetState.new(3u64, 5.0f32, 0.0f32, 0.0f32, 0u32))
+    snap.upsert(EntityNetState.new(4u64, 5.01f32, 0.0f32, 0.0f32, 0u32))
+    snap.upsert(EntityNetState.new(5u64, 0.0f32, -3.0f32, 4.0f32, 0u32))
+
+    let filtered = filter_by_interest_radius(snap, 0.0f32, 0.0f32, 0.0f32, 5.0f32)
+    assert filtered.tick == 42u64
+    assert filtered.len() == 4u64
+    assert_sorted(filtered)
+    assert filtered.entities[0].entity_raw == 1u64
+    assert filtered.entities[1].entity_raw == 2u64
+    assert filtered.entities[2].entity_raw == 3u64
+    assert filtered.entities[3].entity_raw == 5u64
+
+    let zero_r = filter_by_interest_radius(snap, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    assert zero_r.len() == 1u64
+    assert zero_r.entities[0].entity_raw == 1u64
+
+    let neg_r = filter_by_interest_radius(snap, 0.0f32, 0.0f32, 0.0f32, -1.0f32)
+    assert neg_r.tick == 42u64
+    assert neg_r.len() == 0u64
+
+    let nan_r = filter_by_interest_radius(snap, 0.0f32, 0.0f32, 0.0f32, std.f32.NAN)
+    assert nan_r.tick == 42u64
+    assert nan_r.len() == 0u64
+}
+
+test "prop apply_delta of encode_delta matches next snapshot hash" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let base_tick = random.uint_span(0u64, 10000u64)
+    let tick_step = random.uint_span(0u64, 100u64)
+    let base = WorldNetSnapshot.new(base_tick)
+    let next = WorldNetSnapshot.new(base_tick + tick_step)
+
+    let base_count = random.uint_span(0u64, 24u64)
+    for i in 0u64..base_count {
+        let id = random.uint_span(1u64, 40u64)
+        let x = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let y = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let z = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let flags = random.uint_span(0u64, 255u64).to_u32()
+        let st = EntityNetState.new(id, x, y, z, flags)
+        base.upsert(st)
+        next.upsert(st)
+    }
+
+    // Mutate arbitrary subset of entities.
+    let mut_count = random.uint_span(0u64, 16u64)
+    for i in 0u64..mut_count {
+        let id = random.uint_span(1u64, 40u64)
+        let x = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let y = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let z = draw_f32_scaled(mut random, -1000, 1000, 0.25f32)
+        let flags = random.uint_span(0u64, 255u64).to_u32()
+        next.upsert(EntityNetState.new(id, x, y, z, flags))
+    }
+
+    // Remove arbitrary subset of entities.
+    let rem_count = random.uint_span(0u64, 12u64)
+    for i in 0u64..rem_count {
+        let id = random.uint_span(1u64, 40u64)
+        let _ = next.remove(id)
+    }
+
+    assert_sorted(base)
+    assert_sorted(next)
+
+    let delta = encode_delta(base, next)
+    let rebuilt = apply_delta(base, delta)
+    assert rebuilt.tick == next.tick
+    assert rebuilt.len() == next.len()
+    assert_sorted(rebuilt)
+    assert rebuilt.snapshot_hash() == next.snapshot_hash()
+
+    let idemp = encode_delta(next, next)
+    assert is_empty(idemp)
+    assert changed_count(idemp) == 0u64
+}
+
+test "prop filter_by_interest_radius preserves order and distance bound" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let snap = WorldNetSnapshot.new(random.uint_span(0u64, 500u64))
+    let count = random.uint_span(0u64, 24u64)
+    for i in 0u64..count {
+        let id = random.uint_span(1u64, 60u64)
+        let x = draw_f32_scaled(mut random, -200, 200, 0.5f32)
+        let y = draw_f32_scaled(mut random, -200, 200, 0.5f32)
+        let z = draw_f32_scaled(mut random, -200, 200, 0.5f32)
+        snap.upsert(EntityNetState.new(id, x, y, z, 0u32))
+    }
+
+    let cx = draw_f32_scaled(mut random, -100, 100, 0.5f32)
+    let cy = draw_f32_scaled(mut random, -100, 100, 0.5f32)
+    let cz = draw_f32_scaled(mut random, -100, 100, 0.5f32)
+    let radius = draw_f32_scaled(mut random, -50, 200, 0.5f32)
+
+    let filtered = filter_by_interest_radius(snap, cx, cy, cz, radius)
+    assert filtered.tick == snap.tick
+    assert_sorted(filtered)
+    if radius < 0.0f32 {
+        assert filtered.len() == 0u64
+        return
+    }
+    let r_sq = radius * radius
+    let n = filtered.len()
+    for i in 0u64..n {
+        let st = filtered.entities[i]
+        let dx = st.x - cx
+        let dy = st.y - cy
+        let dz = st.z - cz
+        assert dx * dx + dy * dy + dz * dz <= r_sq
+    }
+}

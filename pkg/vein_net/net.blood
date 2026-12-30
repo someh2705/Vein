@@ -1,0 +1,306 @@
+namespace vein_net
+
+priv const FNV_OFFSET_BASIS: u64 = 14695981039346656037u64
+priv const FNV_PRIME: u64 = 1099511628211u64
+priv const CANONICAL_NAN_BITS: u32 = 0x7fc00000u32
+
+/// Replicated spatial and flag state for a single entity.
+@derive(Copy, Show)
+pub struct EntityNetState {
+    pub entity_raw: u64,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub flags: u32,
+}
+
+/// Deterministic world snapshot with entities kept sorted ascending by `entity_raw`.
+pub struct WorldNetSnapshot {
+    pub tick: u64,
+    pub entities: Vec<EntityNetState>,
+}
+
+/// Transport-agnostic delta encoding transitions from `base_tick` to `target_tick`.
+pub struct DeltaPacket {
+    pub base_tick: u64,
+    pub target_tick: u64,
+    pub spawned_or_changed: Vec<EntityNetState>,
+    pub removed: Vec<u64>,
+}
+
+priv fn fnv1a_byte(h: u64, b: u8) -> u64 {
+    std.u64.wrapping_mul(h ^ b.to_u64(), FNV_PRIME)
+}
+
+priv fn fnv1a_u32_le(h: u64, v: u32) -> u64 {
+    let acc = fnv1a_byte(h, (v & 0xffu32).to_u8())
+    acc = fnv1a_byte(acc, ((v >> 8u32) & 0xffu32).to_u8())
+    acc = fnv1a_byte(acc, ((v >> 16u32) & 0xffu32).to_u8())
+    fnv1a_byte(acc, ((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn fnv1a_u64_le(h: u64, v: u64) -> u64 {
+    let acc = h
+    for shift in 0u64..8u64 {
+        let b = ((v >> (shift * 8u64)) & 0xffu64).to_u8()
+        acc = fnv1a_byte(acc, b)
+    }
+    acc
+}
+
+priv fn f32_canonical_bits(v: f32) -> u32 {
+    if std.f32.is_nan(v) {
+        CANONICAL_NAN_BITS
+    } else if v == 0.0f32 {
+        0u32
+    } else {
+        std.f32.to_bits(v)
+    }
+}
+
+priv fn f32_approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    if std.f32.is_nan(eps) || eps < 0.0f32 {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn entity_bits_eq(a: EntityNetState, b: EntityNetState) -> bool {
+    a.entity_raw == b.entity_raw
+        && a.flags == b.flags
+        && std.f32.to_bits(a.x) == std.f32.to_bits(b.x)
+        && std.f32.to_bits(a.y) == std.f32.to_bits(b.y)
+        && std.f32.to_bits(a.z) == std.f32.to_bits(b.z)
+}
+
+priv fn hash_entity_state(h: u64, st: EntityNetState) -> u64 {
+    let acc = fnv1a_u64_le(h, st.entity_raw)
+    acc = fnv1a_u32_le(acc, f32_canonical_bits(st.x))
+    acc = fnv1a_u32_le(acc, f32_canonical_bits(st.y))
+    acc = fnv1a_u32_le(acc, f32_canonical_bits(st.z))
+    fnv1a_u32_le(acc, st.flags)
+}
+
+priv fn find_entity_pos(entities: Vec<EntityNetState>, entity_raw: u64) -> (bool, u64) {
+    let lo = 0u64
+    let hi = entities.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let id = entities[mid].entity_raw
+        if id < entity_raw {
+            lo = mid + 1u64
+        } else if id > entity_raw {
+            hi = mid
+        } else {
+            return (true, mid)
+        }
+    }
+    (false, lo)
+}
+
+/// Constructs a new `EntityNetState`.
+pub fn EntityNetState.new(
+    entity_raw: u64,
+    x: f32,
+    y: f32,
+    z: f32,
+    flags: u32,
+) -> EntityNetState {
+    EntityNetState {
+        entity_raw,
+        x,
+        y,
+        z,
+        flags,
+    }
+}
+
+/// Returns `true` if `a` and `b` share `entity_raw` and `flags` and each position axis
+/// differs by at most `eps`. Returns `false` if `eps` is negative or NaN.
+pub fn EntityNetState.approx_eq(a: EntityNetState, b: EntityNetState, eps: f32) -> bool {
+    if a.entity_raw != b.entity_raw || a.flags != b.flags {
+        return false
+    }
+    f32_approx_eq(a.x, b.x, eps) && f32_approx_eq(a.y, b.y, eps) && f32_approx_eq(a.z, b.z, eps)
+}
+
+/// Computes a deterministic 64-bit FNV-1a hash of `st`.
+pub fn EntityNetState.state_hash(st: EntityNetState) -> u64 {
+    hash_entity_state(FNV_OFFSET_BASIS, st)
+}
+
+/// Constructs an empty `WorldNetSnapshot` at `tick`.
+pub fn WorldNetSnapshot.new(tick: u64) -> WorldNetSnapshot {
+    WorldNetSnapshot {
+        tick,
+        entities: Vec.new<EntityNetState>(),
+    }
+}
+
+/// Inserts or replaces `st` in `s`, maintaining ascending order by `entity_raw`.
+pub fn WorldNetSnapshot.upsert(mut s: WorldNetSnapshot, st: EntityNetState) {
+    let (found, idx) = find_entity_pos(s.entities, st.entity_raw)
+    if found {
+        s.entities[idx] = st
+        return
+    }
+    s.entities.push(st)
+    let cur = s.entities.len() - 1u64
+    while cur > idx {
+        let prev = cur - 1u64
+        let prev_st = s.entities[prev]
+        s.entities[cur] = prev_st
+        cur = prev
+    }
+    s.entities[idx] = st
+}
+
+/// Removes the entity with `entity_raw` from `s`, preserving sorted order.
+/// Returns `true` if the entity existed and was removed.
+pub fn WorldNetSnapshot.remove(mut s: WorldNetSnapshot, entity_raw: u64) -> bool {
+    let (found, idx) = find_entity_pos(s.entities, entity_raw)
+    if !found {
+        return false
+    }
+    let last = s.entities.len() - 1u64
+    let cur = idx
+    while cur < last {
+        let next = cur + 1u64
+        let next_st = s.entities[next]
+        s.entities[cur] = next_st
+        cur = next
+    }
+    let _ = try { s.entities.pop()? } catch { std.NotFound { .. } => return false }
+    true
+}
+
+/// Returns a copy of the state for `entity_raw`, or `.None` if absent.
+pub fn WorldNetSnapshot.get(s: WorldNetSnapshot, entity_raw: u64) -> Option<EntityNetState> {
+    let (found, idx) = find_entity_pos(s.entities, entity_raw)
+    if !found {
+        return .None
+    }
+    .Some(s.entities[idx])
+}
+
+/// Returns the number of entities stored in `s`.
+pub fn WorldNetSnapshot.len(s: WorldNetSnapshot) -> u64 {
+    s.entities.len()
+}
+
+/// Computes a deterministic 64-bit FNV-1a hash over `tick`, entity count,
+/// and all entity states in ascending `entity_raw` order.
+pub fn WorldNetSnapshot.snapshot_hash(s: WorldNetSnapshot) -> u64 {
+    let h = FNV_OFFSET_BASIS
+    h = fnv1a_u64_le(h, s.tick)
+    let count = s.entities.len()
+    h = fnv1a_u64_le(h, count)
+    for i in 0..count {
+        h = hash_entity_state(h, s.entities[i])
+    }
+    h
+}
+
+/// Encodes the minimal diff from `base` to `next`.
+///
+/// Both snapshots are expected to be sorted ascending by `entity_raw` (as maintained
+/// by `WorldNetSnapshot.upsert`). Unchanged entities are omitted.
+pub fn encode_delta(base: WorldNetSnapshot, next: WorldNetSnapshot) -> DeltaPacket {
+    let spawned_or_changed = Vec.new<EntityNetState>()
+    let removed = Vec.new<u64>()
+    let n = base.entities.len()
+    let m = next.entities.len()
+    let i = 0u64
+    let j = 0u64
+    while i < n && j < m {
+        let b = base.entities[i]
+        let nx = next.entities[j]
+        if b.entity_raw < nx.entity_raw {
+            removed.push(b.entity_raw)
+            i += 1u64
+        } else if b.entity_raw > nx.entity_raw {
+            spawned_or_changed.push(nx)
+            j += 1u64
+        } else {
+            if !entity_bits_eq(b, nx) {
+                spawned_or_changed.push(nx)
+            }
+            i += 1u64
+            j += 1u64
+        }
+    }
+    while i < n {
+        removed.push(base.entities[i].entity_raw)
+        i += 1u64
+    }
+    while j < m {
+        spawned_or_changed.push(next.entities[j])
+        j += 1u64
+    }
+    DeltaPacket {
+        base_tick: base.tick,
+        target_tick: next.tick,
+        spawned_or_changed,
+        removed,
+    }
+}
+
+/// Applies `delta` onto a copy of `base`, returning a sorted snapshot at `delta.target_tick`.
+pub fn apply_delta(base: WorldNetSnapshot, delta: DeltaPacket) -> WorldNetSnapshot {
+    let out = WorldNetSnapshot.new(delta.target_tick)
+    let base_len = base.entities.len()
+    for i in 0..base_len {
+        out.entities.push(base.entities[i])
+    }
+    let rem_len = delta.removed.len()
+    for i in 0..rem_len {
+        let _ = out.remove(delta.removed[i])
+    }
+    let chg_len = delta.spawned_or_changed.len()
+    for i in 0..chg_len {
+        out.upsert(delta.spawned_or_changed[i])
+    }
+    out
+}
+
+/// Returns `true` if `d` contains no spawns, updates, or removals.
+pub fn is_empty(d: DeltaPacket) -> bool {
+    d.spawned_or_changed.len() == 0u64 && d.removed.len() == 0u64
+}
+
+/// Returns the total number of spawned/changed and removed entity entries in `d`.
+pub fn changed_count(d: DeltaPacket) -> u64 {
+    d.spawned_or_changed.len() + d.removed.len()
+}
+
+/// Returns a new snapshot at `snap.tick` containing only entities whose squared
+/// Euclidean distance from `(cx, cy, cz)` is less than or equal to `radius * radius`.
+/// Negative or NaN `radius` returns an empty snapshot.
+pub fn filter_by_interest_radius(
+    snap: WorldNetSnapshot,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    radius: f32,
+) -> WorldNetSnapshot {
+    let out = WorldNetSnapshot.new(snap.tick)
+    if std.f32.is_nan(radius) || radius < 0.0f32 {
+        return out
+    }
+    let r_sq = radius * radius
+    let n = snap.entities.len()
+    for i in 0..n {
+        let st = snap.entities[i]
+        let dx = st.x - cx
+        let dy = st.y - cy
+        let dz = st.z - cz
+        let dist_sq = dx * dx + dy * dy + dz * dz
+        if dist_sq <= r_sq {
+            out.entities.push(st)
+        }
+    }
+    out
+}

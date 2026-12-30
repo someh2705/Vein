@@ -1,0 +1,11 @@
+/// vein_net: Pure transport-agnostic delta state sync, snapshots, and spatial interest filtering.
+Package {
+    name: "vein_net"
+    version: "1.19.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+    ]
+}
