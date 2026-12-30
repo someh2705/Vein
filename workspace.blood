@@ -8,6 +8,9 @@ Workspace {
         "pkg/vein_inspect",
         "pkg/vein_physics",
         "pkg/vein_render",
+        "pkg/vein_ui",
+        "pkg/vein_audio",
+        "pkg/vein_playtest",
         "examples/orbit_sim",
     ]
     toolchain: "0.0.28"

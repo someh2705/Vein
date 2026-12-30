@@ -1,0 +1,452 @@
+namespace vein_audio
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn draw_f32_scaled(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    let raw = t.int_span(lo, hi)
+    raw.to_f32() * scale
+}
+
+test "version returns 0.8.0" {
+    assert version() == "0.8.0"
+}
+
+test "bus gain multiplication and defaults" {
+    let m = AudioMixer.new()
+    assert approx_f32(m.effective_bus_gain(.Master), 1.0f32, 0.0f32)
+    assert approx_f32(m.effective_bus_gain(.Sfx), 1.0f32, 0.0f32)
+    assert approx_f32(m.effective_bus_gain(.Music), 1.0f32, 0.0f32)
+    assert approx_f32(m.effective_bus_gain(.Ui), 1.0f32, 0.0f32)
+
+    m.set_bus_volume(.Master, 0.5f32) catch { _ => assert false }
+    m.set_bus_volume(.Sfx, 0.4f32) catch { _ => assert false }
+    m.set_bus_volume(.Music, 0.8f32) catch { _ => assert false }
+    m.set_bus_volume(.Ui, 0.25f32) catch { _ => assert false }
+
+    assert approx_f32(m.effective_bus_gain(.Master), 0.5f32, 1.0e-6f32)
+    assert approx_f32(m.effective_bus_gain(.Sfx), 0.2f32, 1.0e-6f32)
+    assert approx_f32(m.effective_bus_gain(.Music), 0.4f32, 1.0e-6f32)
+    assert approx_f32(m.effective_bus_gain(.Ui), 0.125f32, 1.0e-6f32)
+}
+
+test "master mute and bus mute produce silence" {
+    let sr = 4000u32
+    let clip = SoundClip { id: 1u32, freq_hz: 400.0f32, duration_ms: 50u32, waveform: .Square }
+
+    let m_master = AudioMixer.new()
+    m_master.set_bus_muted(.Master, true)
+    assert approx_f32(m_master.effective_bus_gain(.Master), 0.0f32, 0.0f32)
+    assert approx_f32(m_master.effective_bus_gain(.Sfx), 0.0f32, 0.0f32)
+    m_master.play_clip(clip, .Sfx, 1.0f32, 1.0f32, sr) catch { _ => assert false }
+    let p_master = render_samples(mut m_master, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert p_master.silent
+    assert p_master.peak_amplitude == 0.0f32
+    assert p_master.rms == 0.0f32
+    assert p_master.clipped_count == 0u32
+
+    let m_sfx = AudioMixer.new()
+    m_sfx.set_bus_muted(.Sfx, true)
+    assert approx_f32(m_sfx.effective_bus_gain(.Sfx), 0.0f32, 0.0f32)
+    assert approx_f32(m_sfx.effective_bus_gain(.Music), 1.0f32, 0.0f32)
+    m_sfx.play_clip(clip, .Sfx, 1.0f32, 1.0f32, sr) catch { _ => assert false }
+    let p_sfx = render_samples(mut m_sfx, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert p_sfx.silent
+    assert p_sfx.peak_amplitude == 0.0f32
+
+    m_sfx.play_clip(clip, .Music, 0.5f32, 0.5f32, sr) catch { _ => assert false }
+    let p_music = render_samples(mut m_sfx, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !p_music.silent
+    assert approx_f32(p_music.peak_amplitude, 0.5f32, 1.0e-5f32)
+}
+
+test "spatial distance falloff and stereo panning" {
+    let (cl, cr) = compute_spatial_gain(0.0f32, 0.0f32, 0.0f32, 0.0f32, 100.0f32)
+    assert approx_f32(cl, 1.0f32, 1.0e-6f32)
+    assert approx_f32(cr, 1.0f32, 1.0e-6f32)
+
+    let (ml, mr) = compute_spatial_gain(0.0f32, 0.0f32, 0.0f32, 50.0f32, 100.0f32)
+    assert approx_f32(ml, 0.5f32, 1.0e-6f32)
+    assert approx_f32(mr, 0.5f32, 1.0e-6f32)
+
+    let (rl, rr) = compute_spatial_gain(0.0f32, 0.0f32, 50.0f32, 0.0f32, 100.0f32)
+    assert rr > rl
+    assert approx_f32(rl, 0.25f32, 1.0e-6f32)
+    assert approx_f32(rr, 0.5f32, 1.0e-6f32)
+
+    let (ll, lr) = compute_spatial_gain(0.0f32, 0.0f32, -50.0f32, 0.0f32, 100.0f32)
+    assert ll > lr
+    assert approx_f32(ll, 0.5f32, 1.0e-6f32)
+    assert approx_f32(lr, 0.25f32, 1.0e-6f32)
+
+    let (fl, fr) = compute_spatial_gain(0.0f32, 0.0f32, 120.0f32, 0.0f32, 100.0f32)
+    assert fl == 0.0f32
+    assert fr == 0.0f32
+
+    let (zl, zr) = compute_spatial_gain(0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32)
+    assert zl == 0.0f32
+    assert zr == 0.0f32
+
+    let (nl, nr) = compute_spatial_gain(0.0f32, 0.0f32, std.f32.NAN, 0.0f32, 100.0f32)
+    assert nl == 0.0f32
+    assert nr == 0.0f32
+}
+
+test "play_spatial pans audio toward right ear" {
+    let sr = 4000u32
+    let clip = SoundClip { id: 2u32, freq_hz: 250.0f32, duration_ms: 50u32, waveform: .Square }
+    let m = AudioMixer.new()
+    m.play_spatial(clip, .Sfx, 0.0f32, 0.0f32, 50.0f32, 0.0f32, 100.0f32, sr) catch {
+        _ => assert false
+    }
+    let probe = render_samples(mut m, sr, 16u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !probe.silent
+    assert approx_f32(std.f32.abs(probe.samples_interleaved[0]), 0.25f32, 1.0e-6f32)
+    assert approx_f32(std.f32.abs(probe.samples_interleaved[1]), 0.5f32, 1.0e-6f32)
+    assert approx_f32(probe.peak_amplitude, 0.5f32, 1.0e-6f32)
+}
+
+test "sine square triangle waveform peaks and clipping detection" {
+    let sr = 4000u32
+    let frames = 40u32
+
+    // Sine at 400 Hz => 10 samples/cycle; exact peak near 1.0, RMS near 1/sqrt(2).
+    let m_sin = AudioMixer.new()
+    let sin_clip = SoundClip { id: 10u32, freq_hz: 100.0f32, duration_ms: 20u32, waveform: .Sine }
+    m_sin.play_clip(sin_clip, .Sfx, 0.8f32, 0.8f32, sr) catch { _ => assert false }
+    let p_sin = render_samples(mut m_sin, sr, frames) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !p_sin.silent
+    assert approx_f32(p_sin.peak_amplitude, 0.8f32, 1.0e-4f32)
+    assert approx_f32(p_sin.rms, 0.8f32 * 0.70710677f32, 1.0e-3f32)
+    assert p_sin.clipped_count == 0u32
+
+    // Square at 100 Hz => constant magnitude 0.6.
+    let m_sq = AudioMixer.new()
+    let sq_clip = SoundClip { id: 11u32, freq_hz: 100.0f32, duration_ms: 20u32, waveform: .Square }
+    m_sq.play_clip(sq_clip, .Sfx, 0.6f32, 0.6f32, sr) catch { _ => assert false }
+    let p_sq = render_samples(mut m_sq, sr, frames) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !p_sq.silent
+    assert approx_f32(p_sq.peak_amplitude, 0.6f32, 1.0e-6f32)
+    assert approx_f32(p_sq.rms, 0.6f32, 1.0e-5f32)
+    assert p_sq.clipped_count == 0u32
+
+    // Triangle at 100 Hz => peak hits 1.0 (scaled to 0.7), RMS near 0.7/sqrt(3).
+    let m_tri = AudioMixer.new()
+    let tri_clip = SoundClip {
+        id: 12u32,
+        freq_hz: 100.0f32,
+        duration_ms: 20u32,
+        waveform: .Triangle,
+    }
+    m_tri.play_clip(tri_clip, .Sfx, 0.7f32, 0.7f32, sr) catch { _ => assert false }
+    let p_tri = render_samples(mut m_tri, sr, frames) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !p_tri.silent
+    assert approx_f32(p_tri.peak_amplitude, 0.7f32, 1.0e-5f32)
+    assert approx_f32(p_tri.rms, 0.7f32 * 0.57735027f32, 2.0e-2f32)
+    assert p_tri.clipped_count == 0u32
+
+    // Clipping: two square voices summing to 1.4 > 1.0.
+    let m_clip = AudioMixer.new()
+    m_clip.play_clip(sq_clip, .Sfx, 0.7f32, 0.7f32, sr) catch { _ => assert false }
+    m_clip.play_clip(sq_clip, .Ui, 0.7f32, 0.7f32, sr) catch { _ => assert false }
+    let p_clip = render_samples(mut m_clip, sr, frames) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert approx_f32(p_clip.peak_amplitude, 1.4f32, 1.0e-5f32)
+    assert p_clip.clipped_count == frames * 2u32
+}
+
+test "voice expiration and clear_voices" {
+    let sr = 1000u32
+    let short_clip = SoundClip {
+        id: 20u32,
+        freq_hz: 250.0f32,
+        duration_ms: 10u32,
+        waveform: .Square,
+    }
+    let long_clip = SoundClip {
+        id: 21u32,
+        freq_hz: 125.0f32,
+        duration_ms: 30u32,
+        waveform: .Triangle,
+    }
+    let m = AudioMixer.new()
+    m.play_clip(short_clip, .Sfx, 0.5f32, 0.5f32, sr) catch { _ => assert false }
+    m.play_clip(long_clip, .Music, 0.5f32, 0.5f32, sr) catch { _ => assert false }
+    assert m.active_voice_count() == 2u64
+
+    let p1 = render_samples(mut m, sr, 10u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !p1.silent
+    assert m.active_voice_count() == 1u64
+
+    let p2 = render_samples(mut m, sr, 20u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert !p2.silent
+    assert m.active_voice_count() == 0u64
+
+    let p3 = render_samples(mut m, sr, 10u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert p3.silent
+    assert p3.peak_amplitude == 0.0f32
+
+    m.play_clip(long_clip, .Ui, 0.5f32, 0.5f32, sr) catch { _ => assert false }
+    assert m.active_voice_count() == 1u64
+    m.clear_voices()
+    assert m.active_voice_count() == 0u64
+}
+
+test "invalid sample rate and negative volume errors" {
+    let m = AudioMixer.new()
+    let clip = SoundClip { id: 30u32, freq_hz: 440.0f32, duration_ms: 10u32, waveform: .Sine }
+
+    let bad_vol = false
+    m.set_bus_volume(.Sfx, -0.1f32) catch {
+        AudioError.NegativeVolume => {
+            bad_vol = true
+        }
+        AudioError.InvalidSampleRate => {
+            assert false
+        }
+    }
+    assert bad_vol
+
+    let nan_vol = false
+    m.set_bus_volume(.Music, std.f32.NAN) catch {
+        AudioError.NegativeVolume => {
+            nan_vol = true
+        }
+        AudioError.InvalidSampleRate => {
+            assert false
+        }
+    }
+    assert nan_vol
+
+    let inf_vol = false
+    m.set_bus_volume(.Ui, std.f32.INFINITY) catch {
+        AudioError.NegativeVolume => {
+            inf_vol = true
+        }
+        AudioError.InvalidSampleRate => {
+            assert false
+        }
+    }
+    assert inf_vol
+
+    let bad_gain = false
+    m.play_clip(clip, .Sfx, -0.5f32, 0.5f32, 48000u32) catch {
+        AudioError.NegativeVolume => {
+            bad_gain = true
+        }
+        AudioError.InvalidSampleRate => {
+            assert false
+        }
+    }
+    assert bad_gain
+
+    let bad_sr_play = false
+    m.play_clip(clip, .Sfx, 0.5f32, 0.5f32, 0u32) catch {
+        AudioError.InvalidSampleRate => {
+            bad_sr_play = true
+        }
+        AudioError.NegativeVolume => {
+            assert false
+        }
+    }
+    assert bad_sr_play
+
+    let bad_sr_spatial = false
+    m.play_spatial(clip, .Sfx, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 10.0f32, 0u32) catch {
+        AudioError.InvalidSampleRate => {
+            bad_sr_spatial = true
+        }
+        AudioError.NegativeVolume => {
+            assert false
+        }
+    }
+    assert bad_sr_spatial
+
+    let bad_sr_render = false
+    let _ = render_samples(mut m, 0u32, 16u32) catch {
+        AudioError.InvalidSampleRate => {
+            bad_sr_render = true
+            PcmProbe {
+                samples_interleaved: Vec.new<f32>(),
+                frames: 0u32,
+                peak_amplitude: 0.0f32,
+                rms: 0.0f32,
+                clipped_count: 0u32,
+                silent: true,
+                hash: 0u64,
+            }
+        }
+        AudioError.NegativeVolume => {
+            assert false
+            PcmProbe {
+                samples_interleaved: Vec.new<f32>(),
+                frames: 0u32,
+                peak_amplitude: 0.0f32,
+                rms: 0.0f32,
+                clipped_count: 0u32,
+                silent: true,
+                hash: 0u64,
+            }
+        }
+    }
+    assert bad_sr_render
+}
+
+test "render_samples produces deterministic fnv1a hash" {
+    let sr = 8000u32
+    let clip_a = SoundClip { id: 40u32, freq_hz: 440.0f32, duration_ms: 25u32, waveform: .Sine }
+    let clip_b = SoundClip { id: 41u32, freq_hz: 220.0f32, duration_ms: 25u32, waveform: .Triangle }
+
+    let m1 = AudioMixer.new()
+    m1.set_bus_volume(.Master, 0.75f32) catch { _ => assert false }
+    m1.play_clip(clip_a, .Sfx, 0.6f32, 0.4f32, sr) catch { _ => assert false }
+    m1.play_clip(clip_b, .Music, 0.3f32, 0.5f32, sr) catch { _ => assert false }
+    let p1 = render_samples(mut m1, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    let m2 = AudioMixer.new()
+    m2.set_bus_volume(.Master, 0.75f32) catch { _ => assert false }
+    m2.play_clip(clip_a, .Sfx, 0.6f32, 0.4f32, sr) catch { _ => assert false }
+    m2.play_clip(clip_b, .Music, 0.3f32, 0.5f32, sr) catch { _ => assert false }
+    let p2 = render_samples(mut m2, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    assert p1.hash == p2.hash
+    assert p1.samples_interleaved.len() == 128u64
+
+    let m3 = AudioMixer.new()
+    m3.set_bus_volume(.Master, 0.5f32) catch { _ => assert false }
+    m3.play_clip(clip_a, .Sfx, 0.6f32, 0.4f32, sr) catch { _ => assert false }
+    m3.play_clip(clip_b, .Music, 0.3f32, 0.5f32, sr) catch { _ => assert false }
+    let p3 = render_samples(mut m3, sr, 64u32) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert p1.hash != p3.hash
+}
+
+test "prop compute_spatial_gain stays within unit interval" (seed: u64, mut random: std.Tape) {
+    let lx = draw_f32_scaled(mut random, -10000, 10000, 0.1f32)
+    let ly = draw_f32_scaled(mut random, -10000, 10000, 0.1f32)
+    let sx = draw_f32_scaled(mut random, -10000, 10000, 0.1f32)
+    let sy = draw_f32_scaled(mut random, -10000, 10000, 0.1f32)
+    let max_dist = draw_f32_scaled(mut random, -500, 2000, 0.25f32)
+
+    let (gl, gr) = compute_spatial_gain(lx, ly, sx, sy, max_dist)
+    assert std.f32.is_finite(gl)
+    assert std.f32.is_finite(gr)
+    assert gl >= 0.0f32 && gl <= 1.0f32
+    assert gr >= 0.0f32 && gr <= 1.0f32
+
+    if max_dist <= 0.0f32 {
+        assert gl == 0.0f32 && gr == 0.0f32
+    }
+}
+
+test "prop render_samples probe metrics remain finite and consistent" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let m = AudioMixer.new()
+    let master_vol = draw_f32_scaled(mut random, 0, 20, 0.1f32)
+    m.set_bus_volume(.Master, master_vol) catch { _ => assert false }
+
+    let voices = random.uint_span(0, 4)
+    let sr = 4000u32
+    for v in 0..voices {
+        let wf_tag = random.uint_span(0, 2)
+        let wf = if wf_tag == 0u64 {
+            Waveform.Sine
+        } else if wf_tag == 1u64 {
+            Waveform.Square
+        } else {
+            Waveform.Triangle
+        }
+        let freq = draw_f32_scaled(mut random, 50, 1000, 1.0f32)
+        let dur_ms = random.uint_span(1, 40).to_u32()
+        let gl = draw_f32_scaled(mut random, 0, 15, 0.1f32)
+        let gr = draw_f32_scaled(mut random, 0, 15, 0.1f32)
+        let clip = SoundClip { id: v.to_u32(), freq_hz: freq, duration_ms: dur_ms, waveform: wf }
+        m.play_clip(clip, .Sfx, gl, gr, sr) catch { _ => assert false }
+    }
+
+    let frames = random.uint_span(0, 48).to_u32()
+    let probe = render_samples(mut m, sr, frames) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert probe.frames == frames
+    assert probe.samples_interleaved.len() == frames.to_u64() * 2u64
+    assert std.f32.is_finite(probe.peak_amplitude)
+    assert std.f32.is_finite(probe.rms)
+    assert probe.peak_amplitude >= 0.0f32
+    assert probe.rms >= 0.0f32
+    assert probe.silent == (probe.peak_amplitude < 0.0001f32)
+}

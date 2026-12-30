@@ -1,0 +1,4 @@
+namespace vein_audio
+
+/// Version string for vein_audio.
+pub fn version() -> str { "0.8.0" }

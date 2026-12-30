@@ -1,0 +1,397 @@
+namespace vein_ui
+
+/// Main-axis layout direction for a UI container node.
+@derive(Copy, Eq, Show)
+pub enum UiDirection {
+    Row,
+    Column,
+}
+
+/// Axis-aligned rectangle in screen-space pixel coordinates.
+@derive(Copy, Show)
+pub struct UiRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Returns the right edge (`x + w`) of `r`.
+pub fn UiRect.right(r: UiRect) -> f32 {
+    r.x + r.w
+}
+
+/// Returns the bottom edge (`y + h`) of `r`.
+pub fn UiRect.bottom(r: UiRect) -> f32 {
+    r.y + r.h
+}
+
+/// Returns `true` if `(px, py)` lies within `r` (requires positive width and height).
+pub fn UiRect.contains(r: UiRect, px: f32, py: f32) -> bool {
+    r.w > 0.0f32 && r.h > 0.0f32 && px >= r.x && px <= r.right() && py >= r.y && py <= r.bottom()
+}
+
+/// Returns `true` if `a` and `b` have a positive-area intersection.
+pub fn UiRect.intersects(a: UiRect, b: UiRect) -> bool {
+    a.w > 0.0f32 && a.h > 0.0f32 && b.w > 0.0f32 && b.h > 0.0f32 && a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+/// Flat layout node stored inside a `std.SlotMap<UiNode>` (Zero-RC key links).
+pub struct UiNode {
+    pub id: u64,
+    pub label: str,
+    pub direction: UiDirection,
+    pub width: f32,
+    pub height: f32,
+    pub padding: f32,
+    pub gap: f32,
+    pub flex_grow: f32,
+    pub parent: Option<std.SlotMap.Key<UiNode>>,
+    pub children: Vec<std.SlotMap.Key<UiNode>>,
+}
+
+/// Arena-backed UI layout tree using generational `std.SlotMap.Key<UiNode>` links.
+pub struct UiTree {
+    priv nodes: std.SlotMap<UiNode>,
+}
+
+/// Creates an empty `UiTree`.
+pub fn UiTree.new() -> UiTree {
+    UiTree { nodes: std.SlotMap.new<UiNode>() }
+}
+
+/// Inserts a root node into `tree` and returns its generational key.
+pub fn UiTree.add_root(
+    mut tree: UiTree,
+    node_id: u64,
+    label: str,
+    direction: UiDirection,
+    width: f32,
+    height: f32,
+    padding: f32,
+    gap: f32,
+    flex_grow: f32,
+) -> std.SlotMap.Key<UiNode> {
+    let node = UiNode {
+        id: node_id,
+        label: label.clone(),
+        direction,
+        width,
+        height,
+        padding,
+        gap,
+        flex_grow,
+        parent: .None,
+        children: Vec.new<std.SlotMap.Key<UiNode>>(),
+    }
+    tree.nodes.insert(move node)
+}
+
+/// Inserts a child under `parent_key`. Returns `None` if `parent_key` is not live.
+pub fn UiTree.add_child(
+    mut tree: UiTree,
+    parent_key: std.SlotMap.Key<UiNode>,
+    node_id: u64,
+    label: str,
+    direction: UiDirection,
+    width: f32,
+    height: f32,
+    padding: f32,
+    gap: f32,
+    flex_grow: f32,
+) -> Option<std.SlotMap.Key<UiNode>> {
+    if !tree.nodes.contains(parent_key) {
+        return .None
+    }
+    let child = UiNode {
+        id: node_id,
+        label: label.clone(),
+        direction,
+        width,
+        height,
+        padding,
+        gap,
+        flex_grow,
+        parent: .Some(parent_key),
+        children: Vec.new<std.SlotMap.Key<UiNode>>(),
+    }
+    let child_key = tree.nodes.insert(move child)
+    try {
+        tree.nodes.update(parent_key, { mut parent =>
+            parent.children.push(child_key)
+        })?
+    } catch {
+        NotFound => return .None,
+    }
+    .Some(child_key)
+}
+
+/// Borrows the node referenced by `key` if it is still live.
+pub fn UiTree.get_view(tree: UiTree, key: std.SlotMap.Key<UiNode>) -> Option<view UiNode> {
+    tree.nodes.get_view(key)
+}
+
+/// Returns the number of live nodes in `tree`.
+pub fn UiTree.len(tree: UiTree) -> u64 {
+    tree.nodes.len()
+}
+
+/// Returns `true` if `tree` contains no live nodes.
+pub fn UiTree.is_empty(tree: UiTree) -> bool {
+    tree.nodes.is_empty()
+}
+
+/// Removes `key`, detaches it from its parent, and removes all live descendants iteratively.
+pub fn UiTree.remove(mut tree: UiTree, key: std.SlotMap.Key<UiNode>) -> Option<UiNode> {
+    let parent_opt = match tree.nodes.get_view(key) {
+        .Some(v) => v.parent,
+        .None => return .None,
+    }
+    let _parent_missing = match parent_opt {
+        .Some(pk) => {
+            try {
+                tree.nodes.update(pk, { mut parent =>
+                    let kept = Vec.with_capacity<std.SlotMap.Key<UiNode>>(parent.children.len())
+                    for existing in parent.children.view_of() {
+                        if existing != key {
+                            kept.push(existing)
+                        }
+                    }
+                    parent.children = kept
+                })?
+                false
+            } catch {
+                NotFound => true,
+            }
+        },
+        .None => false,
+    }
+    let .Some(removed) = tree.nodes.remove(key) else { return .None }
+    let stack = Vec.new<std.SlotMap.Key<UiNode>>()
+    for ck in removed.children.view_of() {
+        stack.push(ck)
+    }
+    while !stack.is_empty() {
+        let dk = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        match tree.nodes.remove(dk) {
+            .Some(dnode) => {
+                for sub in dnode.children.view_of() {
+                    stack.push(sub)
+                }
+            },
+            .None => {},
+        }
+    }
+    .Some(removed)
+}
+
+/// Placed layout record for a single node in a computed `UiLayout`.
+pub struct UiPlacedNode {
+    pub node_id: u64,
+    pub depth: u32,
+    pub parent_id: Option<u64>,
+    pub rect: UiRect,
+    pub label: str,
+}
+
+/// Computed flat layout result for a UI tree inside a viewport.
+pub struct UiLayout {
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+    pub nodes: Vec<UiPlacedNode>,
+}
+
+@derive(Copy)
+priv struct LayoutWorkItem {
+    key: std.SlotMap.Key<UiNode>,
+    depth: u32,
+    parent_id: Option<u64>,
+    rect: UiRect,
+}
+
+@derive(Copy)
+priv struct ChildMeasure {
+    key: std.SlotMap.Key<UiNode>,
+    basis: f32,
+    fixed_cross: f32,
+    grow: f32,
+}
+
+priv fn clamp_nonneg(v: f32) -> f32 {
+    if v > 0.0f32 { v } else { 0.0f32 }
+}
+
+/// Computes Row/Column flex layout with padding, gap, and `flex_grow` distribution.
+///
+/// Negative remaining space is clamped to `0.0`. Traversal is iterative pre-order DFS.
+pub fn compute_layout(
+    tree: UiTree,
+    root: std.SlotMap.Key<UiNode>,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> UiLayout {
+    let placed = Vec.new<UiPlacedNode>()
+    let .Some(root_view) = tree.nodes.get_view(root) else {
+        return UiLayout { viewport_w, viewport_h, nodes: placed }
+    }
+    let root_w = if root_view.width > 0.0f32 { root_view.width } else { clamp_nonneg(viewport_w) }
+    let root_h = if root_view.height > 0.0f32 { root_view.height } else { clamp_nonneg(viewport_h) }
+    let root_rect = UiRect { x: 0.0f32, y: 0.0f32, w: root_w, h: root_h }
+
+    let stack = Vec.new<LayoutWorkItem>()
+    let measures = Vec.new<ChildMeasure>()
+    let child_items = Vec.new<LayoutWorkItem>()
+    stack.push(LayoutWorkItem {
+        key: root,
+        depth: 0u32,
+        parent_id: .None,
+        rect: root_rect,
+    })
+
+    while !stack.is_empty() {
+        let item = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        let .Some(node) = tree.nodes.get_view(item.key) else { continue }
+
+        let node_id = node.id
+        let dir = node.direction
+        let pad = clamp_nonneg(node.padding)
+        let gap = clamp_nonneg(node.gap)
+        let label = node.label.clone()
+
+        placed.push(UiPlacedNode {
+            node_id,
+            depth: item.depth,
+            parent_id: item.parent_id,
+            rect: item.rect,
+            label,
+        })
+
+        measures.clear()
+        let used_main = 0.0f32
+        let total_flex = 0.0f32
+        let auto_count: u64 = 0u64
+
+        for ck in node.children.view_of() {
+            match tree.nodes.get_view(ck) {
+                .Some(child) => {
+                    let raw_main = match dir {
+                        .Row => child.width,
+                        .Column => child.height,
+                    }
+                    let raw_cross = match dir {
+                        .Row => child.height,
+                        .Column => child.width,
+                    }
+                    let basis = clamp_nonneg(raw_main)
+                    let fixed_cross = clamp_nonneg(raw_cross)
+                    let grow = clamp_nonneg(child.flex_grow)
+                    used_main = used_main + basis
+                    total_flex = total_flex + grow
+                    if basis == 0.0f32 && grow == 0.0f32 {
+                        auto_count = auto_count + 1u64
+                    }
+                    measures.push(ChildMeasure {
+                        key: ck,
+                        basis,
+                        fixed_cross,
+                        grow,
+                    })
+                },
+                .None => {},
+            }
+        }
+
+        let n = measures.len()
+        if n == 0u64 {
+            continue
+        }
+
+        let inner_x = item.rect.x + pad
+        let inner_y = item.rect.y + pad
+        let inner_w = clamp_nonneg(item.rect.w - 2.0f32 * pad)
+        let inner_h = clamp_nonneg(item.rect.h - 2.0f32 * pad)
+        let main_avail = match dir {
+            .Row => inner_w,
+            .Column => inner_h,
+        }
+        let cross_avail = match dir {
+            .Row => inner_h,
+            .Column => inner_w,
+        }
+        let total_gap = if n > 1u64 { gap * (n - 1u64).to_f32() } else { 0.0f32 }
+        let remaining = clamp_nonneg(main_avail - used_main - total_gap)
+
+        child_items.clear()
+        let cursor = match dir {
+            .Row => inner_x,
+            .Column => inner_y,
+        }
+        let child_depth = item.depth + 1u32
+        for m in measures.view_of() {
+            let child_main = if total_flex > 0.0f32 {
+                m.basis + remaining * (m.grow / total_flex)
+            } else if m.basis == 0.0f32 && auto_count > 0u64 {
+                remaining / auto_count.to_f32()
+            } else {
+                m.basis
+            }
+            let child_cross = if m.fixed_cross > 0.0f32 {
+                m.fixed_cross
+            } else {
+                cross_avail
+            }
+            let child_rect = match dir {
+                .Row => UiRect { x: cursor, y: inner_y, w: child_main, h: child_cross },
+                .Column => UiRect { x: inner_x, y: cursor, w: child_cross, h: child_main },
+            }
+            cursor = cursor + child_main + gap
+            child_items.push(LayoutWorkItem {
+                key: m.key,
+                depth: child_depth,
+                parent_id: .Some(node_id),
+                rect: child_rect,
+            })
+        }
+
+        // Pop in reverse so the DFS stack visits children in declaration order.
+        while !child_items.is_empty() {
+            let ci = try { child_items.pop()? } catch { std.NotFound { .. } => break }
+            stack.push(move ci)
+        }
+    }
+
+    UiLayout { viewport_w, viewport_h, nodes: placed }
+}
+
+/// Returns the placed rectangle for `node_id`, or `None` if absent from `layout`.
+pub fn rect_of(layout: UiLayout, node_id: u64) -> Option<UiRect> {
+    for n in layout.nodes.view_of() {
+        if n.node_id == node_id {
+            return .Some(n.rect)
+        }
+    }
+    .None
+}
+
+/// Returns the deepest (and on equal depth, topmost/later) node ID containing `(px, py)`.
+pub fn hit_test(layout: UiLayout, px: f32, py: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_depth: u32 = 0u32
+    for n in layout.nodes.view_of() {
+        if n.rect.contains(px, py) {
+            match best {
+                .None => {
+                    best = .Some(n.node_id)
+                    best_depth = n.depth
+                },
+                .Some(_) => {
+                    if n.depth >= best_depth {
+                        best = .Some(n.node_id)
+                        best_depth = n.depth
+                    }
+                },
+            }
+        }
+    }
+    best
+}

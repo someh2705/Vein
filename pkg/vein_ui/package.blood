@@ -1,0 +1,11 @@
+/// vein_ui: Pure declarative layout tree, hit-testing, and automated layout audit (Zero-RC SlotMap).
+Package {
+    name: "vein_ui"
+    version: "0.8.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+    ]
+}

@@ -1,0 +1,427 @@
+namespace vein_playtest
+
+priv fn cursor_bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+priv fn assert_valid_json_object(json: str) {
+    let buf = cursor_bytes(json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    let kind = try { cur.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Null
+    } }
+    assert kind == .Object
+    try { cur.skip_value()? } catch { std.json.Bad { .. } => {
+        assert false
+    } }
+    assert cur.at_end()
+}
+
+priv fn must_field(c: std.json.Cursor, key: str) -> std.json.Cursor {
+    try { c.field(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        c
+    } }
+}
+
+priv fn must_opt_bool(c: std.json.Cursor, key: str) -> Option<bool> {
+    try { c.opt_bool(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn must_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    try { c.opt_u64(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn must_opt_str(c: std.json.Cursor, key: str) -> Option<str> {
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn must_next_elem(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    try { c.next_elem()? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+}
+
+priv fn must_kind(c: std.json.Cursor) -> std.json.Kind {
+    try { c.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Bool
+    } }
+}
+
+priv fn sample_body(entity_raw: u64, x: f32, y: f32, layer_mask: u32) -> vein_physics.PhysicsBody {
+    vein_physics.PhysicsBody {
+        entity_raw,
+        x,
+        y,
+        collider: .Circle { radius: 1.0f32 },
+        layer_mask,
+    }
+}
+
+test "version string" {
+    assert version() == "0.8.0"
+}
+
+test "count_script_ticks sums WaitTicks and ignores other actions" {
+    let s = PlaytestScenario.new("ticks", 7u64)
+        .with_action(.WaitTicks(5u32))
+        .with_action(.MoveInput { dx: 1.0f32, dy: -0.5f32 })
+        .with_action(.Checkpoint)
+        .with_action(.WaitTicks(12u32))
+        .with_action(.PointerClick { x: 10.0f32, y: 20.0f32 })
+        .with_action(.KeyPress(32u32))
+        .with_action(.Rollback)
+        .with_action(.WaitTicks(3u32))
+    assert count_script_ticks(s) == 20u64
+
+    let empty = PlaytestScenario.new("empty", 0u64)
+    assert count_script_ticks(empty) == 0u64
+}
+
+test "evaluate_scenario passing scenario meets all expectations" {
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    bodies.push(sample_body(10u64, 5.0f32, 0.0f32, 1u32))
+    bodies.push(sample_body(20u64, 2.0f32, 3.0f32, 2u32))
+
+    let scenario = PlaytestScenario.new("happy_path", 42u64)
+        .with_action(.WaitTicks(10u32))
+        .with_action(.MoveInput { dx: 1.0f32, dy: 0.0f32 })
+        .with_expect(.EntityCountAtLeast(3u64))
+        .with_expect(.NoHierarchyCycles)
+        .with_expect(.UiAuditClean)
+        .with_expect(.RaycastHits {
+            ox: 0.0f32,
+            oy: 0.0f32,
+            dx: 1.0f32,
+            dy: 0.0f32,
+            max_dist: 10.0f32,
+            layer_mask: 1u32,
+        })
+        .with_expect(.BodyInsideBounds {
+            index: 1u64,
+            min_x: 0.0f32,
+            max_x: 5.0f32,
+            min_y: 0.0f32,
+            max_y: 5.0f32,
+        })
+        .with_expect(.FrameHashChanged)
+
+    let snap = PlaytestSnapshot {
+        entity_count: 5u64,
+        has_cycles: false,
+        ui_issue_count: 0u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 111u64,
+        current_frame_hash: 222u64,
+        world_hash: 9999u64,
+        ticks_run: 10u64,
+    }
+
+    let report = evaluate_scenario(scenario, snap)
+    assert report.passed
+    assert report.name == "happy_path"
+    assert report.seed == 42u64
+    assert report.ticks_run == 10u64
+    assert report.assertions_passed == 6u32
+    assert report.assertions_failed == 0u32
+    assert report.failures.is_empty()
+    assert report.world_hash == 9999u64
+}
+
+test "evaluate_scenario captures exact kind tick and message on failures" {
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    bodies.push(sample_body(1u64, 50.0f32, -2.0f32, 1u32))
+
+    let scenario = PlaytestScenario.new("all_fail", 99u64)
+        .with_expect(.EntityCountAtLeast(4u64))
+        .with_expect(.NoHierarchyCycles)
+        .with_expect(.UiAuditClean)
+        .with_expect(.RaycastHits {
+            ox: 0.0f32,
+            oy: 0.0f32,
+            dx: 0.0f32,
+            dy: 1.0f32,
+            max_dist: 10.0f32,
+            layer_mask: 1u32,
+        })
+        .with_expect(.BodyInsideBounds {
+            index: 0u64,
+            min_x: -10.0f32,
+            max_x: 10.0f32,
+            min_y: -10.0f32,
+            max_y: 10.0f32,
+        })
+        .with_expect(.BodyInsideBounds {
+            index: 5u64,
+            min_x: 0.0f32,
+            max_x: 1.0f32,
+            min_y: 0.0f32,
+            max_y: 1.0f32,
+        })
+        .with_expect(.FrameHashChanged)
+
+    let snap = PlaytestSnapshot {
+        entity_count: 2u64,
+        has_cycles: true,
+        ui_issue_count: 3u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 777u64,
+        current_frame_hash: 777u64,
+        world_hash: 555u64,
+        ticks_run: 17u64,
+    }
+
+    let report = evaluate_scenario(scenario, snap)
+    assert !report.passed
+    assert report.assertions_passed == 0u32
+    assert report.assertions_failed == 7u32
+    assert report.failures.len() == 7u64
+
+    assert report.failures[0].kind == "EntityCountAtLeast"
+    assert report.failures[0].tick == 17u64
+    assert report.failures[0].message == "expected at least 4 entities, got 2"
+
+    assert report.failures[1].kind == "NoHierarchyCycles"
+    assert report.failures[1].tick == 17u64
+    assert report.failures[1].message == "hierarchy contains a cycle"
+
+    assert report.failures[2].kind == "UiAuditClean"
+    assert report.failures[2].tick == 17u64
+    assert report.failures[2].message == "UI layout audit reported 3 issue(s)"
+
+    assert report.failures[3].kind == "RaycastHits"
+    assert report.failures[3].tick == 17u64
+    assert report.failures[3].message == "raycast missed all bodies on layer_mask 1 within max_dist 10"
+
+    assert report.failures[4].kind == "BodyInsideBounds"
+    assert report.failures[4].tick == 17u64
+    assert report.failures[4].message == "body 0 at (50, -2) outside bounds x=[-10, 10] y=[-10, 10]"
+
+    assert report.failures[5].kind == "BodyInsideBounds"
+    assert report.failures[5].tick == 17u64
+    assert report.failures[5].message == "body index 5 out of range (len=1)"
+
+    assert report.failures[6].kind == "FrameHashChanged"
+    assert report.failures[6].tick == 17u64
+    assert report.failures[6].message == "frame hash unchanged (777)"
+}
+
+test "evaluate_scenario handles raycast errors gracefully without panicking" {
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    bodies.push(sample_body(1u64, 5.0f32, 0.0f32, 1u32))
+
+    let scenario = PlaytestScenario.new("bad_rays", 3u64)
+        .with_expect(.RaycastHits {
+            ox: 0.0f32,
+            oy: 0.0f32,
+            dx: 0.0f32,
+            dy: 0.0f32,
+            max_dist: 10.0f32,
+            layer_mask: 1u32,
+        })
+        .with_expect(.RaycastHits {
+            ox: 0.0f32,
+            oy: 0.0f32,
+            dx: 1.0f32,
+            dy: 0.0f32,
+            max_dist: -5.0f32,
+            layer_mask: 1u32,
+        })
+
+    let snap = PlaytestSnapshot {
+        entity_count: 1u64,
+        has_cycles: false,
+        ui_issue_count: 0u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 1u64,
+        current_frame_hash: 2u64,
+        world_hash: 123u64,
+        ticks_run: 4u64,
+    }
+
+    let report = evaluate_scenario(scenario, snap)
+    assert !report.passed
+    assert report.assertions_passed == 0u32
+    assert report.assertions_failed == 2u32
+    assert report.failures[0].kind == "ZeroDirectionRay"
+    assert report.failures[0].tick == 4u64
+    assert report.failures[0].message == "raycast failed: zero or non-finite ray direction"
+    assert report.failures[1].kind == "NegativeMaxDist"
+    assert report.failures[1].tick == 4u64
+    assert report.failures[1].message == "raycast failed: negative or non-finite max_dist"
+}
+
+test "to_json round-trips passing report through std.json.Cursor" {
+    let scenario = PlaytestScenario.new("pass_json", 123u64)
+        .with_expect(.EntityCountAtLeast(1u64))
+        .with_expect(.NoHierarchyCycles)
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let snap = PlaytestSnapshot {
+        entity_count: 4u64,
+        has_cycles: false,
+        ui_issue_count: 0u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 1u64,
+        current_frame_hash: 2u64,
+        world_hash: 888u64,
+        ticks_run: 6u64,
+    }
+    let report = evaluate_scenario(scenario, snap)
+    let json = to_json(report)
+    assert_valid_json_object(json)
+
+    let buf = cursor_bytes(json)
+    let root = std.json.Cursor.new(buf.view_of())
+    assert must_opt_str(root, "jsonrpc") == .Some("2.0")
+    assert must_opt_bool(root, "ok") == .Some(true)
+    assert must_opt_str(root, "method") == .Some("vein/playtest_report")
+
+    let res = must_field(root, "result")
+    assert must_opt_str(res, "name") == .Some("pass_json")
+    assert must_opt_bool(res, "passed") == .Some(true)
+    assert must_opt_u64(res, "seed") == .Some(123u64)
+    assert must_opt_u64(res, "ticks_run") == .Some(6u64)
+    assert must_opt_u64(res, "assertions_passed") == .Some(2u64)
+    assert must_opt_u64(res, "assertions_failed") == .Some(0u64)
+    assert must_opt_u64(res, "world_hash") == .Some(888u64)
+
+    let fails_cur = must_field(res, "failures")
+    assert must_kind(fails_cur) == .Array
+    assert must_next_elem(mut fails_cur) is .None
+}
+
+test "to_json round-trips failing report and escapes special chars in name" {
+    let weird_name = "boss \"alpha\" \\ phase\n1\t2\r3"
+    let scenario = PlaytestScenario.new(weird_name, 55u64)
+        .with_expect(.UiAuditClean)
+        .with_expect(.FrameHashChanged)
+
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let snap = PlaytestSnapshot {
+        entity_count: 1u64,
+        has_cycles: false,
+        ui_issue_count: 2u64,
+        bodies: bodies.view_of(),
+        initial_frame_hash: 40u64,
+        current_frame_hash: 40u64,
+        world_hash: 314u64,
+        ticks_run: 9u64,
+    }
+    let report = evaluate_scenario(scenario, snap)
+    let json = to_json(report)
+    assert_valid_json_object(json)
+
+    let buf = cursor_bytes(json)
+    let root = std.json.Cursor.new(buf.view_of())
+    assert must_opt_str(root, "jsonrpc") == .Some("2.0")
+    assert must_opt_bool(root, "ok") == .Some(false)
+    assert must_opt_str(root, "method") == .Some("vein/playtest_report")
+
+    let res = must_field(root, "result")
+    assert must_opt_str(res, "name") == .Some(weird_name)
+    assert must_opt_bool(res, "passed") == .Some(false)
+    assert must_opt_u64(res, "seed") == .Some(55u64)
+    assert must_opt_u64(res, "ticks_run") == .Some(9u64)
+    assert must_opt_u64(res, "assertions_passed") == .Some(0u64)
+    assert must_opt_u64(res, "assertions_failed") == .Some(2u64)
+    assert must_opt_u64(res, "world_hash") == .Some(314u64)
+
+    let fails_cur = must_field(res, "failures")
+    assert must_kind(fails_cur) == .Array
+    let .Some(f0) = must_next_elem(mut fails_cur) else {
+        assert false
+        return
+    }
+    assert must_opt_str(f0, "kind") == .Some("UiAuditClean")
+    assert must_opt_u64(f0, "tick") == .Some(9u64)
+    assert must_opt_str(f0, "message") == .Some("UI layout audit reported 2 issue(s)")
+
+    let .Some(f1) = must_next_elem(mut fails_cur) else {
+        assert false
+        return
+    }
+    assert must_opt_str(f1, "kind") == .Some("FrameHashChanged")
+    assert must_opt_u64(f1, "tick") == .Some(9u64)
+    assert must_opt_str(f1, "message") == .Some("frame hash unchanged (40)")
+
+    assert must_next_elem(mut fails_cur) is .None
+}
+
+test "prop assertions_passed plus assertions_failed equals expectations len" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let body_count = random.uint_span(0u64, 6u64)
+    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    for i in 0..body_count {
+        let bx = random.uint_span(0u64, 40u64).to_f32() - 20.0f32
+        let by = random.uint_span(0u64, 40u64).to_f32() - 20.0f32
+        let mask = (1u32 << random.uint_span(0u64, 3u64).to_u32())
+        bodies.push(sample_body(i + 1u64, bx, by, mask))
+    }
+
+    let expect_count = random.uint_span(0u64, 16u64)
+    let scenario = PlaytestScenario.new("prop", seed)
+    for _ in 0..expect_count {
+        let tag = random.uint_span(0u64, 6u64)
+        let exp = match tag {
+            0u64 => PlaytestExpect.EntityCountAtLeast(random.uint_span(0u64, 10u64)),
+            1u64 => PlaytestExpect.NoHierarchyCycles,
+            2u64 => PlaytestExpect.UiAuditClean,
+            3u64 => {
+                let dx = random.uint_span(0u64, 3u64).to_f32() - 1.0f32
+                let dy = random.uint_span(0u64, 3u64).to_f32() - 1.0f32
+                let max_d = random.uint_span(0u64, 25u64).to_f32() - 5.0f32
+                PlaytestExpect.RaycastHits {
+                    ox: 0.0f32,
+                    oy: 0.0f32,
+                    dx,
+                    dy,
+                    max_dist: max_d,
+                    layer_mask: random.uint_span(0u64, 7u64).to_u32(),
+                }
+            }
+            4u64 => PlaytestExpect.BodyInsideBounds {
+                index: random.uint_span(0u64, 8u64),
+                min_x: -10.0f32,
+                max_x: 10.0f32,
+                min_y: -10.0f32,
+                max_y: 10.0f32,
+            },
+            _ => PlaytestExpect.FrameHashChanged,
+        }
+        scenario = scenario.with_expect(exp)
+    }
+
+    let snap = PlaytestSnapshot {
+        entity_count: random.uint_span(0u64, 10u64),
+        has_cycles: random.uint_span(0u64, 2u64) == 1u64,
+        ui_issue_count: random.uint_span(0u64, 3u64),
+        bodies: bodies.view_of(),
+        initial_frame_hash: random.uint_span(0u64, 4u64),
+        current_frame_hash: random.uint_span(0u64, 4u64),
+        world_hash: seed,
+        ticks_run: random.uint_span(0u64, 100u64),
+    }
+
+    let expected_len = scenario.expectations.len()
+    let report = evaluate_scenario(scenario, snap)
+    let total = report.assertions_passed.to_u64() + report.assertions_failed.to_u64()
+    assert total == expected_len
+    assert report.failures.len() == report.assertions_failed.to_u64()
+    assert report.passed == (report.assertions_failed == 0u32)
+}
