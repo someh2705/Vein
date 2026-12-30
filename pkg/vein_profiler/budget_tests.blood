@@ -1,0 +1,102 @@
+namespace vein_profiler
+
+test "frame budget tracker accumulates records and detects budget status" {
+    let tracker = FrameBudgetTracker.new(1000.0f32)
+    assert tracker.total_us() == 0.0f32
+    assert !tracker.is_over_budget()
+    assert tracker.share_pct("physics") == 0.0f32
+    assert tracker.offenders().len() == 0u64
+
+    tracker.record("render", 400.0f32)
+    tracker.record("physics", 200.0f32)
+    tracker.record("physics", 200.0f32)
+    // Negative and non-finite inputs sanitize to 0.0.
+    tracker.record("audio", -50.0f32)
+    tracker.record("audio", std.f32.NAN)
+    tracker.record("audio", std.f32.INFINITY)
+
+    assert tracker.total_us() == 800.0f32
+    assert !tracker.is_over_budget()
+    assert std.f32.abs(tracker.share_pct("physics") - 50.0f32) < 1.0e-3f32
+    assert std.f32.abs(tracker.share_pct("render") - 50.0f32) < 1.0e-3f32
+    assert tracker.share_pct("audio") == 0.0f32
+    assert tracker.share_pct("missing") == 0.0f32
+    assert tracker.offenders().len() == 0u64
+
+    tracker.clear()
+    assert tracker.total_us() == 0.0f32
+    assert tracker.budget_us == 1000.0f32
+}
+
+test "frame budget offenders rank largest culprits until budget exceeded" {
+    let tracker = FrameBudgetTracker.new(1000.0f32)
+    tracker.record("audio", 50.0f32)
+    tracker.record("ai", 550.0f32)
+    tracker.record("physics", 600.0f32)
+
+    assert tracker.total_us() == 1200.0f32
+    assert tracker.is_over_budget()
+    let culprits = tracker.offenders()
+    assert culprits.len() == 2u64
+    assert culprits[0] == "physics"
+    assert culprits[1] == "ai"
+
+    // Single system exceeding budget stops immediately without blaming smaller systems.
+    let single = FrameBudgetTracker.new(1000.0f32)
+    single.record("render", 1500.0f32)
+    single.record("audio", 10.0f32)
+    let single_off = single.offenders()
+    assert single_off.len() == 1u64
+    assert single_off[0] == "render"
+}
+
+test "frame budget to_json is deterministic and parses cleanly" {
+    let a = FrameBudgetTracker.new(100.0f32)
+    a.record("render", 80.0f32)
+    a.record("ai", 40.0f32)
+
+    let b = FrameBudgetTracker.new(100.0f32)
+    b.record("ai", 40.0f32)
+    b.record("render", 80.0f32)
+
+    let ja = a.to_json()
+    let jb = b.to_json()
+    assert ja == jb
+    assert ja == "{\"budget_us\":100.0,\"total_us\":120.0,\"over_budget\":true,\"systems\":{\"ai\":40.0,\"render\":80.0},\"offenders\":[\"render\",\"ai\"]}"
+
+    let ok_tracker = FrameBudgetTracker.new(200.0f32)
+    ok_tracker.record("physics", 50.0f32)
+    let ok_json = ok_tracker.to_json()
+    assert ok_json == "{\"budget_us\":200.0,\"total_us\":50.0,\"over_budget\":false,\"systems\":{\"physics\":50.0},\"offenders\":[]}"
+}
+
+test "property: frame budget share_pct sums to 100 and offenders match over_budget" (seed: u64, mut random: std.Tape) {
+    let budget = random.uint_span(1, 5000).to_f32()
+    let s0 = random.uint_span(0, 2000).to_f32()
+    let s1 = random.uint_span(0, 2000).to_f32()
+    let s2 = random.uint_span(0, 2000).to_f32()
+    let s3 = random.uint_span(0, 2000).to_f32()
+
+    let tracker = FrameBudgetTracker.new(budget)
+    tracker.record("ai", s0)
+    tracker.record("audio", s1)
+    tracker.record("physics", s2)
+    tracker.record("render", s3)
+
+    let total = tracker.total_us()
+    let share_sum = tracker.share_pct("ai")
+        + tracker.share_pct("audio")
+        + tracker.share_pct("physics")
+        + tracker.share_pct("render")
+
+    if total > 0.0f32 {
+        assert std.f32.abs(share_sum - 100.0f32) < 1.0e-2f32
+    } else {
+        assert share_sum == 0.0f32
+    }
+
+    let over = tracker.is_over_budget()
+    let culprits = tracker.offenders()
+    assert over == (total > budget)
+    assert over == (culprits.len() > 0u64)
+}

@@ -1,0 +1,212 @@
+namespace vein_profiler
+
+/// Per-system timing entry inside a `FrameBudgetTracker`.
+pub struct SystemBudgetEntry {
+    pub name: str,
+    pub us: f32,
+}
+
+/// Pure, deterministic per-frame CPU budget tracker and culprit auditor.
+///
+/// Entries are maintained in sorted UTF-8 byte order by `name` for deterministic JSON export.
+pub struct FrameBudgetTracker {
+    pub budget_us: f32,
+    priv entries: Vec<SystemBudgetEntry>,
+}
+
+priv fn sanitize_us(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || v <= 0.0f32 {
+        0.0f32
+    } else {
+        v
+    }
+}
+
+priv fn find_system_pos(entries: Vec<SystemBudgetEntry>, name: str) -> (bool, u64) {
+    let lo = 0u64
+    let hi = entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        match std.text.cmp(entries[mid].name, name) {
+            .Less => {
+                lo = mid + 1u64
+            },
+            .Greater => {
+                hi = mid
+            },
+            .Equal => return (true, mid),
+        }
+    }
+    (false, lo)
+}
+
+priv fn budget_push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    out.push_str(vein_inspect.escape_json_string(s))
+    out.push_byte(34u8)
+}
+
+priv fn budget_push_json_f32(mut out: std.bytes.Bytes, v: f32) {
+    let clean = sanitize_us(v)
+    let tmp = ""
+    std.text.push_f32_shortest(mut tmp, clean)
+    out.push_str(tmp)
+}
+
+/// Creates an empty `FrameBudgetTracker` with target frame budget `budget_us` microseconds.
+/// Non-positive or non-finite values are sanitized to `0.0`.
+pub fn FrameBudgetTracker.new(budget_us: f32) -> FrameBudgetTracker {
+    FrameBudgetTracker {
+        budget_us: sanitize_us(budget_us),
+        entries: Vec.new<SystemBudgetEntry>(),
+    }
+}
+
+/// Records `us` microseconds for `system_name`, accumulating if already recorded this frame.
+/// Non-positive or non-finite durations are sanitized to `0.0`.
+pub fn FrameBudgetTracker.record(mut tracker: FrameBudgetTracker, system_name: str, us: f32) {
+    let clean = sanitize_us(us)
+    let (found, idx) = find_system_pos(tracker.entries, system_name)
+    if found {
+        let next = tracker.entries[idx].us + clean
+        tracker.entries[idx].us = if std.f32.is_finite(next) { next } else { tracker.entries[idx].us }
+        return
+    }
+    tracker.entries.push(SystemBudgetEntry {
+        name: system_name.clone(),
+        us: clean,
+    })
+    let cur = tracker.entries.len() - 1u64
+    while cur > idx {
+        let prev = cur - 1u64
+        let pn = tracker.entries[prev].name.clone()
+        let pu = tracker.entries[prev].us
+        tracker.entries[cur] = SystemBudgetEntry {
+            name: pn,
+            us: pu,
+        }
+        cur = prev
+    }
+    tracker.entries[idx] = SystemBudgetEntry {
+        name: system_name.clone(),
+        us: clean,
+    }
+}
+
+/// Clears all recorded system timings while preserving `budget_us`.
+pub fn FrameBudgetTracker.clear(mut tracker: FrameBudgetTracker) {
+    tracker.entries.clear()
+}
+
+/// Returns the total recorded frame time in microseconds.
+pub fn FrameBudgetTracker.total_us(tracker: FrameBudgetTracker) -> f32 {
+    let sum = 0.0f32
+    for i in 0..tracker.entries.len() {
+        sum = sum + tracker.entries[i].us
+    }
+    sanitize_us(sum)
+}
+
+/// Returns `true` when `total_us()` strictly exceeds `budget_us`.
+pub fn FrameBudgetTracker.is_over_budget(tracker: FrameBudgetTracker) -> bool {
+    tracker.total_us() > tracker.budget_us
+}
+
+/// Returns the percentage share (`0.0..=100.0`) of total frame time used by `system_name`.
+/// Returns `0.0` when the system is absent or total frame time is `0.0`.
+pub fn FrameBudgetTracker.share_pct(tracker: FrameBudgetTracker, system_name: str) -> f32 {
+    let total = tracker.total_us()
+    if total <= 0.0f32 {
+        return 0.0f32
+    }
+    let (found, idx) = find_system_pos(tracker.entries, system_name)
+    if !found {
+        return 0.0f32
+    }
+    (tracker.entries[idx].us / total) * 100.0f32
+}
+
+priv fn entry_comes_before(a: SystemBudgetEntry, b: SystemBudgetEntry) -> bool {
+    if a.us > b.us {
+        true
+    } else if a.us < b.us {
+        false
+    } else {
+        std.text.cmp(a.name, b.name) is .Less
+    }
+}
+
+/// Returns the largest systems (sorted by descending `us`, tie-broken by ascending `name`)
+/// whose cumulative cost exceeds `budget_us`. Returns an empty list when within budget.
+pub fn FrameBudgetTracker.offenders(tracker: FrameBudgetTracker) -> Vec<str> {
+    let result = Vec.new<str>()
+    if !tracker.is_over_budget() {
+        return result
+    }
+    let n = tracker.entries.len()
+    let order = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    for i in 1..n {
+        let key_idx = order[i]
+        let j = i
+        while j > 0u64 && entry_comes_before(tracker.entries[key_idx], tracker.entries[order[j - 1u64]]) {
+            order[j] = order[j - 1u64]
+            j = j - 1u64
+        }
+        order[j] = key_idx
+    }
+    let cumulative = 0.0f32
+    for k in 0..n {
+        let e = tracker.entries[order[k]]
+        if e.us <= 0.0f32 {
+            break
+        }
+        result.push(e.name.clone())
+        cumulative = cumulative + e.us
+        if cumulative > tracker.budget_us {
+            break
+        }
+    }
+    result
+}
+
+/// Serializes the frame budget snapshot as compact, deterministic JSON.
+///
+/// Format: `{"budget_us":...,"total_us":...,"over_budget":bool,"systems":{...},"offenders":[...]}`.
+pub fn FrameBudgetTracker.to_json(tracker: FrameBudgetTracker) -> str {
+    let total = tracker.total_us()
+    let over = total > tracker.budget_us
+    let offenders = tracker.offenders()
+    let n = tracker.entries.len()
+    let out = std.bytes.Bytes.with_capacity(96u64 + n * 32u64)
+    out.push_str("{\"budget_us\":")
+    budget_push_json_f32(mut out, tracker.budget_us)
+    out.push_str(",\"total_us\":")
+    budget_push_json_f32(mut out, total)
+    out.push_str(",\"over_budget\":")
+    if over {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_str(",\"systems\":{")
+    for i in 0..n {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        budget_push_json_str(mut out, tracker.entries[i].name)
+        out.push_byte(58u8)
+        budget_push_json_f32(mut out, tracker.entries[i].us)
+    }
+    out.push_str("},\"offenders\":[")
+    for i in 0..offenders.len() {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        budget_push_json_str(mut out, offenders[i])
+    }
+    out.push_str("]}")
+    out.into_str_lossy()
+}
