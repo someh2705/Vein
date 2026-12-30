@@ -1,0 +1,271 @@
+namespace vein_ecs
+
+test "scratch arena new reserve view_of_mut nested rewind and reset retention" {
+    let empty = ScratchArena.new<u64>()
+    assert empty.is_empty()
+    assert empty.capacity() == 0u64
+    empty.reserve(12u64)
+    assert empty.capacity() >= 12u64
+
+    let arena = ScratchArena.with_capacity<u64>(16u64)
+    assert arena.is_empty()
+    assert arena.len() == 0u64
+    assert arena.capacity() >= 16u64
+    assert arena.peak_len() == 0u64
+    assert arena.get_view(0u64) is .None
+
+    let i0 = arena.push(10u64)
+    let m1 = arena.mark()
+    let i1 = arena.push(20u64)
+    let m2 = arena.mark()
+    let i2 = arena.push(30u64)
+    let i3 = arena.push(40u64)
+    assert i0 == 0u64 && i1 == 1u64 && i2 == 2u64 && i3 == 3u64
+    assert arena.len() == 4u64
+    assert arena.peak_len() == 4u64
+
+    // In-place mutation via view_of_mut.
+    let slice_mut = arena.view_of_mut()
+    slice_mut[1u64] = 200u64
+    assert arena.get_view(1u64) == .Some(200u64)
+    assert arena.view_of().len() == 4u64
+
+    // Nested mark/rewind drops tail while retaining capacity.
+    let cap_before = arena.capacity()
+    arena.rewind(99u64)
+    assert arena.len() == 4u64
+    arena.rewind(m2)
+    assert arena.len() == 2u64
+    let _ = arena.push(999u64)
+    assert arena.get_view(2u64) == .Some(999u64)
+    arena.rewind(m1)
+    assert arena.len() == 1u64
+    assert arena.peak_len() == 4u64
+    assert arena.capacity() == cap_before
+    assert arena.get_view(0u64) == .Some(10u64)
+    assert arena.get_view(1u64) is .None
+
+    // Reset keeps backing capacity for zero-alloc reuse across frames.
+    arena.reset()
+    assert arena.is_empty()
+    assert arena.capacity() == cap_before
+    arena.reset_peak()
+    assert arena.peak_len() == 0u64
+
+    // Owned non-Copy values (str) drop cleanly on reset while preserving capacity.
+    let str_arena = ScratchArena.with_capacity<str>(4u64)
+    let _ = str_arena.push("alpha")
+    let _ = str_arena.push("beta")
+    let str_cap = str_arena.capacity()
+    str_arena.reset()
+    assert str_arena.is_empty()
+    assert str_arena.capacity() == str_cap
+}
+
+test "bitset arbitrary widths word skipping equals mask interop and clear_all" {
+    let bs = BitSet.new()
+    assert bs.is_empty()
+    assert bs.count_ones() == 0u64
+    assert bs.word_count() == 0u64
+    assert !bs.contains(0u64)
+    assert !bs.contains(512u64)
+    assert bs.next_set_bit(0u64) is .None
+
+    // Clearing out-of-range bit never allocates words.
+    bs.clear(1024u64)
+    assert bs.word_count() == 0u64
+
+    bs.set(0u64)
+    bs.set(63u64)
+    bs.set(64u64)
+    bs.set(257u64)
+    bs.set(1023u64)
+    assert !bs.is_empty()
+    assert bs.count_ones() == 5u64
+
+    assert !bs.toggle(64u64)
+    assert !bs.contains(64u64)
+    assert bs.toggle(64u64)
+    assert bs.contains(64u64)
+
+    // next_set_bit skips zero words cleanly.
+    assert bs.next_set_bit(0u64) == .Some(0u64)
+    assert bs.next_set_bit(1u64) == .Some(63u64)
+    assert bs.next_set_bit(65u64) == .Some(257u64)
+    assert bs.next_set_bit(258u64) == .Some(1023u64)
+    assert bs.next_set_bit(1024u64) is .None
+
+    // 1-pass for_each_set_bit matches collect_set_bits_into.
+    let via_cb = Vec.new<u64>()
+    bs.for_each_set_bit { bit => via_cb.push(bit) }
+    let out = Vec.new<u64>()
+    bs.collect_set_bits_into(mut out)
+    assert via_cb.len() == out.len()
+    for i in 0u64..out.len() {
+        assert via_cb[i] == out[i]
+    }
+
+    // ComponentMask round-trip preserves low 64 bits.
+    let mask = ComponentMask.from_id(0u32).with_id(7u32).with_id(63u32)
+    let from_m = BitSet.from_component_mask(mask)
+    assert BitSet.to_component_mask(from_m) == mask
+    assert BitSet.to_component_mask(BitSet.new()) == ComponentMask.empty()
+    assert BitSet.equals(from_m, BitSet.with_bits(256u64)) == false
+    let padded = BitSet.with_bits(256u64)
+    padded.set(0u64)
+    padded.set(7u64)
+    padded.set(63u64)
+    assert BitSet.equals(from_m, padded)
+
+    // clear_all retains allocated words; trim_trailing_zeros shrinks to 0.
+    let wc = bs.word_count()
+    bs.clear_all()
+    assert bs.is_empty()
+    assert bs.word_count() == wc
+    assert BitSet.equals(bs, BitSet.new())
+    bs.trim_trailing_zeros()
+    assert bs.word_count() == 0u64
+
+    // with_bits handles boundary capacities safely.
+    assert BitSet.with_bits(0u64).word_count() == 0u64
+    assert BitSet.with_bits(1u64).word_count() == 1u64
+    assert BitSet.with_bits(64u64).word_count() == 1u64
+    assert BitSet.with_bits(65u64).word_count() == 2u64
+}
+
+test "bitset boolean algebra into and in-place variants reuse buffer without stale bits" {
+    let a = BitSet.new()
+    a.set(2u64)
+    a.set(70u64)
+    a.set(300u64)
+
+    let b = BitSet.new()
+    b.set(70u64)
+    b.set(130u64)
+
+    let res = BitSet.with_bits(512u64)
+    res.set(450u64)
+    BitSet.and_into(a, b, mut res)
+    assert !res.contains(450u64)
+    assert res.count_ones() == 1u64
+    assert res.contains(70u64)
+
+    let acc = BitSet.new()
+    acc.or_with(a)
+    assert BitSet.equals(acc, a)
+    acc.or_with(b)
+    assert acc.count_ones() == 4u64
+    acc.and_not_with(b)
+    assert acc.count_ones() == 2u64
+    assert acc.contains(2u64) && acc.contains(300u64)
+    acc.and_with(a)
+    assert acc.count_ones() == 2u64
+}
+
+test "prop bitset matches brute-force Vec<bool> oracle across mismatched widths" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let domain = 320u64
+    let a_cap = random.uint_span(0, 5) * 64u64
+    let b_cap = random.uint_span(0, 5) * 64u64
+    let a = BitSet.with_bits(a_cap)
+    let b = BitSet.with_bits(b_cap)
+    let ref_a = Vec.with_capacity<bool>(domain)
+    let ref_b = Vec.with_capacity<bool>(domain)
+    for _ in 0u64..domain {
+        ref_a.push(false)
+        ref_b.push(false)
+    }
+
+    let ops_a = random.uint_span(0, 48)
+    for _ in 0u64..ops_a {
+        let bit = random.uint_span(0, domain - 1u64)
+        let op = random.uint_span(0, 2)
+        if op == 0u64 {
+            a.set(bit)
+            ref_a[bit] = true
+        } else if op == 1u64 {
+            a.clear(bit)
+            ref_a[bit] = false
+        } else {
+            let next = !ref_a[bit]
+            assert a.toggle(bit) == next
+            ref_a[bit] = next
+        }
+    }
+
+    let ops_b = random.uint_span(0, 48)
+    for _ in 0u64..ops_b {
+        let bit = random.uint_span(0, domain - 1u64)
+        b.set(bit)
+        ref_b[bit] = true
+    }
+
+    // Dirty output buffer with stale high word bit beyond `domain`.
+    let out = BitSet.with_bits(512u64)
+    out.set(499u64)
+    BitSet.and_into(a, b, mut out)
+    let out_or = BitSet.with_bits(512u64)
+    out_or.set(499u64)
+    BitSet.or_into(a, b, mut out_or)
+    let out_diff = BitSet.with_bits(512u64)
+    out_diff.set(499u64)
+    BitSet.and_not_into(a, b, mut out_diff)
+
+    assert !out.contains(499u64)
+    assert !out_or.contains(499u64)
+    assert !out_diff.contains(499u64)
+
+    let expected_a = Vec.new<u64>()
+    for bit in 0u64..domain {
+        let va = ref_a[bit]
+        let vb = ref_b[bit]
+        assert a.contains(bit) == va
+        assert b.contains(bit) == vb
+        assert out.contains(bit) == (va && vb)
+        assert out_or.contains(bit) == (va || vb)
+        assert out_diff.contains(bit) == (va && !vb)
+        if va {
+            expected_a.push(bit)
+        }
+    }
+
+    // Verify collect_set_bits_into, for_each_set_bit, and next_set_bit match brute force.
+    let got = Vec.new<u64>()
+    a.collect_set_bits_into(mut got)
+    assert got.len() == expected_a.len()
+    let cb = Vec.new<u64>()
+    a.for_each_set_bit { bit => cb.push(bit) }
+    assert cb.len() == expected_a.len()
+    let cursor = 0u64
+    for i in 0u64..expected_a.len() {
+        assert got[i] == expected_a[i]
+        assert cb[i] == expected_a[i]
+        assert a.next_set_bit(cursor) == .Some(expected_a[i])
+        cursor = expected_a[i] + 1u64
+    }
+    assert a.next_set_bit(cursor) is .None
+
+    // Verify in-place ops agree with *_into results and trim preserves equals().
+    let ip_and = BitSet.with_bits(a_cap)
+    ip_and.or_with(a)
+    ip_and.and_with(b)
+    assert BitSet.equals(ip_and, out)
+
+    let ip_or = BitSet.with_bits(a_cap)
+    ip_or.or_with(a)
+    ip_or.or_with(b)
+    assert BitSet.equals(ip_or, out_or)
+
+    let ip_diff = BitSet.with_bits(a_cap)
+    ip_diff.or_with(a)
+    ip_diff.and_not_with(b)
+    assert BitSet.equals(ip_diff, out_diff)
+
+    let trimmed = BitSet.new()
+    trimmed.or_with(a)
+    trimmed.trim_trailing_zeros()
+    assert BitSet.equals(trimmed, a)
+    let _ = seed
+}

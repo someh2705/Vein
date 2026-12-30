@@ -1,0 +1,468 @@
+namespace vein_ecs
+
+/// Reusable per-frame bump arena backed by a retained `Vec<T>`.
+///
+/// `reset()` and `rewind()` drop cleared elements properly via `Vec.clear()` /
+/// `Vec.truncate()` while keeping backing heap capacity allocated across frames
+/// (zero per-frame heap allocations after warm-up).
+pub struct ScratchArena<T> {
+    priv items: Vec<T>,
+    priv peak_len: u64,
+}
+
+/// Creates an empty `ScratchArena<T>` without preallocating.
+pub fn ScratchArena.new<T>() -> ScratchArena<T> {
+    ScratchArena {
+        items: Vec.new<T>(),
+        peak_len: 0u64,
+    }
+}
+
+/// Creates an empty `ScratchArena<T>` preallocated for at least `cap` elements.
+pub fn ScratchArena.with_capacity<T>(cap: u64) -> ScratchArena<T> {
+    ScratchArena {
+        items: Vec.with_capacity<T>(cap),
+        peak_len: 0u64,
+    }
+}
+
+/// Reserves capacity for at least `additional` more elements beyond `len()`.
+pub fn ScratchArena.reserve<T>(mut a: ScratchArena<T>, additional: u64) {
+    a.items.reserve(additional)
+}
+
+/// Appends `value`, updates `peak_len`, and returns its stable slot index (`0..len`).
+pub fn ScratchArena.push<T>(mut a: ScratchArena<T>, move value: T) -> u64 {
+    let idx = a.items.len()
+    a.items.push(move value)
+    let next_len = idx + 1u64
+    if next_len > a.peak_len {
+        a.peak_len = next_len
+    }
+    idx
+}
+
+/// Borrows the element stored at `idx`, or `.None` if out of bounds.
+pub fn ScratchArena.get_view<T>(a: ScratchArena<T>, idx: u64) -> Option<view T> {
+    a.items.get_view(idx)
+}
+
+/// Borrows the contiguous live slice `[0..len]`.
+pub fn ScratchArena.view_of<T>(a: ScratchArena<T>) -> [T] {
+    a.items.view_of()
+}
+
+/// Borrows the contiguous live slice `[0..len]` mutably for in-place updates
+/// (for example sorting scratch indices or accumulating impulses).
+pub fn ScratchArena.view_of_mut<T>(mut a: ScratchArena<T>) -> [T] {
+    a.items.view_of_mut()
+}
+
+/// Returns the current live count to pass to a later `rewind(mark)`.
+pub fn ScratchArena.mark<T>(a: ScratchArena<T>) -> u64 {
+    a.items.len()
+}
+
+/// Rewinds the arena back to `mark`, dropping any elements at index `>= mark`
+/// while retaining allocated backing capacity. No-op when `mark >= len()`.
+pub fn ScratchArena.rewind<T>(mut a: ScratchArena<T>, mark: u64) {
+    if mark < a.items.len() {
+        a.items.truncate(mark)
+    }
+}
+
+/// Drops all live elements and resets length to `0` while retaining backing capacity.
+pub fn ScratchArena.reset<T>(mut a: ScratchArena<T>) {
+    a.items.clear()
+}
+
+/// Returns the number of live elements currently stored in the arena.
+pub fn ScratchArena.len<T>(a: ScratchArena<T>) -> u64 {
+    a.items.len()
+}
+
+/// Returns the allocated backing capacity in elements.
+pub fn ScratchArena.capacity<T>(a: ScratchArena<T>) -> u64 {
+    a.items.cap()
+}
+
+/// Returns the high-water live element count recorded since creation or `reset_peak()`.
+pub fn ScratchArena.peak_len<T>(a: ScratchArena<T>) -> u64 {
+    a.peak_len
+}
+
+/// Resets `peak_len` to the current `len()`.
+pub fn ScratchArena.reset_peak<T>(mut a: ScratchArena<T>) {
+    a.peak_len = a.items.len()
+}
+
+/// Returns `true` if the arena holds no live elements.
+pub fn ScratchArena.is_empty<T>(a: ScratchArena<T>) -> bool {
+    a.items.is_empty()
+}
+
+// Overflow-safe `ceil(bit_capacity / 64)`.
+priv fn words_for_bits(bit_capacity: u64) -> u64 {
+    if bit_capacity == 0u64 {
+        0u64
+    } else {
+        ((bit_capacity - 1u64) >> 6u64) + 1u64
+    }
+}
+
+/// Arbitrary-width **dense** 0-based bitset backed by `Vec<u64>` words.
+///
+/// Removes the 64-component ceiling of `ComponentMask` and skips 64 empty bits per
+/// zero word during iteration via `std.u64.trailing_zeros`.
+///
+/// Storage grows to `ceil((max_bit + 1) / 64)` words; `clear` does not shrink storage
+/// until `trim_trailing_zeros()` is called. Always pass dense 0-based indices (such as
+/// `entity.index().to_u64()` or dense component IDs) — **never** `entity.raw()`, which
+/// packs a generation counter in the high 32 bits and would allocate 512 MB+.
+pub struct BitSet {
+    priv words: Vec<u64>,
+}
+
+/// Creates an empty `BitSet` with zero backing words.
+pub fn BitSet.new() -> BitSet {
+    BitSet {
+        words: Vec.new<u64>(),
+    }
+}
+
+/// Creates a zeroed `BitSet` preallocated for `bit_capacity` bits.
+pub fn BitSet.with_bits(bit_capacity: u64) -> BitSet {
+    let n = words_for_bits(bit_capacity)
+    let words = Vec.with_capacity<u64>(n)
+    for _ in 0u64..n {
+        words.push(0u64)
+    }
+    BitSet { words }
+}
+
+/// Creates a `BitSet` initialized from the 64 bits of `mask`.
+pub fn BitSet.from_component_mask(mask: ComponentMask) -> BitSet {
+    if mask.bits == 0u64 {
+        return BitSet.new()
+    }
+    let words = Vec.with_capacity<u64>(1u64)
+    words.push(mask.bits)
+    BitSet { words }
+}
+
+/// Extracts the low 64 bits (`0..64`) of `bs` as a `ComponentMask`.
+pub fn BitSet.to_component_mask(bs: BitSet) -> ComponentMask {
+    if bs.words.is_empty() {
+        ComponentMask.empty()
+    } else {
+        ComponentMask { bits: bs.words[0u64] }
+    }
+}
+
+priv fn BitSet.ensure_words(mut bs: BitSet, word_count: u64) {
+    let cur = bs.words.len()
+    if cur < word_count {
+        bs.words.reserve(word_count - cur)
+        for _ in cur..word_count {
+            bs.words.push(0u64)
+        }
+    }
+}
+
+/// Sets dense `bit` to `1`, reserving and zero-filling `words` once if growth is needed.
+/// Do **not** pass `entity.raw()` — use `entity.index().to_u64()` or dense component IDs.
+pub fn BitSet.set(mut bs: BitSet, bit: u64) {
+    let wi = bit >> 6u64
+    bs.ensure_words(wi + 1u64)
+    let view = bs.words.view_of_mut()
+    view[wi] = view[wi] | (1u64 << (bit & 63u64))
+}
+
+/// Clears `bit` to `0`. Never allocates when `bit` is beyond current word storage.
+pub fn BitSet.clear(mut bs: BitSet, bit: u64) {
+    let wi = bit >> 6u64
+    if wi >= bs.words.len() {
+        return
+    }
+    let mask = std.u64.MAX ^ (1u64 << (bit & 63u64))
+    let view = bs.words.view_of_mut()
+    view[wi] = view[wi] & mask
+}
+
+/// Flips `bit` and returns its new state (`true` if now set).
+pub fn BitSet.toggle(mut bs: BitSet, bit: u64) -> bool {
+    let wi = bit >> 6u64
+    bs.ensure_words(wi + 1u64)
+    let mask = 1u64 << (bit & 63u64)
+    let view = bs.words.view_of_mut()
+    let next = view[wi] ^ mask
+    view[wi] = next
+    (next & mask) != 0u64
+}
+
+/// Returns `true` if `bit` is set, or `false` if unset or out of range.
+pub fn BitSet.contains(bs: BitSet, bit: u64) -> bool {
+    let wi = bit >> 6u64
+    let words = bs.words.view_of()
+    if wi >= words.len() {
+        return false
+    }
+    (words[wi] & (1u64 << (bit & 63u64))) != 0u64
+}
+
+/// Counts all set bits across every word using hardware `std.u64.popcount`.
+pub fn BitSet.count_ones(bs: BitSet) -> u64 {
+    let total = 0u64
+    let words = bs.words.view_of()
+    let count = words.len()
+    for i in 0u64..count {
+        total = total + std.u64.popcount(words[i])
+    }
+    total
+}
+
+/// Returns `true` if no bits are set (even when zeroed words remain allocated).
+pub fn BitSet.is_empty(bs: BitSet) -> bool {
+    let words = bs.words.view_of()
+    let count = words.len()
+    for i in 0u64..count {
+        if words[i] != 0u64 {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns `true` if `a` and `b` contain the exact same set bits,
+/// ignoring any trailing zero words.
+pub fn BitSet.equals(a: BitSet, b: BitSet) -> bool {
+    let av = a.words.view_of()
+    let bv = b.words.view_of()
+    let al = av.len()
+    let bl = bv.len()
+    let max_len = if al > bl { al } else { bl }
+    for i in 0u64..max_len {
+        let aw = if i < al { av[i] } else { 0u64 }
+        let bw = if i < bl { bv[i] } else { 0u64 }
+        if aw != bw {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns the number of allocated 64-bit words.
+pub fn BitSet.word_count(bs: BitSet) -> u64 {
+    bs.words.len()
+}
+
+/// Zeros every word in place while retaining backing capacity.
+pub fn BitSet.clear_all(mut bs: BitSet) {
+    let view = bs.words.view_of_mut()
+    let count = view.len()
+    for i in 0u64..count {
+        view[i] = 0u64
+    }
+}
+
+/// Drops trailing all-zero words to shrink storage without losing any set bits.
+pub fn BitSet.trim_trailing_zeros(mut bs: BitSet) {
+    let words = bs.words.view_of()
+    let keep = words.len()
+    while keep > 0u64 && words[keep - 1u64] == 0u64 {
+        keep = keep - 1u64
+    }
+    if keep < bs.words.len() {
+        bs.words.truncate(keep)
+    }
+}
+
+/// Intersects `bs` in place with `other` (`bs &= other`), zeroing trailing words.
+pub fn BitSet.and_with(mut bs: BitSet, other: BitSet) {
+    let ov = other.words.view_of()
+    let ol = ov.len()
+    let view = bs.words.view_of_mut()
+    let al = view.len()
+    let common = if al < ol { al } else { ol }
+    for i in 0u64..common {
+        view[i] = view[i] & ov[i]
+    }
+    for i in common..al {
+        view[i] = 0u64
+    }
+}
+
+/// Unions `other` into `bs` in place (`bs |= other`).
+pub fn BitSet.or_with(mut bs: BitSet, other: BitSet) {
+    let ol = other.words.len()
+    if ol == 0u64 {
+        return
+    }
+    bs.ensure_words(ol)
+    let ov = other.words.view_of()
+    let view = bs.words.view_of_mut()
+    for i in 0u64..ol {
+        view[i] = view[i] | ov[i]
+    }
+}
+
+/// Subtracts `other` from `bs` in place (`bs &= !other`).
+pub fn BitSet.and_not_with(mut bs: BitSet, other: BitSet) {
+    let ov = other.words.view_of()
+    let ol = ov.len()
+    let view = bs.words.view_of_mut()
+    let al = view.len()
+    let common = if al < ol { al } else { ol }
+    for i in 0u64..common {
+        view[i] = view[i] & (std.u64.MAX ^ ov[i])
+    }
+}
+
+/// Writes `a & b` into distinct `out`, zeroing any remaining high words in place
+/// so `out` retains its allocated capacity across frames.
+pub fn BitSet.and_into(a: BitSet, b: BitSet, mut out: BitSet) {
+    let av = a.words.view_of()
+    let bv = b.words.view_of()
+    let al = av.len()
+    let bl = bv.len()
+    let common = if al < bl { al } else { bl }
+    out.ensure_words(common)
+    let ov = out.words.view_of_mut()
+    for i in 0u64..common {
+        ov[i] = av[i] & bv[i]
+    }
+    let ol = ov.len()
+    for i in common..ol {
+        ov[i] = 0u64
+    }
+}
+
+/// Writes `a | b` into distinct `out`, reusing `out`'s backing capacity.
+pub fn BitSet.or_into(a: BitSet, b: BitSet, mut out: BitSet) {
+    let av = a.words.view_of()
+    let bv = b.words.view_of()
+    let al = av.len()
+    let bl = bv.len()
+    let needed = if al > bl { al } else { bl }
+    out.ensure_words(needed)
+    let ov = out.words.view_of_mut()
+    for i in 0u64..needed {
+        let aw = if i < al { av[i] } else { 0u64 }
+        let bw = if i < bl { bv[i] } else { 0u64 }
+        ov[i] = aw | bw
+    }
+    let ol = ov.len()
+    for i in needed..ol {
+        ov[i] = 0u64
+    }
+}
+
+/// Writes `a & !b` into distinct `out`, reusing `out`'s backing capacity.
+pub fn BitSet.and_not_into(a: BitSet, b: BitSet, mut out: BitSet) {
+    let av = a.words.view_of()
+    let bv = b.words.view_of()
+    let al = av.len()
+    let bl = bv.len()
+    out.ensure_words(al)
+    let ov = out.words.view_of_mut()
+    for i in 0u64..al {
+        let bw = if i < bl { bv[i] } else { 0u64 }
+        ov[i] = av[i] & (std.u64.MAX ^ bw)
+    }
+    let ol = ov.len()
+    for i in al..ol {
+        ov[i] = 0u64
+    }
+}
+
+/// Returns `true` if every bit set in `required` is also set in `bs`.
+pub fn BitSet.contains_all(bs: BitSet, required: BitSet) -> bool {
+    let av = bs.words.view_of()
+    let rv = required.words.view_of()
+    let al = av.len()
+    let rl = rv.len()
+    for i in 0u64..rl {
+        let rw = rv[i]
+        if rw != 0u64 {
+            let aw = if i < al { av[i] } else { 0u64 }
+            if (aw & rw) != rw {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Returns `true` if `bs` and `other` share at least one set bit.
+pub fn BitSet.intersects(bs: BitSet, other: BitSet) -> bool {
+    let av = bs.words.view_of()
+    let bv = other.words.view_of()
+    let al = av.len()
+    let bl = bv.len()
+    let common = if al < bl { al } else { bl }
+    for i in 0u64..common {
+        if (av[i] & bv[i]) != 0u64 {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns the smallest set bit `>= from_bit`, skipping zero words in O(1) per 64 bits.
+pub fn BitSet.next_set_bit(bs: BitSet, from_bit: u64) -> Option<u64> {
+    let words = bs.words.view_of()
+    let len = words.len()
+    let wi = from_bit >> 6u64
+    if wi >= len {
+        return .None
+    }
+    let mask = std.u64.MAX << (from_bit & 63u64)
+    let first = words[wi] & mask
+    if first != 0u64 {
+        return .Some((wi << 6u64) + std.u64.trailing_zeros(first))
+    }
+    for i in (wi + 1u64)..len {
+        let w = words[i]
+        if w != 0u64 {
+            return .Some((i << 6u64) + std.u64.trailing_zeros(w))
+        }
+    }
+    .None
+}
+
+/// Invokes `f(bit)` for every set bit in ascending order in a single zero-buffer pass,
+/// skipping 64 empty bits per zero word via `std.u64.trailing_zeros`.
+pub fn BitSet.for_each_set_bit(bs: BitSet, f: (u64) -> ()) {
+    let words = bs.words.view_of()
+    let len = words.len()
+    for wi in 0u64..len {
+        let w = words[wi]
+        if w != 0u64 {
+            let base = wi << 6u64
+            while w != 0u64 {
+                let tz = std.u64.trailing_zeros(w)
+                f(base + tz)
+                w = w & (w - 1u64)
+            }
+        }
+    }
+}
+
+/// Clears `out` and appends every set bit index in ascending order, skipping 64 empty
+/// bits per zero word via `std.u64.trailing_zeros`.
+pub fn BitSet.collect_set_bits_into(bs: BitSet, mut out: Vec<u64>) {
+    out.clear()
+    let words = bs.words.view_of()
+    let len = words.len()
+    for wi in 0u64..len {
+        let w = words[wi]
+        if w != 0u64 {
+            let base = wi << 6u64
+            while w != 0u64 {
+                let tz = std.u64.trailing_zeros(w)
+                out.push(base + tz)
+                w = w & (w - 1u64)
+            }
+        }
+    }
+}
