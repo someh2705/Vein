@@ -1,0 +1,141 @@
+namespace quest_world
+
+priv fn cursor_bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+priv fn assert_object_cursor(cur: std.json.Cursor) {
+    let kind = try { cur.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Null
+    } }
+    assert kind == .Object
+}
+
+test "courtyard 4-way A* path connects tavern to shrine avoiding obstacles" {
+    let r = run_quest_world_showcase()
+    assert r.is_connected
+    assert r.grid.is_fully_connected()
+    assert r.walkable_tiles > 0u64
+    assert r.reachability.all_reachable
+    assert r.reachability.reachable_targets == 1u32
+    assert r.path.found
+    assert r.path.steps.len() >= 2u64
+    assert r.path.steps[0u64] == r.tavern_pos
+    assert r.path.steps[r.path.steps.len() - 1u64] == r.shrine_pos
+    for i in 0..r.path.steps.len() {
+        let p = r.path.steps[i]
+        assert !r.grid.is_solid(p.x, p.y)
+        if i > 0u64 {
+            let prev = r.path.steps[i - 1u64]
+            assert vein_nav.GridPos.manhattan(prev, p) == 1u32
+        }
+    }
+}
+
+test "behavior tree executes deliver action and emits valid JSON trace" {
+    let r = run_quest_world_showcase()
+    assert r.bt_result.status == .Success
+    assert r.bt_result.executed_actions.len() == 1u64
+    assert r.bt_result.executed_actions[0u64] == ACT_DELIVER_RELIC
+    assert r.bt_result.trace.len() > 0u64
+
+    let buf = cursor_bytes(r.bt_trace_json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    assert_object_cursor(cur)
+    let status = try { cur.opt_str("status")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    assert status == .Some("Success")
+    let actions = try { cur.opt_field("executed_actions")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    match actions {
+        .Some(ac) => {
+            let iter = ac
+            let first = try { iter.next_elem()? } catch { std.json.Bad { .. } => {
+                assert false
+                .None
+            } }
+            match first {
+                .Some(elem) => {
+                    let aid = try { elem.as_u64()? } catch { std.json.Bad { .. } => {
+                        assert false
+                        0u64
+                    } }
+                    assert aid == ACT_DELIVER_RELIC.to_u64()
+                }
+                .None => assert false,
+            }
+        }
+        .None => assert false,
+    }
+}
+
+test "pick_best_utility selects highest effective utility action" {
+    let r = run_quest_world_showcase()
+    assert r.best_utility_id == .Some(UTIL_DELIVER)
+}
+
+test "dialogue graph audit is clean and quest log records completion" {
+    let r = run_quest_world_showcase()
+    assert r.dialogue_node_count == 4u64
+    assert r.dialogue_audit.is_clean()
+    assert r.dialogue_audit.issues.len() == 0u64
+    assert r.dialogue_audit.reachable_count == r.dialogue_node_count
+    assert r.quest_status == .Completed
+    assert r.completed_quests == 1u64
+
+    let buf = cursor_bytes(r.dialogue_audit_json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    assert_object_cursor(cur)
+    let ok = try { cur.opt_bool("ok")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    assert ok == .Some(true)
+    let issue_count = try { cur.opt_u64("issue_count")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    assert issue_count == .Some(0u64)
+}
+
+test "save migrates v1 to v2 and preserves FNV-1a checksum across JSON round-trip" {
+    let r = run_quest_world_showcase()
+    assert r.save_v2_schema == 2u32
+    assert r.save_v2_hp == "75"
+    assert r.save_v2_migrated_from == "1"
+    assert !r.save_v2_has_legacy_hp
+    assert r.save_v1_checksum != r.save_v2_checksum
+    assert r.save_roundtrip_ok
+    assert r.save_reloaded_checksum == r.save_v2_checksum
+    assert std.text.len(r.save_json) > 0u64
+}
+
+test "vein_inspect world_summary JSON-RPC 2.0 parses cleanly with std.json.Cursor" {
+    let r = run_quest_world_showcase()
+    assert r.entity_count == 5u64
+    let buf = cursor_bytes(r.world_summary_json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    assert_object_cursor(cur)
+    let rpc = try { cur.opt_str("jsonrpc")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    assert rpc == .Some("2.0")
+    let ok = try { cur.opt_bool("ok")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    assert ok == .Some(true)
+    let id = try { cur.opt_u64("id")? } catch { std.json.Bad { .. } => {
+        assert false
+        .None
+    } }
+    assert id == .Some(1u64)
+}
