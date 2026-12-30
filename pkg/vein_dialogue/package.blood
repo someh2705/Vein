@@ -1,0 +1,10 @@
+/// vein_dialogue: Pure dialogue graphs, quest logs, reachability/dead-end auditing, and JSON export.
+Package {
+    name: "vein_dialogue"
+    version: "1.17.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_inspect" }
+    ]
+}

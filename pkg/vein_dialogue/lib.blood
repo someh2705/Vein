@@ -1,0 +1,4 @@
+namespace vein_dialogue
+
+/// Version string for vein_dialogue.
+pub fn version() -> str { "1.17.0" }
