@@ -1,0 +1,10 @@
+/// vein_ai: Pure flat Behavior Trees, Utility AI scoring, and JSON decision traces.
+Package {
+    name: "vein_ai"
+    version: "1.16.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+    ]
+}
