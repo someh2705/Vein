@@ -1,0 +1,10 @@
+/// vein_i18n: Pure localization catalog, fallback translation, templating, and missing-key audit.
+Package {
+    name: "vein_i18n"
+    version: "1.29.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_inspect" }
+    ]
+}

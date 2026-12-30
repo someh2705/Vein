@@ -1,0 +1,4 @@
+namespace vein_i18n
+
+/// Version string for vein_i18n.
+pub fn version() -> str { "1.29.0" }
