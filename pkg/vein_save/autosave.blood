@@ -1,0 +1,154 @@
+namespace vein_save
+
+priv struct AutoSaveEntry {
+    pub json: str,
+    pub checksum: u64,
+    pub seq: u64,
+}
+
+/// Rotating N-slot autosave ring storing serialized save JSON paired with FNV-1a checksums.
+///
+/// Reuses `encode_save_json` and `decode_save_json` so corrupted slots are detected
+/// automatically and `load_latest_valid()` falls back to the newest intact slot.
+pub struct AutoSaveRing {
+    priv max_slots: u64,
+    priv write_idx: u64,
+    priv next_seq: u64,
+    priv slots: Vec<AutoSaveEntry>,
+}
+
+/// Creates an empty `AutoSaveRing` holding up to `max_slots` rotating saves.
+/// Passing `0` creates a safe zero-accepting ring.
+pub fn AutoSaveRing.new(max_slots: u64) -> AutoSaveRing {
+    let slots = if max_slots == 0u64 {
+        Vec.new<AutoSaveEntry>()
+    } else {
+        Vec.with_capacity<AutoSaveEntry>(max_slots)
+    }
+    AutoSaveRing {
+        max_slots,
+        write_idx: 0u64,
+        next_seq: 1u64,
+        slots,
+    }
+}
+
+/// Returns the configured maximum slot count.
+pub fn AutoSaveRing.max_slots(ring: AutoSaveRing) -> u64 {
+    ring.max_slots
+}
+
+/// Returns the number of currently populated slots (`<= max_slots`).
+pub fn AutoSaveRing.len(ring: AutoSaveRing) -> u64 {
+    ring.slots.len()
+}
+
+/// Serializes `slot` to JSON with its FNV-1a checksum and writes it into the next
+/// rotating ring position, returning the slot index written (or `0` if `max_slots == 0`).
+pub fn AutoSaveRing.push_save(mut ring: AutoSaveRing, slot: SaveSlot) -> u64 {
+    if ring.max_slots == 0u64 {
+        return 0u64
+    }
+    let entry = AutoSaveEntry {
+        json: encode_save_json(slot),
+        checksum: slot.checksum(),
+        seq: ring.next_seq,
+    }
+    ring.next_seq = ring.next_seq + 1u64
+
+    let idx = ring.write_idx
+    if ring.slots.len() < ring.max_slots {
+        ring.slots.push(move entry)
+    } else {
+        let view = ring.slots.view_of_mut()
+        view[idx] = move entry
+    }
+
+    if idx + 1u64 >= ring.max_slots {
+        ring.write_idx = 0u64
+    } else {
+        ring.write_idx = idx + 1u64
+    }
+    idx
+}
+
+/// Replaces slot `idx`'s serialized JSON with a corrupted payload for fault-tolerance testing.
+/// Returns `true` if `idx` names a populated slot.
+pub fn AutoSaveRing.corrupt_slot(mut ring: AutoSaveRing, idx: u64) -> bool {
+    if idx >= ring.slots.len() {
+        return false
+    }
+    let view = ring.slots.view_of_mut()
+    view[idx].json = "{corrupted"
+    true
+}
+
+/// Replaces slot `idx`'s stored payload with arbitrary `raw_json` to simulate
+/// tampered or mismatched save data. Returns `true` if `idx` names a populated slot.
+pub fn AutoSaveRing.replace_slot_json(mut ring: AutoSaveRing, idx: u64, raw_json: str) -> bool {
+    if idx >= ring.slots.len() {
+        return false
+    }
+    let view = ring.slots.view_of_mut()
+    view[idx].json = raw_json.clone()
+    true
+}
+
+priv fn try_decode_entry(entry: AutoSaveEntry) -> Option<SaveSlot> {
+    let decoded = try {
+        decode_save_json(entry.json)?
+    } catch {
+        SaveError.ChecksumMismatch => return .None,
+        SaveError.UnsupportedVersion => return .None,
+        SaveError.CorruptJson => return .None,
+    }
+    if decoded.checksum() != entry.checksum {
+        return .None
+    }
+    .Some(decoded)
+}
+
+/// Returns the most recently pushed slot that passes JSON decoding and FNV-1a verification,
+/// or `.None` if the ring is empty or every populated slot is corrupted.
+pub fn AutoSaveRing.load_latest_valid(ring: AutoSaveRing) -> Option<SaveSlot> {
+    let count = ring.slots.len()
+    if count == 0u64 {
+        return .None
+    }
+    let has_best = false
+    let best_seq = 0u64
+    let best_idx = 0u64
+    for i in 0u64..count {
+        let entry = ring.slots[i]
+        if !has_best || entry.seq > best_seq {
+            if try_decode_entry(entry) is .Some(_) {
+                has_best = true
+                best_seq = entry.seq
+                best_idx = i
+            }
+        }
+    }
+    if !has_best {
+        return .None
+    }
+    try_decode_entry(ring.slots[best_idx])
+}
+
+/// Counts how many populated slots currently pass JSON decoding and FNV-1a verification.
+pub fn AutoSaveRing.valid_count(ring: AutoSaveRing) -> u64 {
+    let valid = 0u64
+    let count = ring.slots.len()
+    for i in 0u64..count {
+        if try_decode_entry(ring.slots[i]) is .Some(_) {
+            valid = valid + 1u64
+        }
+    }
+    valid
+}
+
+/// Removes all saved slots from `ring` while preserving `max_slots`.
+pub fn AutoSaveRing.clear(mut ring: AutoSaveRing) {
+    ring.slots.clear()
+    ring.write_idx = 0u64
+    ring.next_seq = 1u64
+}

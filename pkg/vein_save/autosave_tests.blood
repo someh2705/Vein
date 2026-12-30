@@ -1,0 +1,125 @@
+namespace vein_save
+
+priv fn make_test_slot(tag: str) -> SaveSlot {
+    let slot = SaveSlot.new(CURRENT_SCHEMA_VERSION)
+    slot.set("zone", tag)
+    slot
+}
+
+priv fn assert_zone_eq(opt: Option<SaveSlot>, expected: str) {
+    let .Some(slot) = opt else {
+        assert false
+        return
+    }
+    match slot.get("zone") {
+        .Some(v) => assert v == expected,
+        .None => assert false,
+    }
+}
+
+test "autosave ring wraps cleanly and returns newest slot" {
+    let ring = AutoSaveRing.new(3u64)
+    assert ring.max_slots() == 3u64
+    assert ring.len() == 0u64
+    assert ring.valid_count() == 0u64
+    assert ring.load_latest_valid() is .None
+
+    assert ring.push_save(make_test_slot("s0")) == 0u64
+    assert ring.push_save(make_test_slot("s1")) == 1u64
+    assert ring.push_save(make_test_slot("s2")) == 2u64
+    assert ring.len() == 3u64
+    assert ring.valid_count() == 3u64
+    assert_zone_eq(ring.load_latest_valid(), "s2")
+
+    // Pushing a 4th save overwrites slot 0 and becomes the newest valid save.
+    assert ring.push_save(make_test_slot("s3")) == 0u64
+    assert ring.len() == 3u64
+    assert_zone_eq(ring.load_latest_valid(), "s3")
+
+    ring.clear()
+    assert ring.len() == 0u64
+    assert ring.load_latest_valid() is .None
+}
+
+test "autosave ring falls back past corrupted and tampered slots" {
+    let ring = AutoSaveRing.new(3u64)
+    let i0 = ring.push_save(make_test_slot("first"))
+    let i1 = ring.push_save(make_test_slot("second"))
+    let i2 = ring.push_save(make_test_slot("third"))
+    assert !ring.corrupt_slot(99u64)
+
+    // Corrupt newest slot (i2) -> falls back to second (i1).
+    assert ring.corrupt_slot(i2)
+    assert ring.valid_count() == 2u64
+    assert_zone_eq(ring.load_latest_valid(), "second")
+
+    // Replace i1 with a different valid SaveSlot JSON (checksum mismatches ring entry).
+    let tampered_json = encode_save_json(make_test_slot("impostor"))
+    assert ring.replace_slot_json(i1, tampered_json)
+    assert ring.valid_count() == 1u64
+    assert_zone_eq(ring.load_latest_valid(), "first")
+
+    // Corrupt remaining slot (i0) -> load_latest_valid returns None.
+    assert ring.corrupt_slot(i0)
+    assert ring.valid_count() == 0u64
+    assert ring.load_latest_valid() is .None
+}
+
+test "autosave ring zero capacity is safe" {
+    let ring = AutoSaveRing.new(0u64)
+    assert ring.max_slots() == 0u64
+    assert ring.push_save(make_test_slot("ignored")) == 0u64
+    assert ring.len() == 0u64
+    assert !ring.corrupt_slot(0u64)
+    assert ring.load_latest_valid() is .None
+}
+
+test "prop autosave ring always recovers newest uncorrupted slot" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let cap = random.uint_span(2, 6)
+    let total = random.uint_span(1, 14)
+    let ring = AutoSaveRing.new(cap)
+
+    let saved_tags = Vec.new<str>()
+    let saved_idx = Vec.new<u64>()
+    for i in 0u64..total {
+        let tag = "save_${i}"
+        let idx = ring.push_save(make_test_slot(tag))
+        saved_tags.push(tag)
+        saved_idx.push(idx)
+    }
+
+    // Track which final physical slots were corrupted.
+    let corrupted = Vec.with_capacity<bool>(ring.len())
+    for _ in 0u64..ring.len() {
+        corrupted.push(false)
+    }
+    let cor_count = random.uint_span(0, ring.len())
+    for _ in 0u64..cor_count {
+        let target = random.uint_span(0, ring.len() - 1u64)
+        assert ring.corrupt_slot(target)
+        let view = corrupted.view_of_mut()
+        view[target] = true
+    }
+
+    // Expected winner is the highest push index whose physical slot wasn't overwritten or corrupted.
+    let keep_start = if total > cap { total - cap } else { 0u64 }
+    let expected: Option<str> = .None
+    let k = total
+    while k > keep_start {
+        k = k - 1u64
+        let slot_idx = saved_idx[k]
+        if !corrupted[slot_idx] {
+            expected = .Some(saved_tags[k].clone())
+            break
+        }
+    }
+
+    match expected {
+        .Some(want) => assert_zone_eq(ring.load_latest_valid(), want),
+        .None => assert ring.load_latest_valid() is .None,
+    }
+    let _ = seed
+}
