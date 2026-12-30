@@ -1,0 +1,81 @@
+namespace vein_ecs
+
+test "query_filter required excluded and changed_since semantics" {
+    let pos = 0u32
+    let vel = 1u32
+    let dead = 2u32
+    let tag = 3u32
+
+    let any_q = QueryFilter.new()
+    assert any_q.matches(ComponentMask.empty(), 0u64)
+    assert any_q.matches(ComponentMask.from_id(pos), 100u64)
+
+    let movers = QueryFilter.new()
+        .with_comp(pos)
+        .with_comp(vel)
+        .without_comp(dead)
+        .changed_since(5u64)
+
+    let valid_mask = ComponentMask.from_id(pos).with_id(vel).with_id(tag)
+    let dead_mask = valid_mask.with_id(dead)
+    let missing_vel = ComponentMask.from_id(pos)
+
+    // Strict change tick comparison: tick <= 5 rejected, tick >= 6 accepted.
+    assert !movers.matches(valid_mask, 0u64)
+    assert !movers.matches(valid_mask, 5u64)
+    assert movers.matches(valid_mask, 6u64)
+    assert movers.matches(valid_mask, 20u64)
+
+    // Excluded or missing component rejected even on newer tick.
+    assert !movers.matches(dead_mask, 20u64)
+    assert !movers.matches(missing_vel, 20u64)
+    assert movers.matches_mask(valid_mask)
+    assert !movers.matches_mask(dead_mask)
+
+    // Reusable Copy preset preserves original filter when extended.
+    let tagged_movers = movers.with_comp(tag)
+    assert movers.matches(valid_mask.without_id(tag), 10u64)
+    assert !tagged_movers.matches(valid_mask.without_id(tag), 10u64)
+    assert tagged_movers.matches(valid_mask, 10u64)
+    assert tagged_movers.to_entity_filter().matches(valid_mask)
+}
+
+test "query_filter with_mask without_mask and out-of-range component ids" {
+    let req = ComponentMask.from_id(0u32).with_id(4u32)
+    let exc = ComponentMask.from_id(8u32).with_id(9u32)
+    let q = QueryFilter.new()
+        .with_mask(req)
+        .without_mask(exc)
+        .with_comp(64u32)
+        .without_comp(128u32)
+
+    assert q.matches(req, 1u64)
+    assert q.matches(req.with_id(15u32), 1u64)
+    assert !q.matches(req.with_id(8u32), 1u64)
+    assert !q.matches(req.with_id(9u32), 1u64)
+    assert !q.matches(ComponentMask.from_id(0u32), 1u64)
+
+    // Overlapping required and excluded matches nothing.
+    let impossible = QueryFilter.new().with_comp(5u32).without_comp(5u32)
+    assert !impossible.matches(ComponentMask.empty(), 10u64)
+    assert !impossible.matches(ComponentMask.from_id(5u32), 10u64)
+}
+
+test "prop query_filter matches agrees with EntityFilter and ChangeWindow" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let req = ComponentMask { bits: random.pick_any() }
+    let exc = ComponentMask { bits: random.pick_any() }
+    let mask = ComponentMask { bits: random.pick_any() }
+    let since = random.uint_span(0, 100)
+    let tick = random.uint_span(0, 150)
+
+    let q = QueryFilter.new().with_mask(req).without_mask(exc).changed_since(since)
+    let ef = EntityFilter.with_without(req, exc)
+    let cw = ChangeWindow.new(since, std.u64.MAX)
+
+    assert q.matches_mask(mask) == ef.matches(mask)
+    assert q.matches(mask, tick) == (ef.matches(mask) && cw.includes(tick))
+    let _ = seed
+}

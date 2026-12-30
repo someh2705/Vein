@@ -1,0 +1,90 @@
+namespace vein_ecs
+
+/// Fluent, `Copy` query filter combining an `EntityFilter` (required and excluded
+/// component masks) with an optional monotonic change-detection floor tick.
+///
+/// Component IDs `>= 64` are ignored safely via `ComponentMask`. When `changed_since`
+/// is set to `since`, matches require `change_tick > since`, matching
+/// `ComponentColumn.has_changes_since` and `ChangeWindow`.
+@derive(Copy, Eq, Show)
+pub struct QueryFilter {
+    pub filter: EntityFilter,
+    pub min_change_tick: Option<u64>,
+}
+
+/// Creates a filter matching any component mask and any change tick.
+pub fn QueryFilter.new() -> QueryFilter {
+    QueryFilter {
+        filter: EntityFilter.any(),
+        min_change_tick: .None,
+    }
+}
+
+/// Requires component `id` to be present in matched masks.
+pub fn QueryFilter.with_comp(f: QueryFilter, id: u32) -> QueryFilter {
+    QueryFilter {
+        filter: EntityFilter.with_without(f.filter.required.with_id(id), f.filter.excluded),
+        min_change_tick: f.min_change_tick,
+    }
+}
+
+/// Excludes component `id` from matched masks.
+pub fn QueryFilter.without_comp(f: QueryFilter, id: u32) -> QueryFilter {
+    QueryFilter {
+        filter: EntityFilter.with_without(f.filter.required, f.filter.excluded.with_id(id)),
+        min_change_tick: f.min_change_tick,
+    }
+}
+
+/// Requires every bit in `mask` to be present in matched masks.
+pub fn QueryFilter.with_mask(f: QueryFilter, mask: ComponentMask) -> QueryFilter {
+    QueryFilter {
+        filter: EntityFilter.with_without(
+            ComponentMask.union_mask(f.filter.required, mask),
+            f.filter.excluded,
+        ),
+        min_change_tick: f.min_change_tick,
+    }
+}
+
+/// Excludes every bit in `mask` from matched masks.
+pub fn QueryFilter.without_mask(f: QueryFilter, mask: ComponentMask) -> QueryFilter {
+    QueryFilter {
+        filter: EntityFilter.with_without(
+            f.filter.required,
+            ComponentMask.union_mask(f.filter.excluded, mask),
+        ),
+        min_change_tick: f.min_change_tick,
+    }
+}
+
+/// Restricts matches to entities with `change_tick > tick`.
+pub fn QueryFilter.changed_since(f: QueryFilter, tick: u64) -> QueryFilter {
+    QueryFilter {
+        filter: f.filter,
+        min_change_tick: .Some(tick),
+    }
+}
+
+/// Returns `true` if `mask` satisfies the required and excluded component constraints,
+/// ignoring `min_change_tick`.
+pub fn QueryFilter.matches_mask(f: QueryFilter, mask: ComponentMask) -> bool {
+    f.filter.matches(mask)
+}
+
+/// Returns `true` if `mask` satisfies required/excluded constraints and `change_tick`
+/// satisfies the optional `changed_since` floor (`change_tick > since`).
+pub fn QueryFilter.matches(f: QueryFilter, mask: ComponentMask, change_tick: u64) -> bool {
+    if !f.filter.matches(mask) {
+        return false
+    }
+    match f.min_change_tick {
+        .Some(since) => change_tick > since,
+        .None => true,
+    }
+}
+
+/// Extracts the underlying `EntityFilter` for interop with existing query helpers.
+pub fn QueryFilter.to_entity_filter(f: QueryFilter) -> EntityFilter {
+    f.filter
+}
