@@ -1,0 +1,428 @@
+namespace vein_nav
+
+priv const COST_CARDINAL: u32 = 10u32
+priv const COST_DIAGONAL: u32 = 14u32
+
+/// Integer 2D cell coordinate on a tile grid.
+@derive(Copy, Eq, Hash, Show)
+pub struct GridPos {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Result of a grid A* pathfinding query.
+///
+/// When `found` is `true`, `steps[0] == start` and `steps[steps.len() - 1] == goal`.
+pub struct PathResult {
+    pub found: bool,
+    pub steps: Vec<GridPos>,
+    pub cost: u32,
+}
+
+/// Summary of verifying reachability from a start tile to a slice of targets.
+pub struct ReachabilityReport {
+    pub total_targets: u32,
+    pub reachable_targets: u32,
+    pub unreachable_indices: Vec<u32>,
+    pub all_reachable: bool,
+}
+
+@derive(Copy)
+priv struct HeapEntry {
+    f: u32,
+    h: u32,
+    idx: u64,
+}
+
+/// Constructs a grid position `(x, y)`.
+pub fn GridPos.new(x: i32, y: i32) -> GridPos {
+    GridPos { x, y }
+}
+
+/// Returns the Manhattan distance `|a.x - b.x| + |a.y - b.y|`, saturating at `u32.MAX`.
+pub fn GridPos.manhattan(a: GridPos, b: GridPos) -> u32 {
+    let dx = a.x.to_i64() - b.x.to_i64()
+    let dy = a.y.to_i64() - b.y.to_i64()
+    let adx = if dx < 0 { -dx } else { dx }
+    let ady = if dy < 0 { -dy } else { dy }
+    let sum = adx + ady
+    if sum > std.u32.MAX.to_i64() {
+        std.u32.MAX
+    } else {
+        sum.to_u32()
+    }
+}
+
+priv fn cell_count(grid: vein_tilemap.TileGrid) -> u64 {
+    grid.width.to_u64() * grid.height.to_u64()
+}
+
+priv fn cell_index(width: u32, x: i32, y: i32) -> u64 {
+    y.to_u64() * width.to_u64() + x.to_u64()
+}
+
+priv fn pos_from_index(width: u32, idx: u64) -> GridPos {
+    let gw = width.to_u64()
+    GridPos {
+        x: (idx % gw).to_i32(),
+        y: (idx / gw).to_i32(),
+    }
+}
+
+priv fn empty_path_result() -> PathResult {
+    PathResult {
+        found: false,
+        steps: Vec.new<GridPos>(),
+        cost: 0u32,
+    }
+}
+
+priv fn heuristic(a: GridPos, b: GridPos, allow_diagonal: bool) -> u32 {
+    let dx = a.x.to_i64() - b.x.to_i64()
+    let dy = a.y.to_i64() - b.y.to_i64()
+    let adx = (if dx < 0 { -dx } else { dx }).to_u64()
+    let ady = (if dy < 0 { -dy } else { dy }).to_u64()
+    let h = if allow_diagonal {
+        let mn = if adx < ady { adx } else { ady }
+        let mx = if adx > ady { adx } else { ady }
+        COST_DIAGONAL.to_u64() * mn + COST_CARDINAL.to_u64() * (mx - mn)
+    } else {
+        COST_CARDINAL.to_u64() * (adx + ady)
+    }
+    if h > std.u32.MAX.to_u64() {
+        std.u32.MAX
+    } else {
+        h.to_u32()
+    }
+}
+
+priv fn entry_less(a: HeapEntry, b: HeapEntry) -> bool {
+    if a.f != b.f {
+        return a.f < b.f
+    }
+    if a.h != b.h {
+        return a.h < b.h
+    }
+    a.idx < b.idx
+}
+
+priv fn heap_push(mut heap: Vec<HeapEntry>, entry: HeapEntry) {
+    let pos = heap.len()
+    heap.push(entry)
+    while pos > 0u64 {
+        let parent = (pos - 1u64) / 2u64
+        let p_entry = heap[parent]
+        let c_entry = heap[pos]
+        if entry_less(c_entry, p_entry) {
+            heap[parent] = c_entry
+            heap[pos] = p_entry
+            pos = parent
+        } else {
+            break
+        }
+    }
+}
+
+priv fn heap_pop(mut heap: Vec<HeapEntry>) -> Option<HeapEntry> {
+    let n = heap.len()
+    if n == 0u64 {
+        return .None
+    }
+    let top = heap[0u64]
+    let last = try {
+        heap.pop()?
+    } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let rem = heap.len()
+    if rem == 0u64 {
+        return .Some(top)
+    }
+    heap[0u64] = last
+    let pos: u64 = 0u64
+    while true {
+        let left = pos * 2u64 + 1u64
+        if left >= rem {
+            break
+        }
+        let right = left + 1u64
+        let best = left
+        if right < rem && entry_less(heap[right], heap[left]) {
+            best = right
+        }
+        if entry_less(heap[best], heap[pos]) {
+            let tmp = heap[pos]
+            heap[pos] = heap[best]
+            heap[best] = tmp
+            pos = best
+        } else {
+            break
+        }
+    }
+    .Some(top)
+}
+
+priv fn relax_neighbor(
+    grid: vein_tilemap.TileGrid,
+    cur_idx: u64,
+    cur_x: i64,
+    cur_y: i64,
+    cur_g: u32,
+    dx: i64,
+    dy: i64,
+    move_cost: u32,
+    goal: GridPos,
+    allow_diagonal: bool,
+    mut g_score: Vec<u32>,
+    mut parent: Vec<u64>,
+    mut closed: Vec<u8>,
+    mut open: Vec<HeapEntry>,
+) {
+    let nx64 = cur_x + dx
+    let ny64 = cur_y + dy
+    let gw = grid.width.to_i64()
+    let gh = grid.height.to_i64()
+    if nx64 < 0 || ny64 < 0 || nx64 >= gw || ny64 >= gh {
+        return
+    }
+    let nx = nx64.to_i32()
+    let ny = ny64.to_i32()
+    if grid.is_solid(nx, ny) {
+        return
+    }
+    // Enforce no corner-cutting on diagonal steps: both adjacent cardinals must be walkable.
+    if dx != 0 && dy != 0 {
+        if grid.is_solid(nx, cur_y.to_i32()) || grid.is_solid(cur_x.to_i32(), ny) {
+            return
+        }
+    }
+    let nidx = cell_index(grid.width, nx, ny)
+    if closed[nidx] != 0u8 {
+        return
+    }
+    let tent_u64 = cur_g.to_u64() + move_cost.to_u64()
+    if tent_u64 >= std.u32.MAX.to_u64() {
+        return
+    }
+    let tent_g = tent_u64.to_u32()
+    if tent_g < g_score[nidx] {
+        g_score[nidx] = tent_g
+        parent[nidx] = cur_idx
+        let h = heuristic(GridPos { x: nx, y: ny }, goal, allow_diagonal)
+        let f_u64 = tent_g.to_u64() + h.to_u64()
+        let f = if f_u64 > std.u32.MAX.to_u64() { std.u32.MAX } else { f_u64.to_u32() }
+        heap_push(mut open, HeapEntry { f, h, idx: nidx })
+    }
+}
+
+priv fn reconstruct_path(
+    width: u32,
+    start_idx: u64,
+    goal_idx: u64,
+    parent: Vec<u64>,
+) -> Vec<GridPos> {
+    let rev = Vec.new<GridPos>()
+    let cur = goal_idx
+    while true {
+        rev.push(pos_from_index(width, cur))
+        if cur == start_idx {
+            break
+        }
+        cur = parent[cur]
+    }
+    let n = rev.len()
+    let steps = Vec.with_capacity<GridPos>(n)
+    let i = n
+    while i > 0u64 {
+        i = i - 1u64
+        steps.push(rev[i])
+    }
+    steps
+}
+
+/// Computes a deterministic A* shortest path from `start` to `goal` on `grid`.
+///
+/// Cardinal moves cost `10`. When `allow_diagonal` is `true`, diagonal moves
+/// cost `14` and are only permitted when both adjacent cardinal tiles are
+/// walkable (no corner-cutting). Ties break deterministically by lowest `f`,
+/// lowest `h`, then lowest row-major cell index.
+///
+/// Returns `found: false` when `start` or `goal` is out of bounds or solid, or
+/// when no walkable path exists.
+pub fn find_path_grid(
+    grid: vein_tilemap.TileGrid,
+    start: GridPos,
+    goal: GridPos,
+    allow_diagonal: bool,
+) -> PathResult {
+    if grid.width == 0u32 || grid.height == 0u32 {
+        return empty_path_result()
+    }
+    if grid.is_solid(start.x, start.y) || grid.is_solid(goal.x, goal.y) {
+        return empty_path_result()
+    }
+    if start == goal {
+        let steps = Vec.with_capacity<GridPos>(1u64)
+        steps.push(start)
+        return PathResult {
+            found: true,
+            steps: move steps,
+            cost: 0u32,
+        }
+    }
+
+    let total = cell_count(grid)
+    let g_score = Vec.with_capacity<u32>(total)
+    let parent = Vec.with_capacity<u64>(total)
+    let closed = Vec.with_capacity<u8>(total)
+    for _ in 0..total {
+        g_score.push(std.u32.MAX)
+        parent.push(std.u64.MAX)
+        closed.push(0u8)
+    }
+
+    let start_idx = cell_index(grid.width, start.x, start.y)
+    let goal_idx = cell_index(grid.width, goal.x, goal.y)
+    let start_h = heuristic(start, goal, allow_diagonal)
+    g_score[start_idx] = 0u32
+
+    let open = Vec.new<HeapEntry>()
+    heap_push(mut open, HeapEntry { f: start_h, h: start_h, idx: start_idx })
+
+    let gw = grid.width.to_u64()
+    while true {
+        let next_opt = heap_pop(mut open)
+        let cur = match next_opt {
+            .Some(v) => v,
+            .None => break,
+        }
+        let cur_idx = cur.idx
+        if closed[cur_idx] != 0u8 {
+            continue
+        }
+        if cur_idx == goal_idx {
+            let steps = reconstruct_path(grid.width, start_idx, goal_idx, parent)
+            return PathResult {
+                found: true,
+                steps: move steps,
+                cost: g_score[goal_idx],
+            }
+        }
+        closed[cur_idx] = 1u8
+        let cur_x = (cur_idx % gw).to_i64()
+        let cur_y = (cur_idx / gw).to_i64()
+        let cur_g = g_score[cur_idx]
+
+        relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, 0, -1, COST_CARDINAL, goal, allow_diagonal, mut g_score, mut parent, mut closed, mut open)
+        relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, -1, 0, COST_CARDINAL, goal, allow_diagonal, mut g_score, mut parent, mut closed, mut open)
+        relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, 1, 0, COST_CARDINAL, goal, allow_diagonal, mut g_score, mut parent, mut closed, mut open)
+        relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, 0, 1, COST_CARDINAL, goal, allow_diagonal, mut g_score, mut parent, mut closed, mut open)
+
+        if allow_diagonal {
+            relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, -1, -1, COST_DIAGONAL, goal, true, mut g_score, mut parent, mut closed, mut open)
+            relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, 1, -1, COST_DIAGONAL, goal, true, mut g_score, mut parent, mut closed, mut open)
+            relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, -1, 1, COST_DIAGONAL, goal, true, mut g_score, mut parent, mut closed, mut open)
+            relax_neighbor(grid, cur_idx, cur_x, cur_y, cur_g, 1, 1, COST_DIAGONAL, goal, true, mut g_score, mut parent, mut closed, mut open)
+        }
+    }
+
+    empty_path_result()
+}
+
+priv fn bfs_try_visit(
+    grid: vein_tilemap.TileGrid,
+    nx64: i64,
+    ny64: i64,
+    next_d: u32,
+    mut dist: Vec<u32>,
+    mut queue: Vec<u64>,
+) {
+    let gw = grid.width.to_i64()
+    let gh = grid.height.to_i64()
+    if nx64 < 0 || ny64 < 0 || nx64 >= gw || ny64 >= gh {
+        return
+    }
+    let nx = nx64.to_i32()
+    let ny = ny64.to_i32()
+    if grid.is_solid(nx, ny) {
+        return
+    }
+    let nidx = cell_index(grid.width, nx, ny)
+    if dist[nidx] != std.u32.MAX {
+        return
+    }
+    dist[nidx] = next_d
+    queue.push(nidx)
+}
+
+/// Computes a 4-connected BFS distance field from `goal` over the entire grid.
+///
+/// The returned vector has length `grid.width * grid.height` in row-major order.
+/// Solid cells, unreachable cells, and every cell when `goal` is out of bounds
+/// or solid receive `std.u32.MAX`.
+pub fn compute_distance_field(grid: vein_tilemap.TileGrid, goal: GridPos) -> Vec<u32> {
+    let total = cell_count(grid)
+    let dist = Vec.with_capacity<u32>(total)
+    for _ in 0..total {
+        dist.push(std.u32.MAX)
+    }
+    if grid.width == 0u32 || grid.height == 0u32 || grid.is_solid(goal.x, goal.y) {
+        return dist
+    }
+    let goal_idx = cell_index(grid.width, goal.x, goal.y)
+    let queue = Vec.new<u64>()
+    dist[goal_idx] = 0u32
+    queue.push(goal_idx)
+    let gw = grid.width.to_u64()
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur = queue[head]
+        head = head + 1u64
+        let cur_d = dist[cur]
+        if cur_d >= std.u32.MAX - 1u32 {
+            continue
+        }
+        let next_d = cur_d + 1u32
+        let cx = (cur % gw).to_i64()
+        let cy = (cur / gw).to_i64()
+        bfs_try_visit(grid, cx, cy - 1, next_d, mut dist, mut queue)
+        bfs_try_visit(grid, cx - 1, cy, next_d, mut dist, mut queue)
+        bfs_try_visit(grid, cx + 1, cy, next_d, mut dist, mut queue)
+        bfs_try_visit(grid, cx, cy + 1, next_d, mut dist, mut queue)
+    }
+    dist
+}
+
+/// Checks which `targets` are 4-connected reachable from `start` in `O(W * H + len(targets))`
+/// by reusing a single BFS distance field.
+pub fn audit_reachability(
+    grid: vein_tilemap.TileGrid,
+    start: GridPos,
+    targets: [GridPos],
+) -> ReachabilityReport {
+    let field = compute_distance_field(grid, start)
+    let unreachable = Vec.new<u32>()
+    let reachable: u32 = 0u32
+    let n = targets.len()
+    for i in 0..n {
+        let t = targets[i]
+        let ok = if grid.in_bounds(t.x, t.y) && !grid.is_solid(t.x, t.y) {
+            let idx = cell_index(grid.width, t.x, t.y)
+            field[idx] != std.u32.MAX
+        } else {
+            false
+        }
+        if ok {
+            reachable = reachable + 1u32
+        } else {
+            unreachable.push(i.to_u32())
+        }
+    }
+    let all_ok = unreachable.len() == 0u64
+    ReachabilityReport {
+        total_targets: n.to_u32(),
+        reachable_targets: reachable,
+        unreachable_indices: move unreachable,
+        all_reachable: all_ok,
+    }
+}

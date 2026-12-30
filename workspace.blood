@@ -14,6 +14,8 @@ Workspace {
         "pkg/vein_anim",
         "pkg/vein_tilemap",
         "pkg/vein_particles",
+        "pkg/vein_nav",
+        "pkg/vein_procgen",
         "examples/orbit_sim",
         "examples/vein_arena",
     ]

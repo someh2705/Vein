@@ -1,0 +1,250 @@
+namespace vein_nav
+
+priv fn abs_i64(v: i64) -> i64 {
+    if v < 0 { -v } else { v }
+}
+
+priv fn assert_valid_path(
+    grid: vein_tilemap.TileGrid,
+    start: GridPos,
+    goal: GridPos,
+    allow_diagonal: bool,
+    res: PathResult,
+) {
+    assert res.found
+    let n = res.steps.len()
+    assert n >= 1u64
+    assert res.steps[0u64] == start
+    assert res.steps[n - 1u64] == goal
+
+    let total_cost: u32 = 0u32
+    for i in 0..n {
+        let p = res.steps[i]
+        assert grid.in_bounds(p.x, p.y)
+        assert !grid.is_solid(p.x, p.y)
+        if i > 0u64 {
+            let prev = res.steps[i - 1u64]
+            let dx = abs_i64(p.x.to_i64() - prev.x.to_i64())
+            let dy = abs_i64(p.y.to_i64() - prev.y.to_i64())
+            if allow_diagonal {
+                assert dx <= 1 && dy <= 1
+                assert dx + dy >= 1
+                if dx == 1 && dy == 1 {
+                    // No corner-cutting: both adjacent cardinal cells must be walkable.
+                    assert !grid.is_solid(p.x, prev.y)
+                    assert !grid.is_solid(prev.x, p.y)
+                    total_cost = total_cost + 14u32
+                } else {
+                    total_cost = total_cost + 10u32
+                }
+            } else {
+                assert dx + dy == 1
+                total_cost = total_cost + 10u32
+            }
+        }
+    }
+    assert res.cost == total_cost
+}
+
+test "vein_nav version matches 1.9.0" {
+    assert version() == "1.9.0"
+}
+
+test "GridPos new and manhattan" {
+    let a = GridPos.new(2, -3)
+    let b = GridPos.new(-4, 5)
+    assert GridPos.manhattan(a, b) == 14u32
+    assert GridPos.manhattan(a, a) == 0u32
+    assert GridPos.manhattan(GridPos.new(0, 0), GridPos.new(100, 0)) == 100u32
+}
+
+test "find_path_grid direct path and trivial start equals goal" {
+    let g = vein_tilemap.TileGrid.new(5u32, 5u32, 0u16, false)
+    let s = GridPos.new(0, 0)
+    let goal = GridPos.new(3, 0)
+
+    let same = find_path_grid(g, s, s, false)
+    assert same.found
+    assert same.cost == 0u32
+    assert same.steps.len() == 1u64
+    assert same.steps[0u64] == s
+
+    let direct = find_path_grid(g, s, goal, false)
+    assert_valid_path(g, s, goal, false, direct)
+    assert direct.cost == 30u32
+    assert direct.steps.len() == 4u64
+
+    // Deterministic tie-breaking: repeating returns identical steps and cost.
+    let direct2 = find_path_grid(g, s, goal, false)
+    assert direct2.cost == direct.cost
+    assert direct2.steps.len() == direct.steps.len()
+    for i in 0..direct.steps.len() {
+        assert direct2.steps[i] == direct.steps[i]
+    }
+}
+
+test "find_path_grid detours around obstacle wall" {
+    let g = vein_tilemap.TileGrid.new(5u32, 5u32, 0u16, false)
+    // Vertical wall at x = 2 blocking y = 0..3, leaving gap at (2, 4).
+    g.fill_rect(2, 0, 1u32, 4u32, 1u16, true)
+
+    let s = GridPos.new(0, 0)
+    let goal = GridPos.new(4, 0)
+    let res = find_path_grid(g, s, goal, false)
+    assert_valid_path(g, s, goal, false, res)
+    // Optimal 4-way detour goes down to y=4, across x=2, back up to y=0: 4 + 4 + 4 = 12 steps.
+    assert res.cost == 120u32
+    assert res.steps.len() == 13u64
+}
+
+test "find_path_grid returns found false for walled goal or invalid endpoints" {
+    let g = vein_tilemap.TileGrid.new(5u32, 5u32, 0u16, false)
+    // Seal off (4, 4) completely.
+    g.set_solid(3, 4, true)
+    g.set_solid(4, 3, true)
+    g.set_solid(3, 3, true)
+
+    let s = GridPos.new(0, 0)
+    let walled = find_path_grid(g, s, GridPos.new(4, 4), true)
+    assert !walled.found
+    assert walled.steps.len() == 0u64
+    assert walled.cost == 0u32
+
+    // Out-of-bounds and solid endpoints safely return found: false.
+    assert !find_path_grid(g, GridPos.new(-1, 0), GridPos.new(1, 1), false).found
+    assert !find_path_grid(g, GridPos.new(0, 0), GridPos.new(5, 0), false).found
+    assert !find_path_grid(g, GridPos.new(3, 4), GridPos.new(0, 0), false).found
+    assert !find_path_grid(g, GridPos.new(0, 0), GridPos.new(4, 3), true).found
+
+    // Empty grid safely returns found: false.
+    let empty = vein_tilemap.TileGrid.new(0u32, 0u32, 0u16, false)
+    assert !find_path_grid(empty, GridPos.new(0, 0), GridPos.new(0, 0), false).found
+}
+
+test "find_path_grid allow_diagonal uses cost 14 and forbids corner-cutting" {
+    // Open 3x3 grid: diagonal from (0, 0) to (2, 2) costs 2 * 14 = 28.
+    let open = vein_tilemap.TileGrid.new(3u32, 3u32, 0u16, false)
+    let s = GridPos.new(0, 0)
+    let goal = GridPos.new(2, 2)
+    let diag_res = find_path_grid(open, s, goal, true)
+    assert_valid_path(open, s, goal, true, diag_res)
+    assert diag_res.cost == 28u32
+    assert diag_res.steps.len() == 3u64
+
+    // Diagonal pinch: walls at (1, 0) and (0, 1) prevent cutting from (0, 0) to (1, 1).
+    let pinch = vein_tilemap.TileGrid.new(3u32, 3u32, 0u16, false)
+    pinch.set_solid(1, 0, true)
+    pinch.set_solid(0, 1, true)
+    let blocked = find_path_grid(pinch, GridPos.new(0, 0), GridPos.new(1, 1), true)
+    assert !blocked.found
+
+    // Single adjacent wall on a corner: must go around via cardinal tile instead of cutting.
+    let corner = vein_tilemap.TileGrid.new(3u32, 3u32, 0u16, false)
+    corner.set_solid(1, 0, true)
+    let detoured = find_path_grid(corner, GridPos.new(0, 0), GridPos.new(1, 1), true)
+    assert_valid_path(corner, GridPos.new(0, 0), GridPos.new(1, 1), true, detoured)
+    assert detoured.cost == 20u32
+    assert detoured.steps.len() == 3u64
+    assert detoured.steps[1u64] == GridPos.new(0, 1)
+}
+
+test "compute_distance_field monotonicity and unreachable sentinel" {
+    let g = vein_tilemap.TileGrid.new(5u32, 4u32, 0u16, false)
+    g.fill_rect(2, 0, 1u32, 3u32, 1u16, true)
+    // Seal off (4, 0).
+    g.set_solid(3, 0, true)
+    g.set_solid(4, 1, true)
+
+    let goal = GridPos.new(0, 0)
+    let dist = compute_distance_field(g, goal)
+    assert dist.len() == 20u64
+    assert dist[0u64] == 0u32
+
+    // Solid cells and unreachable island get u32.MAX.
+    assert dist[2u64] == std.u32.MAX
+    assert dist[4u64] == std.u32.MAX
+
+    // Every finite cell with d > 0 has a walkable cardinal neighbor with distance d - 1.
+    for y in 0..4 {
+        for x in 0..5 {
+            let idx = y * 5u64 + x
+            let d = dist[idx]
+            if d != std.u32.MAX && d > 0u32 {
+                let has_prev = false
+                if x > 0u64 && dist[idx - 1u64] == d - 1u32 { has_prev = true }
+                if x < 4u64 && dist[idx + 1u64] == d - 1u32 { has_prev = true }
+                if y > 0u64 && dist[idx - 5u64] == d - 1u32 { has_prev = true }
+                if y < 3u64 && dist[idx + 5u64] == d - 1u32 { has_prev = true }
+                assert has_prev
+            }
+        }
+    }
+
+    // Distance field from wall or out-of-bounds goal is all u32.MAX.
+    let bad = compute_distance_field(g, GridPos.new(2, 0))
+    assert bad.len() == 20u64
+    assert bad[0u64] == std.u32.MAX
+}
+
+test "audit_reachability reports reachable and unreachable target indices" {
+    let g = vein_tilemap.TileGrid.new(5u32, 5u32, 0u16, false)
+    // Wall separating column x=4 completely.
+    g.fill_rect(3, 0, 1u32, 5u32, 1u16, true)
+
+    let targets = Vec.new<GridPos>()
+    targets.push(GridPos.new(2, 2))
+    targets.push(GridPos.new(4, 2))
+    targets.push(GridPos.new(3, 1))
+    targets.push(GridPos.new(0, 4))
+    targets.push(GridPos.new(9, 9))
+
+    let report = audit_reachability(g, GridPos.new(0, 0), targets.view_of())
+    assert report.total_targets == 5u32
+    assert report.reachable_targets == 2u32
+    assert !report.all_reachable
+    assert report.unreachable_indices.len() == 3u64
+    assert report.unreachable_indices[0u64] == 1u32
+    assert report.unreachable_indices[1u64] == 2u32
+    assert report.unreachable_indices[2u64] == 4u32
+
+    let ok_targets = Vec.new<GridPos>()
+    ok_targets.push(GridPos.new(0, 0))
+    ok_targets.push(GridPos.new(2, 4))
+    let ok_report = audit_reachability(g, GridPos.new(0, 0), ok_targets.view_of())
+    assert ok_report.total_targets == 2u32
+    assert ok_report.reachable_targets == 2u32
+    assert ok_report.all_reachable
+    assert ok_report.unreachable_indices.len() == 0u64
+}
+
+test "property: find_path_grid paths are valid, in-bounds, non-solid, and respect corner rules" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let _ = seed
+    let w = random.uint_span(1u64, 10u64).to_u32()
+    let h = random.uint_span(1u64, 10u64).to_u32()
+    let g = vein_tilemap.TileGrid.new(w, h, 0u16, false)
+    for y in 0..h.to_i32() {
+        for x in 0..w.to_i32() {
+            let wall = random.uint_span(0u64, 3u64) == 0u64
+            g.set_solid(x, y, wall)
+        }
+    }
+    let start = GridPos.new(
+        random.int_span(0, (w - 1u32).to_i64()).to_i32(),
+        random.int_span(0, (h - 1u32).to_i64()).to_i32(),
+    )
+    let goal = GridPos.new(
+        random.int_span(0, (w - 1u32).to_i64()).to_i32(),
+        random.int_span(0, (h - 1u32).to_i64()).to_i32(),
+    )
+    let allow_diag = random.uint_span(0u64, 2u64) == 1u64
+    let res = find_path_grid(g, start, goal, allow_diag)
+    if res.found {
+        assert_valid_path(g, start, goal, allow_diag, res)
+    } else {
+        assert res.steps.len() == 0u64
+        assert res.cost == 0u32
+    }
+}
