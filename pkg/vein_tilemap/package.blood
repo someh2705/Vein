@@ -1,0 +1,10 @@
+/// vein_tilemap: Pure dense 2D tile grid, flood-fill reachability, and connectivity auditing.
+Package {
+    name: "vein_tilemap"
+    version: "1.4.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+    ]
+}

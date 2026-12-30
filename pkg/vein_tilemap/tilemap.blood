@@ -1,0 +1,256 @@
+namespace vein_tilemap
+
+priv const ASCII_WALL: u8 = 35u8
+priv const ASCII_FLOOR: u8 = 46u8
+priv const ASCII_NEWLINE: u8 = 10u8
+
+/// Dense 2D tile grid with separate tile IDs and solid/collision flags.
+///
+/// Out-of-bounds coordinates are treated as solid walls by `is_solid` and
+/// return `.None` / `false` for `get_tile`, `set_tile`, and `set_solid`.
+pub struct TileGrid {
+    pub width: u32,
+    pub height: u32,
+    priv tiles: Vec<u16>,
+    priv solid: Vec<u8>,
+}
+
+priv fn cell_count(width: u32, height: u32) -> u64 {
+    width.to_u64() * height.to_u64()
+}
+
+priv fn cell_index(width: u32, x: i32, y: i32) -> u64 {
+    y.to_u64() * width.to_u64() + x.to_u64()
+}
+
+priv fn solid_flag(solid: bool) -> u8 {
+    if solid {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+priv fn try_enqueue(
+    g: TileGrid,
+    nx: i64,
+    ny: i64,
+    mut visited: Vec<u8>,
+    mut queue: Vec<u64>,
+) {
+    let w = g.width.to_i64()
+    let h = g.height.to_i64()
+    if nx < 0 || ny < 0 || nx >= w || ny >= h {
+        return
+    }
+    let idx = ny.to_u64() * g.width.to_u64() + nx.to_u64()
+    if g.solid[idx] != 0u8 || visited[idx] != 0u8 {
+        return
+    }
+    visited[idx] = 1u8
+    queue.push(idx)
+}
+
+/// Allocates a `width * height` tile grid initialized with `default_tile` and `default_solid`.
+pub fn TileGrid.new(width: u32, height: u32, default_tile: u16, default_solid: bool) -> TileGrid {
+    let count = cell_count(width, height)
+    let tiles = Vec.with_capacity<u16>(count)
+    let solid = Vec.with_capacity<u8>(count)
+    let flag = solid_flag(default_solid)
+    for _ in 0..count {
+        tiles.push(default_tile)
+        solid.push(flag)
+    }
+    TileGrid {
+        width,
+        height,
+        tiles: move tiles,
+        solid: move solid,
+    }
+}
+
+/// Returns `true` when `(x, y)` lies inside `[0, width) x [0, height)`.
+pub fn TileGrid.in_bounds(g: TileGrid, x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 {
+        return false
+    }
+    x.to_u64() < g.width.to_u64() && y.to_u64() < g.height.to_u64()
+}
+
+/// Returns the tile ID at `(x, y)`, or `.None` if out of bounds.
+pub fn TileGrid.get_tile(g: TileGrid, x: i32, y: i32) -> Option<u16> {
+    if !g.in_bounds(x, y) {
+        return .None
+    }
+    let idx = cell_index(g.width, x, y)
+    .Some(g.tiles[idx])
+}
+
+/// Sets the tile ID at `(x, y)`; returns `false` if out of bounds.
+pub fn TileGrid.set_tile(mut g: TileGrid, x: i32, y: i32, tile: u16) -> bool {
+    if !g.in_bounds(x, y) {
+        return false
+    }
+    let idx = cell_index(g.width, x, y)
+    g.tiles[idx] = tile
+    true
+}
+
+/// Returns `true` if `(x, y)` is solid or out of bounds so borders act as walls.
+pub fn TileGrid.is_solid(g: TileGrid, x: i32, y: i32) -> bool {
+    if !g.in_bounds(x, y) {
+        return true
+    }
+    let idx = cell_index(g.width, x, y)
+    g.solid[idx] != 0u8
+}
+
+/// Sets the solid flag at `(x, y)`; returns `false` if out of bounds.
+pub fn TileGrid.set_solid(mut g: TileGrid, x: i32, y: i32, solid: bool) -> bool {
+    if !g.in_bounds(x, y) {
+        return false
+    }
+    let idx = cell_index(g.width, x, y)
+    g.solid[idx] = solid_flag(solid)
+    true
+}
+
+/// Fills the axis-aligned rectangle `[x, x + w) x [y, y + h)` clipped to grid bounds.
+pub fn TileGrid.fill_rect(
+    mut g: TileGrid,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    tile: u16,
+    solid: bool,
+) {
+    if w == 0u32 || h == 0u32 || g.width == 0u32 || g.height == 0u32 {
+        return
+    }
+    let gw = g.width.to_i64()
+    let gh = g.height.to_i64()
+    let x0 = x.to_i64()
+    let y0 = y.to_i64()
+    let x1 = x0 + w.to_i64()
+    let y1 = y0 + h.to_i64()
+    let cx0 = if x0 < 0 { 0 } else { x0 }
+    let cy0 = if y0 < 0 { 0 } else { y0 }
+    let cx1 = if x1 > gw { gw } else { x1 }
+    let cy1 = if y1 > gh { gh } else { y1 }
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return
+    }
+    let flag = solid_flag(solid)
+    let gw_u64 = g.width.to_u64()
+    for ry in cy0..cy1 {
+        let row_off = ry.to_u64() * gw_u64
+        for rx in cx0..cx1 {
+            let idx = row_off + rx.to_u64()
+            g.tiles[idx] = tile
+            g.solid[idx] = flag
+        }
+    }
+}
+
+/// Returns the total number of non-solid (walkable) cells in the grid.
+pub fn TileGrid.walkable_count(g: TileGrid) -> u64 {
+    let total = cell_count(g.width, g.height)
+    let count: u64 = 0u64
+    for i in 0..total {
+        if g.solid[i] == 0u8 {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+/// Computes 4-connected iterative BFS reachability from `(start_x, start_y)`.
+///
+/// Returns a flat `width * height` mask containing `1` for reachable walkable
+/// cells and `0` for walls, unreachable cells, or when the start cell is out of
+/// bounds or solid.
+pub fn TileGrid.flood_fill_reachable(g: TileGrid, start_x: i32, start_y: i32) -> Vec<u8> {
+    let total = cell_count(g.width, g.height)
+    let visited = Vec.with_capacity<u8>(total)
+    for _ in 0..total {
+        visited.push(0u8)
+    }
+    if g.is_solid(start_x, start_y) {
+        return visited
+    }
+    let gw = g.width.to_u64()
+    let start_idx = cell_index(g.width, start_x, start_y)
+    let queue = Vec.new<u64>()
+    visited[start_idx] = 1u8
+    queue.push(start_idx)
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur = queue[head]
+        head = head + 1u64
+        let cx = (cur % gw).to_i64()
+        let cy = (cur / gw).to_i64()
+        try_enqueue(g, cx - 1, cy, mut visited, mut queue)
+        try_enqueue(g, cx + 1, cy, mut visited, mut queue)
+        try_enqueue(g, cx, cy - 1, mut visited, mut queue)
+        try_enqueue(g, cx, cy + 1, mut visited, mut queue)
+    }
+    visited
+}
+
+/// Returns `true` iff the grid has zero walkable cells or all walkable cells are
+/// 4-connected to the first walkable cell.
+pub fn TileGrid.is_fully_connected(g: TileGrid) -> bool {
+    let total = cell_count(g.width, g.height)
+    if total == 0u64 {
+        return true
+    }
+    let gw = g.width.to_u64()
+    let found = false
+    let start_x: i32 = 0
+    let start_y: i32 = 0
+    for i in 0..total {
+        if g.solid[i] == 0u8 {
+            start_x = (i % gw).to_i32()
+            start_y = (i / gw).to_i32()
+            found = true
+            break
+        }
+    }
+    if !found {
+        return true
+    }
+    let reachable = g.flood_fill_reachable(start_x, start_y)
+    for i in 0..total {
+        if g.solid[i] == 0u8 && reachable[i] == 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Renders the grid as newline-separated ASCII rows (`#` for solid, `.` for walkable).
+pub fn TileGrid.to_ascii(g: TileGrid) -> str {
+    let w = g.width.to_u64()
+    let h = g.height.to_u64()
+    if w == 0u64 || h == 0u64 {
+        return ""
+    }
+    let cap = h * w + (h - 1u64)
+    let out = std.bytes.Bytes.with_capacity(cap)
+    for y in 0..h {
+        if y > 0u64 {
+            out.push_byte(ASCII_NEWLINE)
+        }
+        let row_off = y * w
+        for x in 0..w {
+            let idx = row_off + x
+            if g.solid[idx] != 0u8 {
+                out.push_byte(ASCII_WALL)
+            } else {
+                out.push_byte(ASCII_FLOOR)
+            }
+        }
+    }
+    out.into_str_lossy()
+}

@@ -1,0 +1,180 @@
+namespace vein_tilemap
+
+priv fn count_ones(mask: Vec<u8>) -> u64 {
+    let total: u64 = 0u64
+    for i in 0..mask.len() {
+        if mask[i] != 0u8 {
+            total = total + 1u64
+        }
+    }
+    total
+}
+
+test "vein_tilemap version matches 1.4.0" {
+    assert version() == "1.4.0"
+}
+
+test "TileGrid bounds, get_tile, set_tile, is_solid, and set_solid" {
+    let g = TileGrid.new(4u32, 3u32, 7u16, false)
+    assert g.width == 4u32
+    assert g.height == 3u32
+    assert g.in_bounds(0, 0)
+    assert g.in_bounds(3, 2)
+    assert !g.in_bounds(-1, 0)
+    assert !g.in_bounds(0, -1)
+    assert !g.in_bounds(4, 0)
+    assert !g.in_bounds(0, 3)
+
+    // Out-of-bounds acts as solid wall and rejects writes.
+    assert g.is_solid(-1, 0)
+    assert g.is_solid(4, 2)
+    assert g.is_solid(1, 3)
+    assert g.get_tile(-1, 0) == .None
+    assert g.get_tile(4, 0) == .None
+    assert !g.set_tile(-1, 0, 99u16)
+    assert !g.set_solid(0, 3, true)
+
+    // In-bounds reads and writes succeed.
+    assert g.get_tile(2, 1) == .Some(7u16)
+    assert !g.is_solid(2, 1)
+    assert g.set_tile(2, 1, 42u16)
+    assert g.get_tile(2, 1) == .Some(42u16)
+    assert g.set_solid(2, 1, true)
+    assert g.is_solid(2, 1)
+    assert g.set_solid(2, 1, false)
+    assert !g.is_solid(2, 1)
+}
+
+test "TileGrid fill_rect clips to bounds and updates walkable_count" {
+    let g = TileGrid.new(6u32, 5u32, 1u16, true)
+    assert g.walkable_count() == 0u64
+
+    // Partially out-of-bounds fill clips cleanly.
+    g.fill_rect(-2, -1, 5u32, 4u32, 2u16, false)
+    // Clipped area is [0, 3) x [0, 3) = 9 cells.
+    assert g.walkable_count() == 9u64
+    assert g.get_tile(0, 0) == .Some(2u16)
+    assert g.get_tile(2, 2) == .Some(2u16)
+    assert !g.is_solid(2, 2)
+    assert g.get_tile(3, 2) == .Some(1u16)
+    assert g.is_solid(3, 2)
+
+    // Zero-sized rect is a no-op.
+    g.fill_rect(0, 0, 0u32, 5u32, 9u16, true)
+    g.fill_rect(0, 0, 5u32, 0u32, 9u16, true)
+    assert g.walkable_count() == 9u64
+
+    // Far out-of-bounds rect and huge dimensions do not overflow or modify cells.
+    g.fill_rect(100, 100, 4294967295u32, 4294967295u32, 5u16, false)
+    assert g.walkable_count() == 9u64
+
+    // Fill past right/bottom edge clips cleanly.
+    g.fill_rect(4, 3, 10u32, 10u32, 3u16, false)
+    // Adds [4, 6) x [3, 5) = 4 cells.
+    assert g.walkable_count() == 13u64
+    assert g.get_tile(5, 4) == .Some(3u16)
+}
+
+test "flood_fill_reachable navigates around walls and respects start cell" {
+    let g = TileGrid.new(5u32, 5u32, 0u16, false)
+    // Vertical wall at x = 2 leaving a single doorway at y = 4.
+    g.fill_rect(2, 0, 1u32, 4u32, 1u16, true)
+    assert g.walkable_count() == 21u64
+
+    let mask = g.flood_fill_reachable(0, 0)
+    assert mask.len() == 25u64
+    assert count_ones(mask) == 21u64
+    // Spot-check opposite side of wall (reached through doorway at (2, 4)).
+    assert mask[0u64] == 1u8
+    assert mask[4u64] == 1u8
+    // Wall cells remain 0.
+    assert mask[2u64] == 0u8
+    assert mask[17u64] == 0u8
+    // Doorway cell is reachable.
+    assert mask[22u64] == 1u8
+
+    // Starting on a wall or out of bounds yields an all-zero mask.
+    let wall_mask = g.flood_fill_reachable(2, 1)
+    assert wall_mask.len() == 25u64
+    assert count_ones(wall_mask) == 0u64
+
+    let oob_mask = g.flood_fill_reachable(-1, 0)
+    assert oob_mask.len() == 25u64
+    assert count_ones(oob_mask) == 0u64
+}
+
+test "is_fully_connected handles connected rooms, walled islands, empty, and all-solid grids" {
+    // Empty (0x0) grid is trivially connected.
+    let empty = TileGrid.new(0u32, 0u32, 0u16, false)
+    assert empty.walkable_count() == 0u64
+    assert empty.is_fully_connected()
+
+    // All-solid grid has 0 walkable tiles and is connected.
+    let solid = TileGrid.new(4u32, 4u32, 1u16, true)
+    assert solid.walkable_count() == 0u64
+    assert solid.is_fully_connected()
+
+    // Two rooms separated by a complete wall -> disconnected.
+    let split = TileGrid.new(7u32, 5u32, 1u16, true)
+    split.fill_rect(1, 1, 2u32, 3u32, 0u16, false)
+    split.fill_rect(4, 1, 2u32, 3u32, 0u16, false)
+    assert split.walkable_count() == 12u64
+    assert !split.is_fully_connected()
+
+    // Diagonal touch only is NOT 4-connected.
+    let diag = TileGrid.new(2u32, 2u32, 1u16, true)
+    diag.set_solid(0, 0, false)
+    diag.set_solid(1, 1, false)
+    assert !diag.is_fully_connected()
+
+    // Punch a corridor between the two rooms -> connected.
+    split.set_solid(3, 2, false)
+    assert split.walkable_count() == 13u64
+    assert split.is_fully_connected()
+}
+
+test "to_ascii renders exact dimensions and wall/floor glyphs" {
+    let empty = TileGrid.new(0u32, 3u32, 0u16, false)
+    assert empty.to_ascii() == ""
+
+    let g = TileGrid.new(4u32, 3u32, 1u16, true)
+    g.fill_rect(1, 1, 2u32, 1u32, 0u16, false)
+    let ascii = g.to_ascii()
+    assert ascii == "####\n#..#\n####"
+    assert std.text.len(ascii) == 14u64
+}
+
+test "property: flood_fill_reachable count bound and connectivity iff" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let _ = seed
+    let w = random.uint_span(1u64, 10u64).to_u32()
+    let h = random.uint_span(1u64, 10u64).to_u32()
+    let g = TileGrid.new(w, h, 0u16, false)
+    for y in 0..h.to_i32() {
+        for x in 0..w.to_i32() {
+            let wall = random.uint_span(0u64, 2u64) == 0u64
+            g.set_solid(x, y, wall)
+        }
+    }
+    let sx = random.int_span(-1, w.to_i64()).to_i32()
+    let sy = random.int_span(-1, h.to_i64()).to_i32()
+
+    let walkable = g.walkable_count()
+    let reachable_mask = g.flood_fill_reachable(sx, sy)
+    assert reachable_mask.len() == w.to_u64() * h.to_u64()
+    let reached = count_ones(reachable_mask)
+    assert reached <= walkable
+
+    let start_walkable = !g.is_solid(sx, sy)
+    let connected = g.is_fully_connected()
+    if walkable > 0u64 {
+        let expect_full = start_walkable && connected
+        assert (reached == walkable) == expect_full
+    } else {
+        assert reached == 0u64
+        assert connected
+        assert !start_walkable
+    }
+}

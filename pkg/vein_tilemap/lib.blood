@@ -1,0 +1,4 @@
+namespace vein_tilemap
+
+/// Version string for vein_tilemap.
+pub fn version() -> str { "1.4.0" }
