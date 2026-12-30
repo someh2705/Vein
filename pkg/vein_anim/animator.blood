@@ -1,0 +1,145 @@
+namespace vein_anim
+
+priv fn sanitize_duration(secs: f32) -> f32 {
+    if std.f32.is_finite(secs) && secs > 0.0f32 {
+        secs
+    } else {
+        0.0f32
+    }
+}
+
+/// Fluent value-type builder describing a scalar tween before adding it to `Animator`.
+///
+/// Implements `Copy` so configured presets can be reused across multiple `Animator.add` calls.
+@derive(Copy, Show)
+pub struct Tween {
+    pub from_val: f32,
+    pub to_val: f32,
+    pub duration: f32,
+    pub ease_kind: EaseKind,
+    pub is_looping: bool,
+}
+
+/// Stable index handle referencing a tween stored inside an `Animator`.
+@derive(Copy, Eq, Show)
+pub struct TweenHandle {
+    pub index: u64,
+}
+
+/// High-level tween simulation facade wrapping `TweenTrack.SoA` with handle-based getters.
+pub struct Animator {
+    priv bank: TweenTrack.SoA,
+}
+
+/// Starts a `Tween` builder from `a` (defaults: `to = a`, `duration = 1.0s`, `.Linear`, non-looping).
+pub fn Tween.from(a: f32) -> Tween {
+    Tween {
+        from_val: a,
+        to_val: a,
+        duration: 1.0f32,
+        ease_kind: .Linear,
+        is_looping: false,
+    }
+}
+
+/// Sets the target end value `b` of `t`.
+pub fn Tween.to(t: Tween, b: f32) -> Tween {
+    Tween {
+        from_val: t.from_val,
+        to_val: b,
+        duration: t.duration,
+        ease_kind: t.ease_kind,
+        is_looping: t.is_looping,
+    }
+}
+
+/// Sets the duration in seconds of `t`. Non-positive or non-finite values become `0.0`.
+pub fn Tween.over(t: Tween, secs: f32) -> Tween {
+    Tween {
+        from_val: t.from_val,
+        to_val: t.to_val,
+        duration: sanitize_duration(secs),
+        ease_kind: t.ease_kind,
+        is_looping: t.is_looping,
+    }
+}
+
+/// Sets the easing curve of `t`.
+pub fn Tween.ease(t: Tween, kind: EaseKind) -> Tween {
+    Tween {
+        from_val: t.from_val,
+        to_val: t.to_val,
+        duration: t.duration,
+        ease_kind: kind,
+        is_looping: t.is_looping,
+    }
+}
+
+/// Configures whether `t` loops continuously when reaching its duration.
+pub fn Tween.looping(t: Tween, enabled: bool) -> Tween {
+    Tween {
+        from_val: t.from_val,
+        to_val: t.to_val,
+        duration: t.duration,
+        ease_kind: t.ease_kind,
+        is_looping: enabled,
+    }
+}
+
+/// Creates an empty `Animator`.
+pub fn Animator.new() -> Animator {
+    Animator {
+        bank: TweenTrack.SoA.new(),
+    }
+}
+
+/// Adds `tween` to `anim` and returns its `TweenHandle`.
+pub fn Animator.add(mut anim: Animator, tween: Tween) -> TweenHandle {
+    let index = anim.bank.len()
+    let track = TweenTrack.new(
+        tween.from_val,
+        tween.to_val,
+        tween.duration,
+        tween.ease_kind,
+        tween.is_looping,
+    )
+    anim.bank.push(track)
+    TweenHandle { index }
+}
+
+/// Advances all non-finished tweens in `anim` by `dt` seconds via `step_tweens_soa`.
+pub fn Animator.step(mut anim: Animator, dt: f32) {
+    let _ = step_tweens_soa(mut anim.bank, dt)
+}
+
+/// Returns the current interpolated value for `handle`, or `0.0` if out of bounds.
+pub fn Animator.value(anim: Animator, handle: TweenHandle) -> f32 {
+    let cols = anim.bank.view_of()
+    if handle.index < cols.current.len() {
+        cols.current[handle.index]
+    } else {
+        0.0f32
+    }
+}
+
+/// Returns `true` when `handle` has finished or is out of bounds.
+pub fn Animator.is_done(anim: Animator, handle: TweenHandle) -> bool {
+    let cols = anim.bank.view_of()
+    if handle.index < cols.finished.len() {
+        cols.finished[handle.index] != 0u8
+    } else {
+        true
+    }
+}
+
+/// Returns the number of tweens in `anim` that have not finished yet.
+pub fn Animator.active_count(anim: Animator) -> u64 {
+    let cols = anim.bank.view_of()
+    let active = 0u64
+    for i in 0..cols.finished.len() {
+        if cols.finished[i] == 0u8 {
+            active = active + 1u64
+        }
+    }
+    active
+}
