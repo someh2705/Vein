@@ -1,0 +1,111 @@
+namespace vein_ai
+
+test "bt_builder matches manual selector sequence behavior tree" {
+    let cond_has_quest = 1u32
+    let cond_at_shrine = 2u32
+    let act_deliver = 10u32
+    let act_patrol = 20u32
+
+    let bt = BtBuilder.new()
+        .selector("root")
+            .sequence("deliver_seq")
+                .condition("has_quest", cond_has_quest)
+                .condition("at_shrine", cond_at_shrine)
+                .action("deliver", act_deliver)
+            .end()
+            .action("patrol", act_patrol)
+        .end()
+        .build()
+
+    assert bt.len() == 6u64
+    assert bt.node_name(bt.root) == .Some("root")
+
+    let bb = BtBlackboard.new()
+    bb.set_cond(cond_has_quest, true)
+    bb.set_cond(cond_at_shrine, true)
+    bb.set_action_status(act_deliver, .Success)
+    bb.set_action_status(act_patrol, .Success)
+
+    let res1 = tick_behavior_tree(bt, bb)
+    assert res1.status == .Success
+    assert res1.executed_actions.len() == 1u64
+    assert res1.executed_actions[0u64] == act_deliver
+
+    // Without at_shrine, selector falls through to patrol.
+    bb.set_cond(cond_at_shrine, false)
+    let res2 = tick_behavior_tree(bt, bb)
+    assert res2.status == .Success
+    assert res2.executed_actions.len() == 1u64
+    assert res2.executed_actions[0u64] == act_patrol
+}
+
+test "bt_builder invert auto-close and extra end safety" {
+    let bt_inv = BtBuilder.new()
+        .invert("not_busy")
+            .condition("busy", 7u32)
+        .end()
+        .end()
+        .build()
+
+    let bb = BtBlackboard.new()
+    bb.set_cond(7u32, false)
+    assert tick_behavior_tree(bt_inv, bb).status == .Success
+    bb.set_cond(7u32, true)
+    assert tick_behavior_tree(bt_inv, bb).status == .Failure
+
+    // Empty invert wraps an out-of-bounds sentinel (Failure), which Invert flips to Success.
+    let bt_empty_inv = BtBuilder.new()
+        .invert("empty")
+        .build()
+    assert tick_behavior_tree(bt_empty_inv, bb).status == .Success
+
+    // Unclosed nested frames auto-close cleanly on build().
+    let bt_auto = BtBuilder.new()
+        .selector("s")
+            .sequence("q")
+                .condition("ok", 1u32)
+                .action("do", 42u32)
+        .build()
+    bb.set_cond(1u32, true)
+    let res = tick_behavior_tree(bt_auto, bb)
+    assert res.status == .Success
+    assert res.executed_actions.len() == 1u64
+    assert res.executed_actions[0u64] == 42u32
+
+    // Empty builder yields zero-node tree that ticks safely to Failure.
+    let bt_empty = BtBuilder.new().build()
+    assert bt_empty.len() == 0u64
+    assert tick_behavior_tree(bt_empty, bb).status == .Failure
+}
+
+test "prop bt_builder sequence succeeds iff all conditions hold" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let n = random.uint_span(1, 8).to_u32()
+    let all_true = true
+    let bb = BtBlackboard.new()
+    let b = BtBuilder.new().sequence("all_conds")
+
+    for i in 0u32..n {
+        let v = random.uint_span(0, 1) == 1u64
+        bb.set_cond(i, v)
+        if !v {
+            all_true = false
+        }
+        b = (move b).condition("c_${i}", i)
+    }
+
+    let bt = (move b).action("done", 99u32).end().build()
+    assert bt.len() == (n + 2u32).to_u64()
+    let res = tick_behavior_tree(bt, bb)
+    if all_true {
+        assert res.status == .Success
+        assert res.executed_actions.len() == 1u64
+        assert res.executed_actions[0u64] == 99u32
+    } else {
+        assert res.status == .Failure
+        assert res.executed_actions.is_empty()
+    }
+    let _ = seed
+}

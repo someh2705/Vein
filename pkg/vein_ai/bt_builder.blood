@@ -1,0 +1,129 @@
+namespace vein_ai
+
+@derive(Copy, Eq, Show)
+priv enum OpenKind {
+    Selector,
+    Sequence,
+    Invert,
+}
+
+priv struct OpenFrame {
+    pub name: str,
+    pub kind: OpenKind,
+    pub children: Vec<u32>,
+}
+
+/// Declarative, stack-based builder for flat index-based `BehaviorTree` graphs.
+///
+/// Mirrors `UiBuilder` fluent `move self -> Self` chaining so game code can define
+/// behavior trees without manual `Vec<u32>` wiring or `set_root` calls. Because every
+/// child node is emitted before its parent, constructed trees are acyclic by design.
+pub struct BtBuilder {
+    priv bt: BehaviorTree,
+    priv stack: Vec<OpenFrame>,
+    priv last_root: Option<u32>,
+}
+
+/// Creates a new empty `BtBuilder`.
+pub fn BtBuilder.new() -> BtBuilder {
+    BtBuilder {
+        bt: BehaviorTree.new(),
+        stack: Vec.new<OpenFrame>(),
+        last_root: .None,
+    }
+}
+
+priv fn BtBuilder.attach_node(mut b: BtBuilder, node_id: u32) {
+    let depth = b.stack.len()
+    if depth > 0u64 {
+        let frames = b.stack.view_of_mut()
+        frames[depth - 1u64].children.push(node_id)
+    } else {
+        b.last_root = .Some(node_id)
+    }
+}
+
+/// Opens a `Selector` composite frame named `name`. Close with `.end()`.
+pub fn BtBuilder.selector(move b: BtBuilder, name: str) -> BtBuilder {
+    b.stack.push(OpenFrame {
+        name: name.clone(),
+        kind: .Selector,
+        children: Vec.new<u32>(),
+    })
+    b
+}
+
+/// Opens a `Sequence` composite frame named `name`. Close with `.end()`.
+pub fn BtBuilder.sequence(move b: BtBuilder, name: str) -> BtBuilder {
+    b.stack.push(OpenFrame {
+        name: name.clone(),
+        kind: .Sequence,
+        children: Vec.new<u32>(),
+    })
+    b
+}
+
+/// Opens an `Invert` decorator frame named `name` wrapping its first child. Close with `.end()`.
+/// If closed with no child, wraps an out-of-bounds sentinel (which `eval_node` flips to `.Success`).
+pub fn BtBuilder.invert(move b: BtBuilder, name: str) -> BtBuilder {
+    b.stack.push(OpenFrame {
+        name: name.clone(),
+        kind: .Invert,
+        children: Vec.new<u32>(),
+    })
+    b
+}
+
+/// Appends a `Condition` leaf node checking blackboard flag `key`.
+pub fn BtBuilder.condition(move b: BtBuilder, name: str, key: u32) -> BtBuilder {
+    let nid = b.bt.add_node(name, .Condition { key })
+    b.attach_node(nid)
+    b
+}
+
+/// Appends an `Action` leaf node executing action `id`.
+pub fn BtBuilder.action(move b: BtBuilder, name: str, id: u32) -> BtBuilder {
+    let nid = b.bt.add_node(name, .Action { id })
+    b.attach_node(nid)
+    b
+}
+
+/// Closes the current composite or decorator frame and attaches it to its parent
+/// (or sets it as the tree root when the stack becomes empty).
+/// Safe no-op when no frame is open.
+pub fn BtBuilder.end(move b: BtBuilder) -> BtBuilder {
+    if b.stack.is_empty() {
+        return b
+    }
+    let frame = b.stack.pop() catch {
+        std.NotFound => return b,
+    }
+    let nid = match frame.kind {
+        .Selector => b.bt.add_node(frame.name, .Selector { children: move frame.children }),
+        .Sequence => b.bt.add_node(frame.name, .Sequence { children: move frame.children }),
+        .Invert => {
+            let child_id = if frame.children.len() > 0u64 {
+                frame.children[0u64]
+            } else {
+                std.u32.MAX
+            }
+            b.bt.add_node(frame.name, .Invert { child: child_id })
+        },
+    }
+    b.attach_node(nid)
+    b
+}
+
+/// Auto-closes any remaining open frames, assigns the tree root, and returns the `BehaviorTree`.
+pub fn BtBuilder.build(move b: BtBuilder) -> BehaviorTree {
+    while !b.stack.is_empty() {
+        b = (move b).end()
+    }
+    match b.last_root {
+        .Some(rid) => {
+            b.bt.set_root(rid)
+        },
+        .None => {},
+    }
+    b.bt
+}
