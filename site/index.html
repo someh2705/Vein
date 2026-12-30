@@ -142,26 +142,51 @@
       <div class="container split-grid">
         <div>
           <div class="section-head compact">
-            <h2 id="quickstart-title">Quickstart</h2>
-            <p>Requires Blood <code>0.0.28</code>.</p>
+            <h2 id="quickstart-title">Create a game</h2>
+            <p>Requires Blood <code>0.0.28</code>. Add Vein's packages to <code>workspace.blood</code> and run your game entry point.</p>
           </div>
           <div class="code-panel">
             <div class="code-meta">
-              <span class="code-file">terminal</span>
+              <span class="code-file">workspace.blood &amp; my_game/package.blood</span>
               <button type="button" class="copy-btn" data-copy-target="quickstartCmds">Copy</button>
             </div>
-            <pre class="code-pre"><code id="quickstartCmds">git clone https://github.com/someh2705/Vein.git
-cd Vein
+            <pre class="code-pre"><code id="quickstartCmds">// workspace.blood
+Workspace {
+    members: [
+        "my_game",
+        "Vein/pkg/vein_math",
+        "Vein/pkg/vein_ecs",
+        "Vein/pkg/vein_scene",
+        "Vein/pkg/vein_app",
+        "Vein/pkg/vein_physics",
+        "Vein/pkg/vein_render",
+    ]
+    toolchain: "0.0.28"
+}
 
-blood check
-blood test
+// my_game/package.blood
+Package {
+    name: "my_game"
+    version: "0.1.0"
+    src: "."
+    entry: "my_game.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_scene" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vein_physics" }
+        Dep { name: "vein_render" }
+    ]
+}
 
-blood run vein_arena.main
-blood run dungeon_crawler.main
-blood run voxel_scout.main
-blood run quest_world.main
-blood run orbit_sim.main</code></pre>
+// Run from your workspace root:
+// blood run my_game.main</code></pre>
           </div>
+          <p class="bench-note">
+            Want to run the bundled examples or engine tests? Clone <code>https://github.com/someh2705/Vein.git</code> and run <code>blood check &amp;&amp; blood test</code>.
+          </p>
         </div>
 
         <!-- BENCH_DATA_START -->

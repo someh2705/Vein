@@ -4,27 +4,100 @@
 
 Vein ships 27 library packages (26 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 5 runnable game examples targeting **Blood `0.0.28`**.
 
-[Guide](docs/AGENDA.md) · [Examples](#examples) · [Building a Game](#building-a-game) · [Packages](#packages) · [Website](site/index.html) · [Contributing](CONTRIBUTING.md)
+[Guide](docs/AGENDA.md) · [Create a Game](#create-a-game) · [Examples](#examples) · [Building a Game](#building-a-game) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
 
-## Quickstart
+## Create a Game
 
-Install [Blood `0.0.28`](https://github.com/anomalyco/blood), then clone and run:
+Requires [Blood `0.0.28`](https://github.com/anomalyco/blood).
 
-```sh
-git clone https://github.com/someh2705/Vein.git
-cd Vein
+### 1. Set up your project
 
-blood check
-blood test
+Clone Vein next to your game directory, or point `workspace.blood` at the `pkg/` directories you need:
 
-blood run vein_arena.main
-blood run dungeon_crawler.main
-blood run voxel_scout.main
-blood run quest_world.main
-blood run orbit_sim.main
+```blood
+// workspace.blood
+Workspace {
+    members: [
+        "my_game",
+        "Vein/pkg/vein_math",
+        "Vein/pkg/vein_ecs",
+        "Vein/pkg/vein_scene",
+        "Vein/pkg/vein_app",
+        "Vein/pkg/vein_physics",
+        "Vein/pkg/vein_render",
+    ]
+    toolchain: "0.0.28"
+}
 ```
 
-Pass `--seed 42` to `blood test` to vary `std.Tape` property tests. Run `blood lint` to check style rules.
+```blood
+// my_game/package.blood
+Package {
+    name: "my_game"
+    version: "0.1.0"
+    src: "."
+    entry: "my_game.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_scene" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vein_physics" }
+        Dep { name: "vein_render" }
+    ]
+}
+```
+
+### 2. Write `my_game/main.blood`
+
+```blood
+namespace my_game
+
+pub fn main() needs { std.sys.Stdio } {
+    let app = vein_app.App.new().with_fixed_hz(60u32)
+    app.add_plugin(vein_app.DefaultPlugins {})
+
+    let player_node = vein_scene.SceneNode.new("Player")
+        .with_xyz(0.0f32, 0.0f32, 0.0f32)
+        .with_component(vein_app.COMPONENT_TRANSFORM)
+    let spawned = vein_scene.spawn_scene(
+        mut app.world,
+        vein_scene.Scene.new("MyGame", move player_node),
+    )
+    let .Some(player) = spawned.find_by_name("Player") else {
+        return
+    }
+
+    let bodies = vein_physics.RigidBody2D.SoA.with_capacity(1u64)
+    bodies.push(vein_physics.RigidBody2D.dynamic(0.0f32, 0.0f32, 48.0f32, 0.0f32, 1.0f32, 0.8f32))
+
+    // Fixed 60 Hz simulation step (1 second)
+    let dt = 1.0f32 / 60.0f32
+    for _ in 0..60u64 {
+        let _ = app.world.increment_tick()
+        vein_physics.step_physics_soa(mut bodies, dt, 0.0f32, 0.01f32)
+    }
+
+    let cols = bodies.view_of()
+    let dl = vein_render.DrawList.new()
+    dl.push_clear(vein_render.Color.rgb(18u8, 22u8, 30u8))
+    dl.push_circle(player.raw(), 1i32, cols.x[0], cols.y[0], 12.0f32, vein_render.Color.cyan())
+
+    let cam = vein_render.Camera2D.new(1280.0f32, 720.0f32)
+    let svg = vein_render.render_svg(dl, cam)
+
+    provide { vein_app.StdioRenderer } {
+        vein_app.Renderer.submit_frame(60u64, svg)
+    }
+}
+```
+
+### 3. Run it
+
+```sh
+blood run my_game.main
+```
 
 ## Examples
 
@@ -248,7 +321,7 @@ let json = vein_playtest.to_json(report)
 | `vein_anim` | `pkg/vein_anim` | `[]` | `TweenTrack.SoA`, easing curves (`EaseKind`), keyframe tracks, animation state machines |
 | `vein_tilemap` | `pkg/vein_tilemap` | `[]` | Dense 2D `TileGrid`, solid flags, rectangular fills, ASCII preview, connectivity check |
 | `vein_particles` | `pkg/vein_particles` | `[]` | `ParticleBank` emitter, radial bursts, gravity stepping, `DrawList` integration |
-| `vein_nav` | `pkg/vein_nav` | `[]` | 4/8-way A* grid pathfinding (`find_path_grid`), BFS distance fields, reachability checks |
+| `vein_nav` | `pkg/vein_nav` | `[]` | 4/8-way A* grid pathfinding (`find_path_grid`), BFS distance fields, `FlowField2D`, reachability checks |
 | `vein_procgen` | `pkg/vein_procgen` | `[]` | Seeded PRNG, 2D value/fBM noise, weighted tables, connected dungeon generator, heightmap terrain and biomes |
 
 ### 3D (3)
@@ -257,16 +330,16 @@ let json = vein_playtest.to_json(report)
 |---|---|---|---|
 | `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
 | `vein_render3d` | `pkg/vein_render3d` | `[]` | `Camera3D` perspective projection, frustum culling, depth-sorted `DrawList3D`, 3D SVG snapshots |
-| `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling count, 3D air connectivity |
+| `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling, `greedy_mesh_chunk`/`MergedQuad`, 3D air connectivity |
 
 ### Gameplay, AI & Tools (10)
 
 | Package | Path | Caps | Game-dev use |
 |---|---|---|---|
-| `vein_ai` | `pkg/vein_ai` | `[]` | Behavior trees (`BehaviorTree`), utility scoring (`pick_best_utility`), JSON traces, 2D steering/boids |
-| `vein_dialogue` | `pkg/vein_dialogue` | `[]` | `DialogueGraph` choices and conditions, `QuestLog`, reachability/dead-end audit |
+| `vein_ai` | `pkg/vein_ai` | `[]` | Behavior trees (`BehaviorTree`), utility scoring, `plan_goap`/`GoapAction`, JSON traces, 2D steering/boids |
+| `vein_dialogue` | `pkg/vein_dialogue` | `[]` | `DialogueGraph`, `FlagStore`/`ConditionalChoice`, `QuestLog`, reachability/contradiction audit |
 | `vein_save` | `pkg/vein_save` | `[]` | Versioned `SaveSlot` key/value storage, FNV-1a checksums, JSON encode/decode, `v1 -> v2` migrations |
-| `vein_net` | `pkg/vein_net` | `[]` | `WorldNetSnapshot`, delta packets (`encode_delta`/`apply_delta`), snapshot hashing, interest radius culling |
+| `vein_net` | `pkg/vein_net` | `[]` | `WorldNetSnapshot`, delta packets, snapshot hashing, interest radius culling, `NetInputBuffer`/`check_state_sync` |
 | `vein_combat` | `pkg/vein_combat` | `[]` | `CombatStats`, `DamageKind` mitigation, crits, DoT `StatusEffect` stepping, `CooldownMap` |
 | `vein_inventory` | `pkg/vein_inventory` | `[]` | `ItemDef`, `ItemStack`, slot/weight-capped `Inventory`, transactional `Recipe` crafting |
 | `vein_i18n` | `pkg/vein_i18n` | `[]` | `LocaleCatalog`, fallback lookup, template formatting, missing-key audit |
@@ -286,6 +359,20 @@ Measured across the 32-member workspace with `./scripts/bench_incremental.sh`:
 | 1-line edit test suite | `blood test` | `2.841s` | `436/436` passed (`396` cached, `40` executed) |
 
 _Measured on `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`, Intel Xeon Platinum 8581C @ 2.10 GHz (`x86_64`)._
+
+## Contributing & Engine Tests
+
+To run the bundled examples or contribute to Vein itself:
+
+```sh
+git clone https://github.com/someh2705/Vein.git
+cd Vein
+
+blood check
+blood lint
+blood test             # pass --seed 42 to vary std.Tape property tests
+blood run vein_arena.main
+```
 
 ## Compatibility & License
 
