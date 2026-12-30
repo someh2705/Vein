@@ -1,0 +1,121 @@
+namespace vein_ui
+
+/// Returns `v` when finite, otherwise `0.0`.
+priv fn grid_finite(v: f32) -> f32 {
+    if std.f32.is_finite(v) { v } else { 0.0f32 }
+}
+
+/// Returns `v` when finite and positive, otherwise `0.0`.
+priv fn grid_nonneg(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0f32 { v } else { 0.0f32 }
+}
+
+/// Deterministic row-major 2D grid layout calculator returning `UiRect` slots with O(1) hit-testing.
+@derive(Copy, Show)
+pub struct GridLayout {
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub cols: u32,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub gap_x: f32,
+    pub gap_y: f32,
+}
+
+/// Creates a `GridLayout` anchored at `(origin_x, origin_y)` with `cols` columns.
+///
+/// Non-finite origins and negative or non-finite cell sizes and gaps are sanitized to `0.0`.
+pub fn GridLayout.new(
+    origin_x: f32,
+    origin_y: f32,
+    cols: u32,
+    cell_w: f32,
+    cell_h: f32,
+    gap_x: f32,
+    gap_y: f32,
+) -> GridLayout {
+    GridLayout {
+        origin_x: grid_finite(origin_x),
+        origin_y: grid_finite(origin_y),
+        cols,
+        cell_w: grid_nonneg(cell_w),
+        cell_h: grid_nonneg(cell_h),
+        gap_x: grid_nonneg(gap_x),
+        gap_y: grid_nonneg(gap_y),
+    }
+}
+
+/// Returns the screen-space `UiRect` for row-major slot `index`.
+///
+/// When `cols == 0`, returns a zero-sized rectangle at `(origin_x, origin_y)`.
+pub fn GridLayout.cell_rect(g: GridLayout, index: u64) -> UiRect {
+    if g.cols == 0u32 {
+        return UiRect { x: g.origin_x, y: g.origin_y, w: 0.0f32, h: 0.0f32 }
+    }
+    let cols64 = g.cols.to_u64()
+    let col = index % cols64
+    let row = index / cols64
+    let x = g.origin_x + col.to_f32() * (g.cell_w + g.gap_x)
+    let y = g.origin_y + row.to_f32() * (g.cell_h + g.gap_y)
+    UiRect { x, y, w: g.cell_w, h: g.cell_h }
+}
+
+/// Returns the slot index containing `(px, py)` among the first `item_count` items, or `.None`.
+///
+/// Points landing in inter-cell gaps, outside `[0, item_count)`, or with invalid inputs return `.None`.
+pub fn GridLayout.hit_cell(g: GridLayout, px: f32, py: f32, item_count: u64) -> Option<u64> {
+    if g.cols == 0u32 || item_count == 0u64 {
+        return .None
+    }
+    if g.cell_w <= 0.0f32 || g.cell_h <= 0.0f32 {
+        return .None
+    }
+    if !std.f32.is_finite(px) || !std.f32.is_finite(py) {
+        return .None
+    }
+    let rel_x = px - g.origin_x
+    let rel_y = py - g.origin_y
+    if rel_x < 0.0f32 || rel_y < 0.0f32 {
+        return .None
+    }
+    let step_x = g.cell_w + g.gap_x
+    let step_y = g.cell_h + g.gap_y
+    let col_i = std.f32.to_i32_sat(std.f32.floor(rel_x / step_x))
+    let row_i = std.f32.to_i32_sat(std.f32.floor(rel_y / step_y))
+    if col_i < 0 || row_i < 0 {
+        return .None
+    }
+    let cols64 = g.cols.to_u64()
+    let col = col_i.to_u64()
+    let row = row_i.to_u64()
+    if col >= cols64 {
+        return .None
+    }
+    let max_row = (item_count - 1u64) / cols64
+    if row > max_row {
+        return .None
+    }
+    let idx = row * cols64 + col
+    if idx >= item_count {
+        return .None
+    }
+    if g.cell_rect(idx).contains(px, py) {
+        return .Some(idx)
+    }
+    .None
+}
+
+/// Returns the bounding `(width, height)` required to display `item_count` items.
+///
+/// Returns `(0.0, 0.0)` when `cols == 0` or `item_count == 0`.
+pub fn GridLayout.content_size(g: GridLayout, item_count: u64) -> (f32, f32) {
+    if g.cols == 0u32 || item_count == 0u64 {
+        return (0.0f32, 0.0f32)
+    }
+    let cols64 = g.cols.to_u64()
+    let used_cols = if item_count < cols64 { item_count } else { cols64 }
+    let rows = (item_count - 1u64) / cols64 + 1u64
+    let total_w = used_cols.to_f32() * g.cell_w + (used_cols - 1u64).to_f32() * g.gap_x
+    let total_h = rows.to_f32() * g.cell_h + (rows - 1u64).to_f32() * g.gap_y
+    (total_w, total_h)
+}
