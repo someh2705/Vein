@@ -1,0 +1,66 @@
+namespace vein_math
+
+priv fn dsl_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+test "dsl vec2 and vec3 shorthand constructors" {
+    let p2 = vec2(3.5f32, -4.25f32)
+    assert p2.x == 3.5f32 && p2.y == -4.25f32
+
+    let p3 = vec3(1.0f32, -2.0f32, 9.5f32)
+    assert p3.x == 1.0f32 && p3.y == -2.0f32 && p3.z == 9.5f32
+}
+
+test "dsl lerpf exact endpoints and midpoint" {
+    assert lerpf(-10.0f32, 20.0f32, 0.0f32) == -10.0f32
+    assert lerpf(-10.0f32, 20.0f32, 1.0f32) == 20.0f32
+    assert lerpf(-10.0f32, 20.0f32, 0.5f32) == 5.0f32
+    assert lerpf(1.0e7f32, 1.0f32, 1.0f32) == 1.0f32
+    assert lerpf(0.0f32, 10.0f32, 1.5f32) == 15.0f32
+}
+
+test "dsl clampf bounds and inverted range" {
+    assert clampf(-5.0f32, 0.0f32, 10.0f32) == 0.0f32
+    assert clampf(15.0f32, 0.0f32, 10.0f32) == 10.0f32
+    assert clampf(4.25f32, 0.0f32, 10.0f32) == 4.25f32
+    assert clampf(5.0f32, 10.0f32, 0.0f32) == 10.0f32
+}
+
+test "dsl move_towards steps clamps and guards invalid max_delta" {
+    assert move_towards(0.0f32, 10.0f32, 3.0f32) == 3.0f32
+    assert move_towards(8.0f32, 10.0f32, 3.0f32) == 10.0f32
+    assert move_towards(10.0f32, 0.0f32, 4.0f32) == 6.0f32
+    assert move_towards(2.0f32, 0.0f32, 4.0f32) == 0.0f32
+    assert move_towards(5.0f32, 5.0f32, 1.0f32) == 5.0f32
+
+    assert move_towards(2.0f32, 10.0f32, 0.0f32) == 2.0f32
+    assert move_towards(2.0f32, 10.0f32, -5.0f32) == 2.0f32
+
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    assert move_towards(2.0f32, 10.0f32, nan) == 2.0f32
+    assert move_towards(2.0f32, 10.0f32, inf) == 2.0f32
+    assert move_towards(2.0f32, nan, 1.0f32) == 2.0f32
+    assert std.f32.is_nan(move_towards(nan, 10.0f32, 1.0f32))
+}
+
+test "property: dsl clampf and move_towards invariants" (seed: u64, mut random: std.Tape) {
+    let a = dsl_draw_f32(mut random, -1000, 1000, 0.25f32)
+    let b = dsl_draw_f32(mut random, -1000, 1000, 0.25f32)
+    let v = dsl_draw_f32(mut random, -1000, 1000, 0.25f32)
+    let lo = if a <= b { a } else { b }
+    let hi = if a <= b { b } else { a }
+    let c = clampf(v, lo, hi)
+    assert c >= lo && c <= hi
+
+    assert lerpf(a, b, 0.0f32) == a
+    assert lerpf(a, b, 1.0f32) == b
+
+    let max_delta = dsl_draw_f32(mut random, 0, 500, 0.25f32)
+    let next = move_towards(a, b, max_delta)
+    let dist_before = std.f32.abs(b - a)
+    let dist_after = std.f32.abs(b - next)
+    assert dist_after <= dist_before + DEFAULT_EPSILON
+    assert std.f32.abs(next - a) <= max_delta + DEFAULT_EPSILON
+}

@@ -1,0 +1,51 @@
+namespace vein_math
+
+/// Shorthand constructor for a 2D vector.
+pub fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2.new(x, y)
+}
+
+/// Shorthand constructor for a 3D vector.
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3.new(x, y, z)
+}
+
+/// Linearly interpolates from `a` to `b` by `t`, returning exact `a` at `t == 0` and `b` at `t == 1`.
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 {
+    if t == 0.0f32 {
+        a
+    } else if t == 1.0f32 {
+        b
+    } else {
+        a + (b - a) * t
+    }
+}
+
+/// Clamps `v` to the closed interval `[lo, hi]`.
+/// Returns `lo` when `lo > hi`.
+pub fn clampf(v: f32, lo: f32, hi: f32) -> f32 {
+    if lo <= hi {
+        std.f32.clamp(v, lo, hi)
+    } else {
+        lo
+    }
+}
+
+/// Advances `cur` toward `target` by at most `max_delta` without overshooting.
+/// Returns `cur` unchanged if `max_delta <= 0` or any input is non-finite.
+pub fn move_towards(cur: f32, target: f32, max_delta: f32) -> f32 {
+    if !std.f32.is_finite(cur) || !std.f32.is_finite(target) || !std.f32.is_finite(max_delta) {
+        return cur
+    }
+    if max_delta <= 0.0f32 {
+        return cur
+    }
+    let delta = target - cur
+    if std.f32.abs(delta) <= max_delta {
+        target
+    } else if delta > 0.0f32 {
+        cur + max_delta
+    } else {
+        cur - max_delta
+    }
+}
