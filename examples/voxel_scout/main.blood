@@ -1,0 +1,519 @@
+namespace voxel_scout
+
+/// Fixed simulation timestep (1 / 60 s).
+pub const FIXED_DT: f32 = 1.0f32 / 60.0f32
+/// Number of 3D physics integration ticks executed by the showcase.
+pub const TOTAL_TICKS: u64 = 60u64
+/// Downward gravity acceleration in m/s^2.
+pub const GRAVITY_Y: f32 = -9.81f32
+/// Linear velocity damping rate in 1/s.
+pub const DAMPING: f32 = 0.15f32
+/// World-space ground plane elevation.
+pub const GROUND_Y: f32 = 0.0f32
+/// Minimum downward speed threshold below which resting bounce settles to zero.
+pub const REST_VY_EPS: f32 = 0.25f32
+
+/// Half-extents and radii of the 3D scene colliders.
+pub const GROUND_HALF_X: f32 = 10.0f32
+pub const GROUND_HALF_Y: f32 = 0.5f32
+pub const GROUND_HALF_Z: f32 = 10.0f32
+pub const CRATE_HALF: f32 = 0.75f32
+pub const SCOUT_RADIUS: f32 = 0.6f32
+pub const BEACON_HALF: f32 = 1.0f32
+pub const DRONE_RADIUS: f32 = 0.5f32
+
+/// Collision layer masks.
+pub const LAYER_SOLID: u32 = 1u32
+pub const LAYER_TARGET: u32 = 2u32
+
+/// Body indices in `RigidBody3D.SoA`.
+pub const IDX_GROUND: u64 = 0u64
+pub const IDX_CRATE: u64 = 1u64
+pub const IDX_SCOUT: u64 = 2u64
+pub const IDX_BEACON: u64 = 3u64
+pub const IDX_DRONE: u64 = 4u64
+
+/// Network interest culling radius around the courtyard center.
+pub const INTEREST_RADIUS: f32 = 18.0f32
+/// Interest culling center coordinates.
+pub const INTEREST_CENTER_X: f32 = 0.0f32
+pub const INTEREST_CENTER_Y: f32 = 1.5f32
+pub const INTEREST_CENTER_Z: f32 = 0.0f32
+
+/// Render viewport size in pixels.
+pub const VIEWPORT_W: f32 = 1280.0f32
+pub const VIEWPORT_H: f32 = 720.0f32
+
+/// Raycast origin, unit direction, and maximum distance toward the floating beacon crate.
+pub const RAY_ORIGIN_X: f32 = 0.0f32
+pub const RAY_ORIGIN_Y: f32 = 3.0f32
+pub const RAY_ORIGIN_Z: f32 = 2.0f32
+pub const RAY_DIR_X: f32 = 0.0f32
+pub const RAY_DIR_Y: f32 = 0.0f32
+pub const RAY_DIR_Z: f32 = -1.0f32
+pub const RAY_MAX_DIST: f32 = 25.0f32
+
+/// ECS component bit assignments used to declare schedule access sets.
+pub const COMP_PHYSICS3D: u32 = 1u32
+pub const COMP_RENDER3D: u32 = 2u32
+pub const COMP_NET: u32 = 3u32
+
+/// Full deterministic output produced by running the 3D Voxel Scout showcase.
+pub struct VoxelScoutResult {
+    pub entity_count: u64,
+    pub crate_raw: u64,
+    pub scout_raw: u64,
+    pub beacon_raw: u64,
+    pub drone_raw: u64,
+    pub ticks_run: u64,
+    pub bodies_all_finite: bool,
+    pub crate_start_y: f32,
+    pub crate_final_y: f32,
+    pub scout_final_x: f32,
+    pub scout_final_y: f32,
+    pub scout_final_z: f32,
+    pub broadphase_hits: Vec<u64>,
+    pub contact_count: u64,
+    pub ray_hit: Option<vein_physics3d.RayHit3D>,
+    pub draw_cmd_count: u64,
+    pub frame_hash: u64,
+    pub svg: str,
+    pub svg_has_open: bool,
+    pub svg_has_close: bool,
+    pub svg_bytes: u64,
+    pub svg_entity_markers: u64,
+    pub net_before_count: u64,
+    pub net_after_count: u64,
+    pub net_delta_changed: u64,
+    pub net_delta_empty: bool,
+    pub net_hash_before: u64,
+    pub net_hash_after: u64,
+    pub net_hash_reconstructed: u64,
+    pub net_hash_parity: bool,
+    pub interest_count: u64,
+    pub drone_culled: bool,
+    pub inspect_batch_json: str,
+}
+
+priv fn starts_with_bytes(haystack: str, needle: str) -> bool {
+    let hn = std.text.len(haystack)
+    let nn = std.text.len(needle)
+    if nn > hn {
+        return false
+    }
+    for i in 0..nn {
+        if std.text.byte(haystack, i) != std.text.byte(needle, i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn count_substring(haystack: str, needle: str) -> u64 {
+    let hn = std.text.len(haystack)
+    let nn = std.text.len(needle)
+    if nn == 0u64 || nn > hn {
+        return 0u64
+    }
+    let count = 0u64
+    let limit = hn - nn + 1u64
+    for i in 0..limit {
+        let matched = for j in 0..nn {
+            if std.text.byte(haystack, i + j) != std.text.byte(needle, j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+priv fn contains_substring(haystack: str, needle: str) -> bool {
+    count_substring(haystack, needle) > 0u64
+}
+
+priv fn fmt_f32(v: f32) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, v.to_f64(), 3u8)
+    out
+}
+
+priv fn fmt_hex64(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(18u64)
+    out.push_str("0x")
+    out.push_hex(v, 16u64, .Lower)
+    out.into_str_lossy()
+}
+
+priv fn pin_to_ground(mut bodies: vein_physics3d.RigidBody3D.SoA, idx: u64, support_half_y: f32) {
+    let cols = bodies.view_of_mut()
+    let min_center_y = GROUND_Y + support_half_y
+    if cols.y[idx] < min_center_y {
+        cols.y[idx] = min_center_y
+        if cols.vy[idx] < 0.0f32 {
+            let bounced = -cols.vy[idx] * cols.restitution[idx]
+            if std.f32.abs(bounced) < REST_VY_EPS {
+                cols.vy[idx] = 0.0f32
+            } else {
+                cols.vy[idx] = bounced
+            }
+        }
+    }
+}
+
+priv fn all_bodies_finite(bodies: vein_physics3d.RigidBody3D.SoA) -> bool {
+    let cols = bodies.view_of()
+    let n = cols.x.len()
+    for i in 0..n {
+        let ok = std.f32.is_finite(cols.x[i])
+            && std.f32.is_finite(cols.y[i])
+            && std.f32.is_finite(cols.z[i])
+            && std.f32.is_finite(cols.vx[i])
+            && std.f32.is_finite(cols.vy[i])
+            && std.f32.is_finite(cols.vz[i])
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn build_snapshot(
+    tick: u64,
+    bodies: vein_physics3d.RigidBody3D.SoA,
+    entity_raws: [u64],
+) -> vein_net.WorldNetSnapshot {
+    let snap = vein_net.WorldNetSnapshot.new(tick)
+    let cols = bodies.view_of()
+    for i in 0..entity_raws.len() {
+        let flags = if cols.inv_mass[i] > 0.0f32 { 1u32 } else { 0u32 }
+        let st = vein_net.EntityNetState.new(
+            entity_raws[i],
+            cols.x[i],
+            cols.y[i],
+            cols.z[i],
+            flags,
+        )
+        snap.upsert(st)
+    }
+    snap
+}
+
+priv fn build_ecs_scene() -> (vein_ecs.World, vein_ecs.Schedule, u64, u64, u64, u64, u64) {
+    let world = vein_ecs.World.new()
+    let ground = world.spawn()
+    let crate_ent = world.spawn()
+    let scout = world.spawn()
+    let beacon = world.spawn()
+    let drone = world.spawn()
+
+    let phys_bit = vein_ecs.AccessSet.bit(COMP_PHYSICS3D)
+    let render_bit = vein_ecs.AccessSet.bit(COMP_RENDER3D)
+    let net_bit = vein_ecs.AccessSet.bit(COMP_NET)
+
+    let sched = vein_ecs.Schedule.for_label(.FixedUpdate)
+    let sys_phys = sched.add_system("physics3d_step", vein_ecs.AccessSet.write(phys_bit))
+    let sys_query = sched.add_system("broadphase_and_raycast", vein_ecs.AccessSet.read(phys_bit))
+    let sys_net = sched.add_system("net_delta_sync", vein_ecs.AccessSet.read_write(phys_bit, net_bit))
+    let sys_render = sched.add_system("render3d_svg", vein_ecs.AccessSet.read_write(phys_bit, render_bit))
+    let chain_ids = Vec.new<u64>()
+    chain_ids.push(sys_phys)
+    chain_ids.push(sys_query)
+    chain_ids.push(sys_net)
+    chain_ids.push(sys_render)
+    sched.chain(chain_ids.view_of())
+
+    (world, sched, ground.raw(), crate_ent.raw(), scout.raw(), beacon.raw(), drone.raw())
+}
+
+/// Executes the complete deterministic 3D Voxel Scout showcase and returns all verified outputs.
+pub fn run_voxel_scout() -> VoxelScoutResult {
+    // 1. Create ECS world and FixedUpdate schedule with real entity handles.
+    let (world, sched, ground_raw, crate_raw, scout_raw, beacon_raw, drone_raw) = build_ecs_scene()
+    let entity_raws = Vec.new<u64>()
+    entity_raws.push(ground_raw)
+    entity_raws.push(crate_raw)
+    entity_raws.push(scout_raw)
+    entity_raws.push(beacon_raw)
+    entity_raws.push(drone_raw)
+
+    // 2. Populate RigidBody3D.SoA scene.
+    let bodies = vein_physics3d.RigidBody3D.SoA.new()
+    bodies.push(vein_physics3d.RigidBody3D.static_body(0.0f32, -GROUND_HALF_Y, 0.0f32, 0.0f32))
+    bodies.push(vein_physics3d.RigidBody3D.dynamic(0.0f32, 2.5f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 2.0f32, 0.0f32))
+    bodies.push(vein_physics3d.RigidBody3D.dynamic(2.0f32, 2.2f32, -1.0f32, -0.6f32, 0.0f32, 0.35f32, 1.0f32, 0.0f32))
+    bodies.push(vein_physics3d.RigidBody3D.static_body(0.0f32, 3.0f32, -6.0f32, 0.0f32))
+    bodies.push(vein_physics3d.RigidBody3D.static_body(48.0f32, 12.0f32, -35.0f32, 0.0f32))
+
+    let crate_start_y = bodies.view_of().y[IDX_CRATE]
+
+    // Capture baseline network snapshot at tick 0.
+    let snap_before = build_snapshot(0u64, bodies, entity_raws.view_of())
+
+    // Step 3D rigid body physics for 60 fixed ticks with ground plane pinning.
+    for _ in 0..TOTAL_TICKS {
+        vein_physics3d.step_physics3d_soa(mut bodies, FIXED_DT, GRAVITY_Y, DAMPING)
+        pin_to_ground(mut bodies, IDX_CRATE, CRATE_HALF)
+        pin_to_ground(mut bodies, IDX_SCOUT, SCOUT_RADIUS)
+    }
+    let bodies_all_finite = all_bodies_finite(bodies)
+    let cols = bodies.view_of()
+    let crate_final_x = cols.x[IDX_CRATE]
+    let crate_final_y = cols.y[IDX_CRATE]
+    let crate_final_z = cols.z[IDX_CRATE]
+    let scout_final_x = cols.x[IDX_SCOUT]
+    let scout_final_y = cols.y[IDX_SCOUT]
+    let scout_final_z = cols.z[IDX_SCOUT]
+    let beacon_x = cols.x[IDX_BEACON]
+    let beacon_y = cols.y[IDX_BEACON]
+    let beacon_z = cols.z[IDX_BEACON]
+    let drone_x = cols.x[IDX_DRONE]
+    let drone_y = cols.y[IDX_DRONE]
+    let drone_z = cols.z[IDX_DRONE]
+
+    // Build narrowphase bodies; ground pad slightly crowns y=0.05 so settled bodies emit contacts.
+    let phys_bodies = Vec.new<vein_physics3d.PhysicsBody3D>()
+    phys_bodies.push(vein_physics3d.PhysicsBody3D {
+        entity_raw: ground_raw,
+        x: 0.0f32,
+        y: -GROUND_HALF_Y + 0.05f32,
+        z: 0.0f32,
+        collider: .Aabb3D { half_x: GROUND_HALF_X, half_y: GROUND_HALF_Y, half_z: GROUND_HALF_Z },
+        layer_mask: LAYER_SOLID,
+    })
+    phys_bodies.push(vein_physics3d.PhysicsBody3D {
+        entity_raw: crate_raw,
+        x: crate_final_x,
+        y: crate_final_y,
+        z: crate_final_z,
+        collider: .Aabb3D { half_x: CRATE_HALF, half_y: CRATE_HALF, half_z: CRATE_HALF },
+        layer_mask: LAYER_SOLID,
+    })
+    phys_bodies.push(vein_physics3d.PhysicsBody3D {
+        entity_raw: scout_raw,
+        x: scout_final_x,
+        y: scout_final_y,
+        z: scout_final_z,
+        collider: .Sphere { radius: SCOUT_RADIUS },
+        layer_mask: LAYER_SOLID,
+    })
+    phys_bodies.push(vein_physics3d.PhysicsBody3D {
+        entity_raw: beacon_raw,
+        x: beacon_x,
+        y: beacon_y,
+        z: beacon_z,
+        collider: .Aabb3D { half_x: BEACON_HALF, half_y: BEACON_HALF, half_z: BEACON_HALF },
+        layer_mask: LAYER_TARGET,
+    })
+    phys_bodies.push(vein_physics3d.PhysicsBody3D {
+        entity_raw: drone_raw,
+        x: drone_x,
+        y: drone_y,
+        z: drone_z,
+        collider: .Sphere { radius: DRONE_RADIUS },
+        layer_mask: LAYER_SOLID,
+    })
+
+    // Broadphase SpatialHash3D query around the landing zone.
+    let grid = vein_physics3d.SpatialHash3D.new(2.0f32)
+    for i in 0..phys_bodies.len() {
+        let b = phys_bodies[i]
+        let bounds = vein_physics3d.PhysicsBody3D.bounds(b)
+        grid.insert(b.entity_raw, bounds.0, bounds.1, bounds.2, bounds.3, bounds.4, bounds.5)
+    }
+    let broadphase_hits = grid.query_aabb(-3.0f32, -1.0f32, -3.0f32, 3.0f32, 3.0f32, 3.0f32)
+
+    // Narrowphase sorted contact detection.
+    let contacts = vein_physics3d.detect_contacts3d_sorted(phys_bodies.view_of())
+    let contact_count = contacts.len()
+
+    // Raycast targeting the floating 3D beacon crate.
+    let ray_hit = try {
+        vein_physics3d.raycast_3d(
+            phys_bodies.view_of(),
+            RAY_ORIGIN_X,
+            RAY_ORIGIN_Y,
+            RAY_ORIGIN_Z,
+            RAY_DIR_X,
+            RAY_DIR_Y,
+            RAY_DIR_Z,
+            RAY_MAX_DIST,
+            LAYER_TARGET,
+        )?
+    } catch {
+        vein_physics3d.Physics3dError.ZeroDirectionRay => .None,
+        vein_physics3d.Physics3dError.NegativeMaxDist => .None,
+    }
+
+    // 3. Camera3D perspective projection -> DrawList3D -> SVG 3D snapshot.
+    let cam = vein_render3d.Camera3D.new(
+        vein_math.Vec3.new(6.5f32, 5.0f32, 9.0f32),
+        vein_math.Vec3.new(0.0f32, 2.0f32, -2.5f32),
+        VIEWPORT_W,
+        VIEWPORT_H,
+    )
+    let dl = vein_render3d.DrawList3D.new()
+    dl.push_box(
+        ground_raw,
+        0.0f32,
+        -GROUND_HALF_Y,
+        0.0f32,
+        GROUND_HALF_X,
+        GROUND_HALF_Y,
+        GROUND_HALF_Z,
+        vein_render.Color.slate(),
+    )
+    dl.push_box(
+        crate_raw,
+        crate_final_x,
+        crate_final_y,
+        crate_final_z,
+        CRATE_HALF,
+        CRATE_HALF,
+        CRATE_HALF,
+        vein_render.Color.gold(),
+    )
+    dl.push_sphere(
+        scout_raw,
+        scout_final_x,
+        scout_final_y,
+        scout_final_z,
+        SCOUT_RADIUS,
+        vein_render.Color.cyan(),
+    )
+    dl.push_box(
+        beacon_raw,
+        beacon_x,
+        beacon_y,
+        beacon_z,
+        BEACON_HALF,
+        BEACON_HALF,
+        BEACON_HALF,
+        vein_render.Color.emerald(),
+    )
+    match ray_hit {
+        .Some(hit) => {
+            dl.push_line(
+                beacon_raw,
+                RAY_ORIGIN_X,
+                RAY_ORIGIN_Y,
+                RAY_ORIGIN_Z,
+                hit.point_x,
+                hit.point_y,
+                hit.point_z,
+                vein_render.Color.crimson(),
+                2.5f32,
+            )
+        },
+        .None => {},
+    }
+    dl.push_sphere(
+        drone_raw,
+        drone_x,
+        drone_y,
+        drone_z,
+        DRONE_RADIUS,
+        vein_render.Color.white(),
+    )
+
+    let draw_cmd_count = dl.len()
+    let frame_hash = dl.frame_hash()
+    let svg = vein_render3d.render_svg_3d(dl, cam, vein_render.Color.rgb(16u8, 22u8, 36u8))
+    let svg_has_open = starts_with_bytes(svg, "<svg")
+    let svg_has_close = contains_substring(svg, "</svg>")
+    let svg_bytes = std.text.len(svg)
+    let svg_entity_markers = count_substring(svg, "data-entity=")
+
+    // 4. Deterministic network delta encoding, round-trip parity, and interest culling.
+    let snap_after = build_snapshot(TOTAL_TICKS, bodies, entity_raws.view_of())
+    let delta = vein_net.encode_delta(snap_before, snap_after)
+    let reconstructed = vein_net.apply_delta(snap_before, delta)
+    let net_hash_before = snap_before.snapshot_hash()
+    let net_hash_after = snap_after.snapshot_hash()
+    let net_hash_reconstructed = reconstructed.snapshot_hash()
+    let net_hash_parity = net_hash_after == net_hash_reconstructed
+    let net_delta_changed = vein_net.changed_count(delta)
+    let net_delta_empty = vein_net.is_empty(delta)
+    let interest_snap = vein_net.filter_by_interest_radius(
+        snap_after,
+        INTEREST_CENTER_X,
+        INTEREST_CENTER_Y,
+        INTEREST_CENTER_Z,
+        INTEREST_RADIUS,
+    )
+    let drone_culled = match interest_snap.get(drone_raw) {
+        .None => true,
+        .Some(_) => false,
+    }
+
+    // 5. Live JSON-RPC 2.0 batch introspection via vein_inspect.
+    let batch_req = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"vein/version\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"vein/world_summary\"}]"
+    let inspect_batch_json = vein_inspect.dispatch_batch_json(batch_req, world, sched)
+
+    VoxelScoutResult {
+        entity_count: world.entity_count(),
+        crate_raw,
+        scout_raw,
+        beacon_raw,
+        drone_raw,
+        ticks_run: TOTAL_TICKS,
+        bodies_all_finite,
+        crate_start_y,
+        crate_final_y,
+        scout_final_x,
+        scout_final_y,
+        scout_final_z,
+        broadphase_hits,
+        contact_count,
+        ray_hit,
+        draw_cmd_count,
+        frame_hash,
+        svg,
+        svg_has_open,
+        svg_has_close,
+        svg_bytes,
+        svg_entity_markers,
+        net_before_count: snap_before.len(),
+        net_after_count: snap_after.len(),
+        net_delta_changed,
+        net_delta_empty,
+        net_hash_before,
+        net_hash_after,
+        net_hash_reconstructed,
+        net_hash_parity,
+        interest_count: interest_snap.len(),
+        drone_culled,
+        inspect_batch_json,
+    }
+}
+
+/// Formats a concise multi-line report summarizing all 3D showcase subsystems.
+pub fn format_report(r: VoxelScoutResult) -> str {
+    let ray_desc = match r.ray_hit {
+        .Some(hit) => "hit entity=${hit.entity_raw} at (${fmt_f32(hit.point_x)},${fmt_f32(hit.point_y)},${fmt_f32(hit.point_z)}) dist=${fmt_f32(hit.dist)} normal=(${fmt_f32(hit.normal_x)},${fmt_f32(hit.normal_y)},${fmt_f32(hit.normal_z)})",
+        .None => "miss",
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("=== Vein v1.24.0 Voxel Scout 3D Showcase (${r.ticks_run} ticks, dt=1/60) ===\n")
+    out.push_str("Physics3D: finite=${r.bodies_all_finite}, crate_y=${fmt_f32(r.crate_start_y)}->${fmt_f32(r.crate_final_y)}, scout=(${fmt_f32(r.scout_final_x)},${fmt_f32(r.scout_final_y)},${fmt_f32(r.scout_final_z)})\n")
+    out.push_str("Broadphase/Narrowphase: spatial_hash_hits=${r.broadphase_hits.len()}, contacts=${r.contact_count}\n")
+    out.push_str("Raycast3D: ${ray_desc}\n")
+    out.push_str("Render3D SVG: cmds=${r.draw_cmd_count}, frame_hash=${fmt_hex64(r.frame_hash)}, svg_open=${r.svg_has_open}, svg_close=${r.svg_has_close}, svg_bytes=${r.svg_bytes}, data_entity_markers=${r.svg_entity_markers}\n")
+    out.push_str("Net Delta: entities=${r.net_before_count}->${r.net_after_count}, changed=${r.net_delta_changed}, empty=${r.net_delta_empty}, hash_parity=${r.net_hash_parity}, hash=${fmt_hex64(r.net_hash_before)}->${fmt_hex64(r.net_hash_after)}\n")
+    out.push_str("Net Interest (r=${fmt_f32(INTEREST_RADIUS)}): kept=${r.interest_count}/${r.net_after_count}, drone_culled=${r.drone_culled}\n")
+    out.push_str("vein_inspect batch: ${r.inspect_batch_json}")
+    out.into_str_lossy()
+}
+
+/// Entry point running the Vein v1.24.0 pure 3D Voxel Scout showcase.
+pub fn main() needs { std.sys.Stdio } {
+    provide { vein_app.StdioRenderer } {
+        let result = run_voxel_scout()
+        let report = format_report(result)
+        vein_app.Renderer.submit_frame(result.ticks_run, report)
+    }
+}

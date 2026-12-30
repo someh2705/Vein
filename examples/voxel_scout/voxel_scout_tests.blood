@@ -1,0 +1,119 @@
+namespace voxel_scout
+
+priv fn cursor_bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "3D rigid bodies remain finite, pin to ground, query broadphase, and generate contacts" {
+    let r = run_voxel_scout()
+    assert r.ticks_run == 60u64
+    assert r.bodies_all_finite
+    assert r.crate_final_y < r.crate_start_y
+    assert approx_f32(r.crate_final_y, CRATE_HALF, 0.05f32)
+    assert approx_f32(r.scout_final_y, SCOUT_RADIUS, 0.05f32)
+    assert r.broadphase_hits.len() >= 2u64
+    assert r.contact_count >= 1u64
+}
+
+test "raycast_3d hits the floating 3D beacon crate" {
+    let r = run_voxel_scout()
+    match r.ray_hit {
+        .Some(hit) => {
+            assert hit.entity_raw == r.beacon_raw
+            assert approx_f32(hit.point_x, 0.0f32, 0.01f32)
+            assert approx_f32(hit.point_y, 3.0f32, 0.01f32)
+            assert approx_f32(hit.point_z, -5.0f32, 0.01f32)
+            assert approx_f32(hit.dist, 7.0f32, 0.01f32)
+        },
+        .None => assert false,
+    }
+}
+
+test "render_svg_3d emits valid SVG with data-entity markers" {
+    let r = run_voxel_scout()
+    assert r.draw_cmd_count == 6u64
+    assert r.frame_hash != 0u64
+    assert r.svg_has_open
+    assert r.svg_has_close
+    assert r.svg_bytes > 200u64
+    assert r.svg_entity_markers >= 4u64
+}
+
+test "net delta round-trip preserves exact snapshot_hash parity" {
+    let r = run_voxel_scout()
+    assert r.net_before_count == 5u64
+    assert r.net_after_count == 5u64
+    assert !r.net_delta_empty
+    assert r.net_delta_changed >= 2u64
+    assert r.net_hash_before != r.net_hash_after
+    assert r.net_hash_parity
+    assert r.net_hash_after == r.net_hash_reconstructed
+}
+
+test "interest radius culling removes distant scout drone" {
+    let r = run_voxel_scout()
+    assert r.drone_culled
+    assert r.interest_count == 4u64
+}
+
+test "vein_inspect dispatch_batch_json parses cleanly via std.json.Cursor" {
+    let r = run_voxel_scout()
+    let buf = cursor_bytes(r.inspect_batch_json)
+    let cur = std.json.Cursor.new(buf.view_of())
+    let root_kind = try { cur.kind()? } catch { std.json.Bad { .. } => {
+        assert false
+        .Null
+    } }
+    assert root_kind == .Array
+
+    let iter = cur
+    let count = 0u64
+    let seen_version = false
+    let seen_summary = false
+    loop {
+        let next = try { iter.next_elem()? } catch { std.json.Bad { .. } => {
+            assert false
+            .None
+        } }
+        match next {
+            .None => break,
+            .Some(elem) => {
+                let ekind = try { elem.kind()? } catch { std.json.Bad { .. } => {
+                    assert false
+                    .Null
+                } }
+                assert ekind == .Object
+                let rpc = try { elem.opt_str("jsonrpc")? } catch { std.json.Bad { .. } => {
+                    assert false
+                    .None
+                } }
+                assert rpc == .Some("2.0")
+                let ok = try { elem.opt_bool("ok")? } catch { std.json.Bad { .. } => {
+                    assert false
+                    .None
+                } }
+                assert ok == .Some(true)
+                let method = try { elem.opt_str("method")? } catch { std.json.Bad { .. } => {
+                    assert false
+                    .None
+                } }
+                if method == .Some("vein/version") {
+                    seen_version = true
+                }
+                if method == .Some("vein/world_summary") {
+                    seen_summary = true
+                }
+                count = count + 1u64
+            },
+        }
+    }
+    assert count == 2u64
+    assert seen_version
+    assert seen_summary
+}
