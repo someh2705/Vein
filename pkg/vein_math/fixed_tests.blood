@@ -1,0 +1,170 @@
+namespace vein_math
+
+priv fn fixed_draw(mut t: std.Tape, lo: i64, hi: i64) -> Fixed32 {
+    Fixed32 { raw: t.int_span(lo, hi).to_i32() }
+}
+
+priv fn fixed_draw_vec2(mut t: std.Tape, lo: i64, hi: i64) -> FixedVec2 {
+    FixedVec2.new(fixed_draw(mut t, lo, hi), fixed_draw(mut t, lo, hi))
+}
+
+test "fixed32 constants and conversions" {
+    assert SCALE == 65536i32
+    assert Fixed32.zero().raw == 0i32
+    assert Fixed32.one().raw == SCALE
+    assert Fixed32.from_int(0i32) == Fixed32.zero()
+    assert Fixed32.from_int(1i32) == Fixed32.one()
+    assert Fixed32.from_int(-7i32).to_int() == -7i32
+    assert Fixed32.from_int(12345i32).to_int() == 12345i32
+
+    let half = Fixed32.from_f32(0.5f32)
+    assert half.raw == 32768i32
+    assert half.to_f32() == 0.5f32
+    assert half.to_int() == 0i32
+
+    let neg = Fixed32.from_f32(-3.25f32)
+    assert neg.to_f32() == -3.25f32
+    assert neg.to_int() == -3i32
+
+    let round_up = Fixed32.from_f32(1.0f32 / 65536.0f32)
+    assert round_up.raw == 1i32
+
+    assert Fixed32.from_f32(1.0f32 / 0.0f32) == Fixed32.zero()
+    assert Fixed32.from_f32(-1.0f32 / 0.0f32) == Fixed32.zero()
+    assert Fixed32.from_f32(0.0f32 / 0.0f32) == Fixed32.zero()
+}
+
+test "fixed32 arithmetic and div by zero" {
+    let a = Fixed32.from_f32(3.5f32)
+    let b = Fixed32.from_f32(-2.25f32)
+    assert a.add(b).to_f32() == 1.25f32
+    assert a.sub(b).to_f32() == 5.75f32
+    assert a.mul(b).to_f32() == -7.875f32
+    assert a.div(Fixed32.from_int(2i32)).to_f32() == 1.75f32
+    assert a.div(Fixed32.zero()) == Fixed32.zero()
+    assert Fixed32.zero().div(Fixed32.zero()) == Fixed32.zero()
+
+    // Large multiplication using i64 intermediate must not overflow before >> 16
+    let big = Fixed32.from_int(200i32)
+    let prod = big.mul(Fixed32.from_int(150i32))
+    assert prod == Fixed32.from_int(30000i32)
+
+    // Large dividend must not overflow num = a.raw * SCALE
+    let q = Fixed32.from_int(30000i32).div(Fixed32.from_int(150i32))
+    assert q == Fixed32.from_int(200i32)
+
+    // Negative small raw product truncates symmetrically toward zero
+    let eps = Fixed32 { raw: 1i32 }
+    let neg_eps = Fixed32 { raw: -1i32 }
+    assert eps.mul(eps) == Fixed32.zero()
+    assert neg_eps.mul(eps) == Fixed32.zero()
+}
+
+test "fixed32 abs min max clamp lerp" {
+    let neg = Fixed32.from_f32(-4.5f32)
+    let pos = Fixed32.from_f32(2.25f32)
+    let zero = Fixed32.zero()
+    assert neg.abs() == Fixed32.from_f32(4.5f32)
+    assert pos.abs() == pos
+    assert zero.abs() == zero
+    assert Fixed32.min(neg, pos) == neg
+    assert Fixed32.max(neg, pos) == pos
+    assert Fixed32.clamp(neg, zero, pos) == zero
+    assert Fixed32.clamp(Fixed32.from_int(10i32), zero, pos) == pos
+    assert Fixed32.clamp(Fixed32.one(), zero, pos) == Fixed32.one()
+    // Inverted bounds return lo
+    assert Fixed32.clamp(Fixed32.one(), pos, neg) == pos
+
+    let lo = Fixed32.from_int(-10i32)
+    let hi = Fixed32.from_int(10i32)
+    assert Fixed32.lerp(lo, hi, Fixed32.zero()) == lo
+    assert Fixed32.lerp(lo, hi, Fixed32.one()) == hi
+    assert Fixed32.lerp(lo, hi, Fixed32.from_f32(0.5f32)) == zero
+    assert Fixed32.lerp(lo, hi, Fixed32.from_f32(0.25f32)) == Fixed32.from_int(-5i32)
+}
+
+test "fixed32 sqrt_approx exact squares and edge cases" {
+    assert Fixed32.sqrt_approx(Fixed32.zero()) == Fixed32.zero()
+    assert Fixed32.sqrt_approx(Fixed32.from_int(-5i32)) == Fixed32.zero()
+    assert Fixed32.sqrt_approx(Fixed32 { raw: 1i32 }).raw == 256i32
+    assert Fixed32.sqrt_approx(Fixed32.one()) == Fixed32.one()
+    assert Fixed32.sqrt_approx(Fixed32.from_f32(0.25f32)) == Fixed32.from_f32(0.5f32)
+    assert Fixed32.sqrt_approx(Fixed32.from_int(4i32)) == Fixed32.from_int(2i32)
+    assert Fixed32.sqrt_approx(Fixed32.from_int(9i32)) == Fixed32.from_int(3i32)
+    assert Fixed32.sqrt_approx(Fixed32.from_int(144i32)) == Fixed32.from_int(12i32)
+    assert Fixed32.sqrt_approx(Fixed32.from_int(10000i32)) == Fixed32.from_int(100i32)
+
+    let root2 = Fixed32.sqrt_approx(Fixed32.from_int(2i32))
+    let err = std.f32.abs(root2.to_f32() - std.f32.sqrt(2.0f32))
+    assert err <= 1.0e-4f32
+
+    // Floor invariant at the largest representable value
+    let max_fx = Fixed32 { raw: 2147483647i32 }
+    let r = Fixed32.sqrt_approx(max_fx)
+    let r_next = Fixed32 { raw: r.raw + 1i32 }
+    let target = max_fx.raw.to_i64() * 65536i64
+    assert r.raw.to_i64() * r.raw.to_i64() <= target
+    assert r_next.raw.to_i64() * r_next.raw.to_i64() > target
+}
+
+test "fixedvec2 operations" {
+    let a = FixedVec2.new(Fixed32.from_int(3i32), Fixed32.from_int(4i32))
+    let b = FixedVec2.new(Fixed32.from_int(-1i32), Fixed32.from_int(2i32))
+    assert FixedVec2.zero() == FixedVec2.new(Fixed32.zero(), Fixed32.zero())
+
+    let sum = a.add(b)
+    assert sum.x == Fixed32.from_int(2i32) && sum.y == Fixed32.from_int(6i32)
+
+    let diff = a.sub(b)
+    assert diff.x == Fixed32.from_int(4i32) && diff.y == Fixed32.from_int(2i32)
+
+    let scaled = a.scale(Fixed32.from_f32(0.5f32))
+    assert scaled.x == Fixed32.from_f32(1.5f32) && scaled.y == Fixed32.from_int(2i32)
+
+    assert a.dot(b) == Fixed32.from_int(5i32)
+    assert a.dot(b) == b.dot(a)
+    assert a.len_sq() == Fixed32.from_int(25i32)
+    assert a.dist_sq(b) == Fixed32.from_int(20i32)
+}
+
+test "property: fixed32 add and mul commutativity" (seed: u64, mut random: std.Tape) {
+    let a = fixed_draw(mut random, -10000000, 10000000)
+    let b = fixed_draw(mut random, -10000000, 10000000)
+    assert a.add(b) == b.add(a)
+    assert a.mul(b) == b.mul(a)
+}
+
+test "property: fixed32 sub(add(a, b), b) == a" (seed: u64, mut random: std.Tape) {
+    let a = fixed_draw(mut random, -500000000, 500000000)
+    let b = fixed_draw(mut random, -500000000, 500000000)
+    assert a.add(b).sub(b) == a
+}
+
+test "property: fixed32 clamp stays within bounds" (seed: u64, mut random: std.Tape) {
+    let a = fixed_draw(mut random, -100000000, 100000000)
+    let x = fixed_draw(mut random, -100000000, 100000000)
+    let y = fixed_draw(mut random, -100000000, 100000000)
+    let lo = Fixed32.min(x, y)
+    let hi = Fixed32.max(x, y)
+    let c = Fixed32.clamp(a, lo, hi)
+    assert c.raw >= lo.raw
+    assert c.raw <= hi.raw
+}
+
+test "property: fixedvec2 dot symmetry" (seed: u64, mut random: std.Tape) {
+    let a = fixed_draw_vec2(mut random, -10000000, 10000000)
+    let b = fixed_draw_vec2(mut random, -10000000, 10000000)
+    assert a.dot(b) == b.dot(a)
+    assert a.dist_sq(b) == b.dist_sq(a)
+}
+
+test "property: fixed32 sqrt_approx floor accuracy" (seed: u64, mut random: std.Tape) {
+    let a = fixed_draw(mut random, 1, 2147483646)
+    let r = Fixed32.sqrt_approx(a)
+    let r_i64 = r.raw.to_i64()
+    let next_i64 = r_i64 + 1i64
+    let target = a.raw.to_i64() * 65536i64
+    assert r.raw > 0i32
+    assert r_i64 * r_i64 <= target
+    assert next_i64 * next_i64 > target
+}

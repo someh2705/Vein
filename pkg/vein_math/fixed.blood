@@ -1,0 +1,220 @@
+namespace vein_math
+
+/// Scaling factor for Q16.16 fixed-point values (`1 << 16`).
+pub const SCALE: i32 = 65536i32
+
+priv const SCALE_I64: i64 = 65536i64
+priv const SCALE_F32: f32 = 65536.0f32
+priv const I32_MIN_I64: i64 = -2147483648i64
+priv const I32_MAX_I64: i64 = 2147483647i64
+priv const I32_MIN_F32: f32 = -2147483648.0f32
+priv const I32_MAX_F32: f32 = 2147483520.0f32
+
+priv fn clamp_raw_i64(v: i64) -> i32 {
+    if v < I32_MIN_I64 {
+        I32_MIN_I64.to_i32()
+    } else if v > I32_MAX_I64 {
+        I32_MAX_I64.to_i32()
+    } else {
+        v.to_i32()
+    }
+}
+
+/// Deterministic Q16.16 signed fixed-point number.
+/// Stores values scaled by `SCALE` (65536), covering `[-32768, 32767.99998]`.
+@derive(Copy, Eq, Show)
+pub struct Fixed32 {
+    pub raw: i32,
+}
+
+/// Converts an integer into Q16.16 fixed-point, saturating outside representable bounds.
+pub fn Fixed32.from_int(n: i32) -> Fixed32 {
+    Fixed32 { raw: clamp_raw_i64(n.to_i64() * SCALE_I64) }
+}
+
+/// Converts an `f32` into Q16.16 fixed-point with deterministic half-away-from-zero rounding.
+/// Non-finite inputs (`NaN`, `inf`, `-inf`) map to `Fixed32.zero()`.
+pub fn Fixed32.from_f32(v: f32) -> Fixed32 {
+    if !std.f32.is_finite(v) {
+        return Fixed32.zero()
+    }
+    let scaled = v * SCALE_F32
+    if scaled <= I32_MIN_F32 {
+        return Fixed32 { raw: I32_MIN_I64.to_i32() }
+    }
+    if scaled >= I32_MAX_F32 {
+        return Fixed32 { raw: I32_MAX_I64.to_i32() }
+    }
+    let rounded = if scaled >= 0.0f32 {
+        (scaled + 0.5f32).to_i32()
+    } else {
+        (scaled - 0.5f32).to_i32()
+    }
+    Fixed32 { raw: rounded }
+}
+
+/// Converts a Q16.16 fixed-point value to `f32`.
+pub fn Fixed32.to_f32(a: Fixed32) -> f32 {
+    a.raw.to_f32() / SCALE_F32
+}
+
+/// Converts a Q16.16 fixed-point value to `i32`, truncating toward zero.
+pub fn Fixed32.to_int(a: Fixed32) -> i32 {
+    a.raw / SCALE
+}
+
+/// Returns the fixed-point zero value (`0.0`).
+pub fn Fixed32.zero() -> Fixed32 {
+    Fixed32 { raw: 0i32 }
+}
+
+/// Returns the fixed-point unit value (`1.0`).
+pub fn Fixed32.one() -> Fixed32 {
+    Fixed32 { raw: SCALE }
+}
+
+/// Adds two fixed-point values, saturating on `i32` overflow.
+pub fn Fixed32.add(a: Fixed32, b: Fixed32) -> Fixed32 {
+    Fixed32 { raw: clamp_raw_i64(a.raw.to_i64() + b.raw.to_i64()) }
+}
+
+/// Subtracts `b` from `a`, saturating on `i32` overflow.
+pub fn Fixed32.sub(a: Fixed32, b: Fixed32) -> Fixed32 {
+    Fixed32 { raw: clamp_raw_i64(a.raw.to_i64() - b.raw.to_i64()) }
+}
+
+/// Multiplies two fixed-point values using an `i64` intermediate to avoid overflow.
+pub fn Fixed32.mul(a: Fixed32, b: Fixed32) -> Fixed32 {
+    let prod = (a.raw.to_i64() * b.raw.to_i64()) / SCALE_I64
+    Fixed32 { raw: clamp_raw_i64(prod) }
+}
+
+/// Divides `a` by `b` using an `i64` intermediate to avoid overflow.
+/// Returns `Fixed32.zero()` when `b` is zero.
+pub fn Fixed32.div(a: Fixed32, b: Fixed32) -> Fixed32 {
+    if b.raw == 0i32 {
+        return Fixed32.zero()
+    }
+    let num = a.raw.to_i64() * SCALE_I64
+    Fixed32 { raw: clamp_raw_i64(num / b.raw.to_i64()) }
+}
+
+/// Returns the absolute value of `a`, saturating `i32::MIN` to `i32::MAX`.
+pub fn Fixed32.abs(a: Fixed32) -> Fixed32 {
+    if a.raw == I32_MIN_I64.to_i32() {
+        Fixed32 { raw: I32_MAX_I64.to_i32() }
+    } else if a.raw < 0i32 {
+        Fixed32 { raw: -a.raw }
+    } else {
+        a
+    }
+}
+
+/// Returns the smaller of `a` and `b`.
+pub fn Fixed32.min(a: Fixed32, b: Fixed32) -> Fixed32 {
+    if a.raw <= b.raw {
+        a
+    } else {
+        b
+    }
+}
+
+/// Returns the larger of `a` and `b`.
+pub fn Fixed32.max(a: Fixed32, b: Fixed32) -> Fixed32 {
+    if a.raw >= b.raw {
+        a
+    } else {
+        b
+    }
+}
+
+/// Clamps `a` to the closed interval `[lo, hi]`.
+/// Returns `lo` when `lo > hi`.
+pub fn Fixed32.clamp(a: Fixed32, lo: Fixed32, hi: Fixed32) -> Fixed32 {
+    if lo.raw > hi.raw {
+        lo
+    } else if a.raw < lo.raw {
+        lo
+    } else if a.raw > hi.raw {
+        hi
+    } else {
+        a
+    }
+}
+
+/// Linearly interpolates from `a` to `b` by parameter `t` using an `i64` intermediate.
+pub fn Fixed32.lerp(a: Fixed32, b: Fixed32, t: Fixed32) -> Fixed32 {
+    let diff = b.raw.to_i64() - a.raw.to_i64()
+    let step = (diff * t.raw.to_i64()) / SCALE_I64
+    Fixed32 { raw: clamp_raw_i64(a.raw.to_i64() + step) }
+}
+
+/// Computes `floor(sqrt(a))` in Q16.16 via deterministic integer Newton-Raphson.
+/// Returns `Fixed32.zero()` when `a <= 0`.
+pub fn Fixed32.sqrt_approx(a: Fixed32) -> Fixed32 {
+    if a.raw <= 0i32 {
+        return Fixed32.zero()
+    }
+    let n = a.raw.to_i64() * SCALE_I64
+    let x = 1i64
+    let shift = n
+    while shift > 0i64 {
+        shift = shift / 4i64
+        x = x * 2i64
+    }
+    let y = (x + n / x) / 2i64
+    while y < x {
+        x = y
+        y = (x + n / x) / 2i64
+    }
+    Fixed32 { raw: x.to_i32() }
+}
+
+/// Two-dimensional Q16.16 fixed-point vector.
+@derive(Copy, Eq, Show)
+pub struct FixedVec2 {
+    pub x: Fixed32,
+    pub y: Fixed32,
+}
+
+/// Constructs a `FixedVec2` from fixed-point components `x` and `y`.
+pub fn FixedVec2.new(x: Fixed32, y: Fixed32) -> FixedVec2 {
+    FixedVec2 { x, y }
+}
+
+/// Returns the zero fixed-point vector `(0, 0)`.
+pub fn FixedVec2.zero() -> FixedVec2 {
+    FixedVec2 { x: Fixed32.zero(), y: Fixed32.zero() }
+}
+
+/// Component-wise addition of two `FixedVec2` values.
+pub fn FixedVec2.add(a: FixedVec2, b: FixedVec2) -> FixedVec2 {
+    FixedVec2 { x: a.x.add(b.x), y: a.y.add(b.y) }
+}
+
+/// Component-wise subtraction `a - b`.
+pub fn FixedVec2.sub(a: FixedVec2, b: FixedVec2) -> FixedVec2 {
+    FixedVec2 { x: a.x.sub(b.x), y: a.y.sub(b.y) }
+}
+
+/// Scales both components of `v` by scalar `s`.
+pub fn FixedVec2.scale(v: FixedVec2, s: Fixed32) -> FixedVec2 {
+    FixedVec2 { x: v.x.mul(s), y: v.y.mul(s) }
+}
+
+/// Dot product of two `FixedVec2` values using `i64` intermediates.
+pub fn FixedVec2.dot(a: FixedVec2, b: FixedVec2) -> Fixed32 {
+    let xx = (a.x.raw.to_i64() * b.x.raw.to_i64()) / SCALE_I64
+    let yy = (a.y.raw.to_i64() * b.y.raw.to_i64()) / SCALE_I64
+    Fixed32 { raw: clamp_raw_i64(xx + yy) }
+}
+
+/// Squared Euclidean length of `v`.
+pub fn FixedVec2.len_sq(v: FixedVec2) -> Fixed32 {
+    v.dot(v)
+}
+
+/// Squared Euclidean distance between `a` and `b`.
+pub fn FixedVec2.dist_sq(a: FixedVec2, b: FixedVec2) -> Fixed32 {
+    a.sub(b).len_sq()
+}
