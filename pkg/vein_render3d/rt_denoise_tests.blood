@@ -1,0 +1,209 @@
+namespace vein_render3d
+
+priv fn dn_assert_bytes_equal(a: [u8], b: [u8]) {
+    assert a.len() == b.len()
+    for i in 0u64..a.len() {
+        assert a[i] == b[i]
+    }
+}
+
+test "rt_denoise constant image invariance and sharp step-edge preservation" {
+    let w = 16u32
+    let h = 12u32
+    let n = w.to_u64() * h.to_u64()
+
+    // 1. Constant RGB image stays bit-exact invariant across all presets.
+    let const_img = Vec.with_capacity<u8>(n * 3u64)
+    for _ in 0u64..n {
+        const_img.push(123u8)
+        const_img.push(45u8)
+        const_img.push(210u8)
+    }
+    let out_sub = denoise_atrous_rgb(w, h, const_img.view_of(), RtDenoiseConfig.subtle())
+    let out_bal = denoise_atrous_rgb(w, h, const_img.view_of(), RtDenoiseConfig.balanced())
+    let out_str = denoise_atrous_rgb(w, h, const_img.view_of(), RtDenoiseConfig.strong())
+    dn_assert_bytes_equal(const_img.view_of(), out_sub.view_of())
+    dn_assert_bytes_equal(const_img.view_of(), out_bal.view_of())
+    dn_assert_bytes_equal(const_img.view_of(), out_str.view_of())
+
+    // 2. Sharp vertical step edge (left = 20, right = 235) preserves >99% contrast across the seam.
+    let edge_img = Vec.with_capacity<u8>(n * 3u64)
+    for _ in 0u32..h {
+        for x in 0u32..w {
+            let v = if x < 8u32 { 20u8 } else { 235u8 }
+            edge_img.push(v)
+            edge_img.push(v)
+            edge_img.push(v)
+        }
+    }
+    let edge_out = denoise_atrous_rgb(w, h, edge_img.view_of(), RtDenoiseConfig.balanced())
+    let mid_row = 6u64 * w.to_u64()
+    let left_edge = edge_out[(mid_row + 7u64) * 3u64]
+    let right_edge = edge_out[(mid_row + 8u64) * 3u64]
+    assert left_edge <= 22u8
+    assert right_edge >= 233u8
+    assert (right_edge - left_edge) >= 211u8
+}
+
+test "rt_denoise reduces speckle variance on noisy wall while preserving AOV geometric crease" {
+    let w = 24u32
+    let h = 16u32
+    let n = w.to_u64() * h.to_u64()
+    let noisy = Vec.with_capacity<u8>(n * 3u64)
+
+    // Uniform base wall (128) corrupted by deterministic ±24 speckle noise.
+    let raw_err_sq = 0.0f64
+    for y in 0u32..h {
+        for x in 0u32..w {
+            let rng = RtRng.from_pixel(9001u64, x, y, 0u32)
+            let nr = ((rng.next_f32() - 0.5f32) * 48.0f32).to_i32()
+            let ng = ((rng.next_f32() - 0.5f32) * 48.0f32).to_i32()
+            let nb = ((rng.next_f32() - 0.5f32) * 48.0f32).to_i32()
+            let r = (128 + nr).to_u8()
+            let g = (128 + ng).to_u8()
+            let b = (128 + nb).to_u8()
+            noisy.push(r)
+            noisy.push(g)
+            noisy.push(b)
+            let dr = (r.to_f64() - 128.0f64)
+            let dg = (g.to_f64() - 128.0f64)
+            let db = (b.to_f64() - 128.0f64)
+            raw_err_sq = raw_err_sq + dr * dr + dg * dg + db * db
+        }
+    }
+
+    let denoised = denoise_atrous_rgb(w, h, noisy.view_of(), RtDenoiseConfig.balanced())
+    let clean_err_sq = 0.0f64
+    for i in 0u64..(n * 3u64) {
+        let d = denoised[i].to_f64() - 128.0f64
+        clean_err_sq = clean_err_sq + d * d
+    }
+    // Variance must drop dramatically (> 5x reduction on uniform noisy wall).
+    assert clean_err_sq * 5.0f64 < raw_err_sq
+
+    // AOV normal crease stops bleeding between two subtly different adjacent colors (115 vs 135).
+    let subtle_edge = Vec.with_capacity<u8>(n * 3u64)
+    let normals = Vec.with_capacity<vein_math.Vec3>(n)
+    let albedos = Vec.with_capacity<vein_math.Vec3>(n)
+    for _ in 0u32..h {
+        for x in 0u32..w {
+            if x < 12u32 {
+                subtle_edge.push(115u8)
+                subtle_edge.push(115u8)
+                subtle_edge.push(115u8)
+                normals.push(vein_math.vec3(0.0f32, 0.0f32, 1.0f32))
+                albedos.push(vein_math.vec3(0.45f32, 0.45f32, 0.45f32))
+            } else {
+                subtle_edge.push(135u8)
+                subtle_edge.push(135u8)
+                subtle_edge.push(135u8)
+                normals.push(vein_math.vec3(1.0f32, 0.0f32, 0.0f32))
+                albedos.push(vein_math.vec3(0.55f32, 0.55f32, 0.55f32))
+            }
+        }
+    }
+    let aov = RtDenoiseAov.new(w, h, move normals, move albedos)
+    let aov_out = denoise_atrous_rgb_with_aov(w, h, subtle_edge.view_of(), aov, RtDenoiseConfig.balanced())
+    let row = 8u64 * w.to_u64()
+    assert aov_out[(row + 11u64) * 3u64] == 115u8
+    assert aov_out[(row + 12u64) * 3u64] == 135u8
+}
+
+test "rt_denoise edge cases zero dims short slice zero passes zero sigma and direct chunk path" {
+    let empty_rgb = Vec.new<u8>()
+    assert denoise_atrous_rgb(0u32, 8u32, empty_rgb.view_of(), RtDenoiseConfig.balanced()).is_empty()
+    assert denoise_atrous_rgb(4u32, 4u32, empty_rgb.view_of(), RtDenoiseConfig.balanced()).is_empty()
+
+    let w = 10u32
+    let h = 9u32
+    let n = w.to_u64() * h.to_u64()
+    let img = Vec.with_capacity<u8>(n * 3u64)
+    for i in 0u64..(n * 3u64) {
+        img.push(((i * 37u64) % 256u64).to_u8())
+    }
+    // passes == 0 and sigma_color == 0 both return exact input copy.
+    let p0 = denoise_atrous_rgb(w, h, img.view_of(), RtDenoiseConfig.new(0u32, 0.2f32, 0.2f32, 0.2f32))
+    let s0 = denoise_atrous_rgb(w, h, img.view_of(), RtDenoiseConfig.new(3u32, 0.0f32, 0.2f32, 0.2f32))
+    dn_assert_bytes_equal(img.view_of(), p0.view_of())
+    dn_assert_bytes_equal(img.view_of(), s0.view_of())
+
+    // Parallel workers 0/1/4 + direct par_for_chunks_mut helper + denoise_rt_image_parallel match bit-exact.
+    let cfg = RtDenoiseConfig.balanced()
+    let single = denoise_atrous_rgb(w, h, img.view_of(), cfg)
+    provide { std.tasks.Tasks.Deterministic } {
+        let w0 = denoise_atrous_rgb_parallel(w, h, img.view_of(), cfg, 0u32)
+        let w1 = denoise_atrous_rgb_parallel(w, h, img.view_of(), cfg, 1u32)
+        let w4 = denoise_atrous_rgb_parallel(w, h, img.view_of(), cfg, 4u32)
+        dn_assert_bytes_equal(single.view_of(), w0.view_of())
+        dn_assert_bytes_equal(single.view_of(), w1.view_of())
+        dn_assert_bytes_equal(single.view_of(), w4.view_of())
+
+        // Direct zero-merge chunk helper bit-exact parity for 1 pass.
+        let cfg1 = RtDenoiseConfig.new(1u32, 0.16f32, 0.0f32, 0.0f32)
+        let single1 = denoise_atrous_rgb(w, h, img.view_of(), cfg1)
+        let src_f = Vec.with_capacity<f32>(n * 3u64)
+        for i in 0u64..(n * 3u64) {
+            src_f.push(img[i].to_f32() / 255.0f32)
+        }
+        let dst_f = Vec.filled<f32>(n * 3u64, 0.0f32)
+        let no_v = Vec.new<vein_math.Vec3>()
+        {
+            let dv = dst_f.view_of_mut()
+            dn_atrous_pass_chunks_direct(
+                w,
+                h,
+                src_f.view_of(),
+                no_v.view_of(),
+                no_v.view_of(),
+                false,
+                false,
+                1i64,
+                dn_inv_two_sigma_sq(0.16f32),
+                -1.0f32,
+                -1.0f32,
+                3u32,
+                mut dv,
+            )
+        }
+        let direct_u8 = Vec.new<u8>()
+        dn_convert_f32_into_u8(dst_f.view_of(), mut direct_u8)
+        dn_assert_bytes_equal(single1.view_of(), direct_u8.view_of())
+
+        let rt_img = RtImage {
+            width: w,
+            height: h,
+            rgb: img.clone(),
+            stats: RtStats { width: w, height: h, spp: 1u32, primary_rays: n, bounce_rays: 0u64, total_rays: n },
+        }
+        let den_img = denoise_rt_image_parallel(rt_img, cfg, 4u32)
+        assert den_img.width == w && den_img.height == h && den_img.stats.primary_rays == n
+        dn_assert_bytes_equal(single.view_of(), den_img.rgb.view_of())
+    }
+}
+
+test "prop rt_denoise parallel matches single-threaded bit-exact across random dims passes and workers" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let w = random.uint_span(2u64, 15u64).to_u32()
+    let h = random.uint_span(2u64, 13u64).to_u32()
+    let passes = random.uint_span(0u64, 4u64).to_u32()
+    let workers = random.uint_span(0u64, 8u64).to_u32()
+    let sigma = random.uint_span(5u64, 40u64).to_f32() * 0.01f32
+    let n = w.to_u64() * h.to_u64()
+
+    let rgb = Vec.with_capacity<u8>(n * 3u64)
+    for _ in 0u64..(n * 3u64) {
+        rgb.push(random.uint_span(0u64, 255u64).to_u8())
+    }
+    let cfg = RtDenoiseConfig.new(passes, sigma, 0.0f32, 0.0f32)
+    let single = denoise_atrous_rgb(w, h, rgb.view_of(), cfg)
+    assert single.len() == n * 3u64
+
+    provide { std.tasks.Tasks.Deterministic } {
+        let par = denoise_atrous_rgb_parallel(w, h, rgb.view_of(), cfg, workers)
+        assert par.len() == single.len()
+        dn_assert_bytes_equal(single.view_of(), par.view_of())
+    }
+    let _ = seed
+}
