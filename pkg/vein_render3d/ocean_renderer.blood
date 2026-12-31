@@ -1,0 +1,1268 @@
+namespace vein_render3d
+
+priv const OCEAN_PI: f32 = 3.14159265358979323846f32
+priv const OCEAN_INV_PI: f32 = 0.31830988618379067154f32
+priv const OCEAN_MAX_MARCH_STEPS: u32 = 96u32
+priv const OCEAN_BISECT_ITERS: u32 = 5u32
+priv const OCEAN_SLAB_PAD: f32 = 0.02f32
+priv const OCEAN_WATER_IOR: f32 = 1.333f32
+priv const OCEAN_WATER_F0: f32 = 0.02f32
+priv const OCEAN_RAY_EPS: f32 = 1.0e-3f32
+priv const OCEAN_MAX_STRIP_ROWS: u32 = 4u32
+
+/// 64-byte `Copy` configuration for the sunlit ocean and PBR sphere renderer.
+@derive(Copy, Show)
+pub struct OceanRenderConfig {
+    pub seed: u64,
+    pub width: u32,
+    pub height: u32,
+    pub spp: u32,
+    pub time: f32,
+    pub exposure: f32,
+    pub max_dist: f32,
+    pub seabed_y: f32,
+    pub sun_dir: vein_math.Vec3,
+    pub sun_radiance: vein_math.Vec3,
+}
+
+priv fn oc_unit_sun(dir: vein_math.Vec3) -> vein_math.Vec3 {
+    if rt_is_finite_vec3(dir) {
+        let u = dir.normalize_or_zero()
+        if u.length_sq() > 0.25f32 {
+            return u
+        }
+    }
+    vein_math.Vec3.new(0.45f32, 0.42f32, -0.788f32).normalize_or_zero()
+}
+
+/// Creates a sunlit ocean render configuration with bright coastal golden-hour lighting.
+pub fn OceanRenderConfig.sunlit(
+    width: u32,
+    height: u32,
+    spp: u32,
+    time: f32,
+    seed: u64,
+) -> OceanRenderConfig {
+    OceanRenderConfig {
+        seed,
+        width,
+        height,
+        spp,
+        time: if std.f32.is_finite(time) { time } else { 0.0f32 },
+        exposure: 1.05f32,
+        max_dist: 240.0f32,
+        seabed_y: -14.0f32,
+        sun_dir: vein_math.Vec3.new(0.36f32, 0.34f32, -0.869f32).normalize_or_zero(),
+        sun_radiance: vein_math.Vec3.new(11.5f32, 9.8f32, 7.2f32),
+    }
+}
+
+/// Returns `cfg` with a custom normalized sun direction and non-negative radiance.
+pub fn OceanRenderConfig.with_sun(
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_radiance: vein_math.Vec3,
+) -> OceanRenderConfig {
+    OceanRenderConfig {
+        sun_dir: oc_unit_sun(sun_dir),
+        sun_radiance: rt_sanitize_finite_nonneg_vec3(sun_radiance),
+        ..cfg
+    }
+}
+
+/// Returns `cfg` with a sanitized finite non-negative exposure multiplier.
+pub fn OceanRenderConfig.with_exposure(cfg: OceanRenderConfig, exposure: f32) -> OceanRenderConfig {
+    OceanRenderConfig {
+        exposure: rt_sanitize_finite_nonneg_f32(exposure),
+        ..cfg
+    }
+}
+
+/// Returns `cfg` with a custom seabed depth (`y` coordinate).
+pub fn OceanRenderConfig.with_seabed(cfg: OceanRenderConfig, seabed_y: f32) -> OceanRenderConfig {
+    OceanRenderConfig {
+        seabed_y: if std.f32.is_finite(seabed_y) { seabed_y } else { -14.0f32 },
+        ..cfg
+    }
+}
+
+/// 40-byte `Copy` intersection result against the displaced Gerstner ocean heightfield.
+@derive(Copy, Show)
+pub struct OceanRayHit {
+    pub t: f32,
+    pub point: vein_math.Vec3,
+    pub normal: vein_math.Vec3,
+    pub foam: f32,
+    pub jacobian: f32,
+}
+
+/// Returns the canonical 10-material sunlit ocean ball palette:
+/// `0=HollowPlastic`, `1=Cork`, `2=Pine`, `3=Oak`, `4=Ice`,
+/// `5=Rubber`, `6=Glass`, `7=Aluminum`, `8=Steel`, `9=Iron`.
+pub fn ocean_ball_material_palette() -> Vec<RtMaterial> {
+    let mats = Vec.with_capacity<RtMaterial>(10u64)
+    // 0: HollowPlastic (vibrant coral-orange buoy)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.95f32, 0.34f32, 0.14f32)))
+    // 1: Cork (warm buoyant cork)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.72f32, 0.52f32, 0.31f32)))
+    // 2: Pine (blonde timber)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.84f32, 0.69f32, 0.44f32)))
+    // 3: Oak (rich amber hardwood)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.48f32, 0.31f32, 0.17f32)))
+    // 4: Ice (translucent glacier cyan dielectric)
+    mats.push(RtMaterial.dielectric(1.31f32, vein_math.Vec3.new(0.76f32, 0.94f32, 1.00f32), 0.22f32))
+    // 5: Rubber (deep sporty royal-cobalt)
+    mats.push(RtMaterial.diffuse(vein_math.Vec3.new(0.15f32, 0.36f32, 0.72f32)))
+    // 6: Glass (optical crystal sea-glass dielectric)
+    mats.push(RtMaterial.dielectric(1.50f32, vein_math.Vec3.new(0.84f32, 0.99f32, 0.93f32), 0.16f32))
+    // 7: Aluminum (bright brushed silver)
+    mats.push(RtMaterial.metal(vein_math.Vec3.new(0.91f32, 0.93f32, 0.96f32), 0.16f32))
+    // 8: Steel (mirror-polished marine chrome steel)
+    mats.push(RtMaterial.metal(vein_math.Vec3.new(0.84f32, 0.87f32, 0.91f32), 0.045f32))
+    // 9: Iron (heavy dark cast iron)
+    mats.push(RtMaterial.metal(vein_math.Vec3.new(0.32f32, 0.34f32, 0.37f32), 0.32f32))
+    mats
+}
+
+priv fn oc_pow5(x: f32) -> f32 {
+    let x2 = x * x
+    x2 * x2 * x
+}
+
+priv fn oc_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0f32 } else { 0.0f32 }
+    }
+    let t = rt_clamp01((x - edge0) / (edge1 - edge0))
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+/// Fast unit-vector sky evaluation (caller guarantees unit `d`, unit `s`, sanitized `sr`).
+priv fn eval_sunlit_sky_unit(
+    d: vein_math.Vec3,
+    s: vein_math.Vec3,
+    sr: vein_math.Vec3,
+) -> vein_math.Vec3 {
+    let elev = rt_clamp01(d.y)
+    let horizon = vein_math.Vec3.new(0.96f32, 0.89f32, 0.78f32)
+    let mid_sky = vein_math.Vec3.new(0.34f32, 0.64f32, 0.94f32)
+    let zenith = vein_math.Vec3.new(0.09f32, 0.31f32, 0.74f32)
+
+    let t_low = std.f32.pow(elev, 0.38f32)
+    let t_high = std.f32.pow(elev, 0.85f32)
+    let base_low = rt_lerp_vec3(horizon, mid_sky, t_low)
+    let sky = rt_lerp_vec3(base_low, zenith, t_high)
+
+    let cos_sun = rt_clamp01(d.dot(s))
+    // Broad warm forward-scattering glow around sun azimuth.
+    let glow_wide = oc_pow5(cos_sun) * 0.22f32
+    let c8 = cos_sun * cos_sun
+    let c16 = c8 * c8
+    let c32 = c16 * c16
+    let c64 = c32 * c32
+    let halo = c64 * 0.55f32
+    // Crisp anti-aliased golden sun disc (~2.5 deg angular radius).
+    let disc = oc_smoothstep(0.9990f32, 0.99965f32, cos_sun) * 4.5f32
+
+    let sun_factor = glow_wide + halo + disc
+    vein_math.Vec3.new(
+        sky.x + sr.x * 0.14f32 * sun_factor,
+        sky.y + sr.y * 0.14f32 * sun_factor,
+        sky.z + sr.z * 0.14f32 * sun_factor,
+    )
+}
+
+/// Zero-`pow()` aerial horizon haze color at fixed elevation `y = 0.02` (constant-folded base sky).
+priv fn oc_eval_horizon_haze(
+    ray_dir: vein_math.Vec3,
+    s: vein_math.Vec3,
+    sr: vein_math.Vec3,
+) -> vein_math.Vec3 {
+    // Precomputed `lerp(lerp(horizon, mid_sky, 0.02^0.38), zenith, 0.02^0.85)` with 0.02^0.38=0.22618, 0.02^0.85=0.03596.
+    let base_r = 0.7937f32
+    let base_g = 0.8147f32
+    let base_b = 0.8135f32
+    let hd = vein_math.Vec3.new(ray_dir.x, 0.02f32, ray_dir.z).normalize_or_zero()
+    let cos_sun = rt_clamp01(hd.dot(s))
+    let glow_wide = oc_pow5(cos_sun) * 0.22f32
+    let c2 = cos_sun * cos_sun
+    let c4 = c2 * c2
+    let c8 = c4 * c4
+    let c16 = c8 * c8
+    let c32 = c16 * c16
+    let c64 = c32 * c32
+    let sun_factor = glow_wide + c64 * 0.55f32
+    vein_math.Vec3.new(
+        base_r + sr.x * 0.14f32 * sun_factor,
+        base_g + sr.y * 0.14f32 * sun_factor,
+        base_b + sr.z * 0.14f32 * sun_factor,
+    )
+}
+
+/// Evaluates the bright sunlit coastal sky gradient, solar halo, and golden sun disc.
+pub fn eval_sunlit_sky(
+    dir: vein_math.Vec3,
+    sun_dir: vein_math.Vec3,
+    sun_radiance: vein_math.Vec3,
+) -> vein_math.Vec3 {
+    let d = if rt_is_finite_vec3(dir) { dir.normalize_or_zero() } else { vein_math.Vec3.unit_y() }
+    eval_sunlit_sky_unit(d, oc_unit_sun(sun_dir), rt_sanitize_finite_nonneg_vec3(sun_radiance))
+}
+
+/// Evaluates isotropic GGX specular BRDF * `cos_l` using cancellation-free `f64` denominator.
+priv fn oc_ggx_direct(
+    n: vein_math.Vec3,
+    v: vein_math.Vec3,
+    l: vein_math.Vec3,
+    roughness: f32,
+) -> f32 {
+    let ndotl = n.dot(l)
+    let ndotv = n.dot(v)
+    if ndotl <= 0.0f32 || ndotv <= 0.0f32 {
+        return 0.0f32
+    }
+    let h = vein_math.Vec3.new(v.x + l.x, v.y + l.y, v.z + l.z).normalize_or_zero()
+    let ndoth = rt_clamp01(n.dot(h)).to_f64()
+    if ndoth <= 0.0f64 {
+        return 0.0f32
+    }
+    let r = rt_clamp_f32(roughness, 0.02f32, 1.0f32).to_f64()
+    let a = r * r
+    let a2 = a * a
+    let nh2 = ndoth * ndoth
+    let sin2 = if 1.0f64 - nh2 > 0.0f64 { 1.0f64 - nh2 } else { 0.0f64 }
+    let d_base = nh2 * a2 + sin2
+    if d_base <= 1.0e-30f64 {
+        return 0.0f32
+    }
+    let d_val = a2 / (3.14159265358979323846f64 * d_base * d_base)
+
+    let nv = ndotv.to_f64()
+    let nl = ndotl.to_f64()
+    let lv = nl * std.f64.sqrt(nv * nv * (1.0f64 - a2) + a2)
+    let ll = nv * std.f64.sqrt(nl * nl * (1.0f64 - a2) + a2)
+    let vis = 0.5f64 / (lv + ll + 1.0e-12f64)
+    let spec = d_val * vis * nl
+    if std.f64.is_finite(spec) && spec > 0.0f64 { spec.to_f32() } else { 0.0f32 }
+}
+
+/// Perturbs the analytical Gerstner wave normal with distance-attenuated high-frequency
+/// capillary ripples for crisp sunlit sparkle near the camera without horizon aliasing.
+priv fn oc_apply_micro_ripples(
+    n: vein_math.Vec3,
+    x: f32,
+    z: f32,
+    time: f32,
+    dist: f32,
+) -> vein_math.Vec3 {
+    let fade = 1.0f32 / (1.0f32 + 0.035f32 * dist)
+    if fade <= 0.02f32 {
+        return n
+    }
+    let p1 = x * 4.7f32 + z * 3.1f32 - time * 2.6f32
+    let p2 = -x * 6.3f32 + z * 7.9f32 - time * 3.4f32
+    let (s1, c1) = std.f32.sin_cos(p1)
+    let (s2, c2) = std.f32.sin_cos(p2)
+    let amp = 0.032f32 * fade
+    let nx = n.x + amp * (0.65f32 * c1 - 0.35f32 * c2)
+    let nz = n.z + amp * (0.45f32 * s1 + 0.55f32 * s2)
+    vein_math.Vec3.new(nx, n.y, nz).normalize_or_zero()
+}
+
+/// Intersects `ray` against `field` at `time` within `[ray.t_min, ray.t_max]`.
+///
+/// Uses an O(1) analytic `y = 0` plane test when `field` is calm, a `[-max_amp, +max_amp]`
+/// vertical slab early-out so upward sky rays pay zero wave evaluations, and adaptive
+/// warm-started raymarching + 5-step bisection with an analytic horizon fallback.
+pub fn intersect_ocean_surface(
+    field: vein_math.OceanWaveField,
+    ray: RtRay,
+    time: f32,
+) -> Option<OceanRayHit> {
+    if !rt_ray_is_valid(ray) || !std.f32.is_finite(time) {
+        return .None
+    }
+    let oy = ray.origin.y.to_f64()
+    let dy = ray.dir.y.to_f64()
+    let t_min64 = ray.t_min.to_f64()
+    let t_max64 = ray.t_max.to_f64()
+
+    // Analytic fast path for calm ocean (0 raymarch steps).
+    if field.wave_count == 0u32 || field.max_amplitude <= 1.0e-6f32 {
+        if dy == 0.0f64 {
+            return .None
+        }
+        let t64 = -oy / dy
+        if !std.f64.is_finite(t64) || t64 < t_min64 || t64 > t_max64 {
+            return .None
+        }
+        let t = t64.to_f32()
+        let pt = ray.at(t)
+        let n = if dy <= 0.0f64 {
+            vein_math.Vec3.unit_y()
+        } else {
+            vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32)
+        }
+        return .Some(OceanRayHit {
+            t,
+            point: pt,
+            normal: n,
+            foam: 0.0f32,
+            jacobian: 1.0f32,
+        })
+    }
+
+    // Vertical slab [-max_amp, +max_amp] early-out.
+    let amp = field.max_amplitude.to_f64() + OCEAN_SLAB_PAD.to_f64()
+    let y_lo = -amp
+    let y_hi = amp
+    let t_enter = t_min64
+    let t_exit = t_max64
+    if dy == 0.0f64 {
+        if oy < y_lo || oy > y_hi {
+            return .None
+        }
+    } else {
+        let s0 = (y_lo - oy) / dy
+        let s1 = (y_hi - oy) / dy
+        let lo = if s0 <= s1 { s0 } else { s1 }
+        let hi = if s0 <= s1 { s1 } else { s0 }
+        if lo > t_enter { t_enter = lo }
+        if hi < t_exit { t_exit = hi }
+        if t_enter > t_exit {
+            return .None
+        }
+    }
+
+    let dir_len = ray.dir.length()
+    if !std.f32.is_finite(dir_len) || dir_len <= 0.0f32 {
+        return .None
+    }
+    let inv_dir_len = 1.0f32 / dir_len
+    let near_band = field.max_amplitude * 0.65f32
+
+    let t_prev = t_enter.to_f32()
+    let t_end = t_exit.to_f32()
+    let p_prev = ray.at(t_prev)
+    let hint = vein_math.OceanHint { x0: p_prev.x, z0: p_prev.z }
+    let fast_prev = vein_math.sample_ocean_height_fast(field, p_prev.x, p_prev.z, time)
+    let diff_prev = p_prev.y - fast_prev
+    if std.f32.abs(diff_prev) <= near_band {
+        let s_prev = vein_math.sample_ocean_with_hint(field, p_prev.x, p_prev.z, time, mut hint)
+        diff_prev = p_prev.y - s_prev.height
+        if std.f32.abs(diff_prev) <= 1.0e-4f32 {
+            let n0 = if ray.dir.dot(s_prev.normal) <= 0.0f32 { s_prev.normal } else { s_prev.normal.neg() }
+            return .Some(OceanRayHit {
+                t: t_prev,
+                point: p_prev,
+                normal: n0,
+                foam: s_prev.foam,
+                jacobian: s_prev.jacobian,
+            })
+        }
+    }
+    let start_above = diff_prev >= 0.0f32
+
+    let t_lo = t_prev
+    let t_hi = t_prev
+    let found = false
+    let used_fast_march = false
+    let cur_t = t_prev
+    let cur_diff = diff_prev
+
+    let step_idx = 0u32
+    while step_idx < OCEAN_MAX_MARCH_STEPS && cur_t < t_end {
+        let dist_w = cur_t * dir_len
+        // Adaptive step grows smoothly with distance and clearance from the surface.
+        let step_w = 0.09f32 + 0.038f32 * dist_w + 0.34f32 * std.f32.abs(cur_diff)
+        let clamped_w = rt_clamp_f32(step_w, 0.08f32, 8.0f32)
+        let next_t = cur_t + clamped_w * inv_dir_len
+        if next_t > t_end {
+            next_t = t_end
+        }
+        let p_next = ray.at(next_t)
+        let h_fast = vein_math.sample_ocean_height_fast(field, p_next.x, p_next.z, time)
+        let next_diff = p_next.y - h_fast
+        let step_used_fast = true
+        // Only invoke exact 2D Newton Gerstner solve when close to the surface in the near/mid field.
+        if next_t * dir_len <= 65.0f32 && std.f32.abs(next_diff) <= near_band {
+            let s_ex = vein_math.sample_ocean_with_hint(field, p_next.x, p_next.z, time, mut hint)
+            next_diff = p_next.y - s_ex.height
+            step_used_fast = false
+        }
+        if (start_above && next_diff <= 0.0f32) || (!start_above && next_diff >= 0.0f32) {
+            t_lo = cur_t
+            t_hi = next_t
+            used_fast_march = step_used_fast
+            found = true
+            break
+        }
+        cur_t = next_t
+        cur_diff = next_diff
+        step_idx = step_idx + 1u32
+    }
+
+    if !found {
+        // Grazing horizon fallback: downward rays that exhaust steps inside the wave slab
+        // resolve cleanly against the mean sea-level plane y = 0 so sky never leaks below horizon.
+        if start_above && dy < 0.0f64 {
+            let t_plane = -oy / dy
+            if std.f64.is_finite(t_plane) && t_plane >= t_min64 && t_plane <= t_max64 {
+                let ht = t_plane.to_f32()
+                let hp = ray.at(ht)
+                let sm = vein_math.sample_ocean_at_xz(field, hp.x, hp.z, time)
+                let raw_n = sm.normal.normalize_or_zero()
+                let unit_n = if raw_n.length_sq() > 0.25f32 { raw_n } else { vein_math.Vec3.unit_y() }
+                let face_n = if ray.dir.dot(unit_n) <= 0.0f32 { unit_n } else { unit_n.neg() }
+                return .Some(OceanRayHit {
+                    t: ht,
+                    point: hp,
+                    normal: face_n,
+                    foam: sm.foam,
+                    jacobian: sm.jacobian,
+                })
+            }
+        }
+        return .None
+    }
+
+    // Refine bracket with 5 steps of bisection matching the evaluator that found the bracket.
+    let final_sample = vein_math.OceanSample {
+        height: 0.0f32,
+        normal: vein_math.Vec3.unit_y(),
+        velocity: vein_math.Vec3.zero(),
+        foam: 0.0f32,
+        jacobian: 1.0f32,
+    }
+    if used_fast_march {
+        for _ in 0u32..OCEAN_BISECT_ITERS {
+            let t_mid = 0.5f32 * (t_lo + t_hi)
+            let p_mid = ray.at(t_mid)
+            let d_mid = p_mid.y - vein_math.sample_ocean_height_fast(field, p_mid.x, p_mid.z, time)
+            if (start_above && d_mid <= 0.0f32) || (!start_above && d_mid >= 0.0f32) {
+                t_hi = t_mid
+            } else {
+                t_lo = t_mid
+            }
+        }
+        let hit_pt_f = ray.at(0.5f32 * (t_lo + t_hi))
+        final_sample = vein_math.sample_ocean_with_hint(field, hit_pt_f.x, hit_pt_f.z, time, mut hint)
+    } else {
+        for _ in 0u32..OCEAN_BISECT_ITERS {
+            let t_mid = 0.5f32 * (t_lo + t_hi)
+            let p_mid = ray.at(t_mid)
+            let sm = vein_math.sample_ocean_with_hint(field, p_mid.x, p_mid.z, time, mut hint)
+            let d_mid = p_mid.y - sm.height
+            final_sample = sm
+            if (start_above && d_mid <= 0.0f32) || (!start_above && d_mid >= 0.0f32) {
+                t_hi = t_mid
+            } else {
+                t_lo = t_mid
+            }
+        }
+    }
+
+    let hit_t = 0.5f32 * (t_lo + t_hi)
+    if hit_t < ray.t_min || hit_t > ray.t_max {
+        return .None
+    }
+    let hit_pt = ray.at(hit_t)
+    let raw_n = final_sample.normal.normalize_or_zero()
+    let unit_n = if raw_n.length_sq() > 0.25f32 { raw_n } else { vein_math.Vec3.unit_y() }
+    let face_n = if ray.dir.dot(unit_n) <= 0.0f32 { unit_n } else { unit_n.neg() }
+    .Some(OceanRayHit {
+        t: hit_t,
+        point: hit_pt,
+        normal: face_n,
+        foam: final_sample.foam,
+        jacobian: final_sample.jacobian,
+    })
+}
+
+/// Shades a sphere hit with direct sun + sky/ocean hemisphere ambient (zero secondary recursion).
+/// Used for reflections in water, underwater refractions, and secondary reflections between balls.
+priv fn oc_shade_sphere_simple(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    hit: RtHit,
+    view_dir: vein_math.Vec3,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+) -> (vein_math.Vec3, u64) {
+    let mat = rt_lookup_material(materials, hit.mat_id)
+    let n = hit.normal
+    let v = view_dir.neg()
+    let shadow_rays = 0u64
+
+    let ndotl = rt_clamp01(n.dot(sun_dir))
+    let lit = 0.0f32
+    if ndotl > 0.0f32 {
+        let shadow_o = rt_offset_origin(hit.point, n, true)
+        let shadow_ray = RtRay.new(shadow_o, sun_dir, OCEAN_RAY_EPS, 200.0f32)
+        shadow_rays = 1u64
+        if !is_occluded(bvh, shadow_ray) {
+            lit = 1.0f32
+        }
+    }
+
+    // Hemisphere sky-above / turquoise-ocean-below ambient fill.
+    let sky_t = rt_clamp01(n.y * 0.5f32 + 0.5f32)
+    let water_bounce = vein_math.Vec3.new(0.06f32, 0.24f32, 0.31f32)
+    let sky_fill = vein_math.Vec3.new(0.38f32, 0.56f32, 0.80f32)
+    let amb = rt_lerp_vec3(water_bounce, sky_fill, sky_t)
+
+    match mat {
+        .Diffuse { albedo } => {
+            let a = rt_clamp01_vec3(albedo)
+            let diff_s = ndotl * OCEAN_INV_PI * lit
+            let spec = oc_ggx_direct(n, v, sun_dir, 0.32f32) * 0.04f32 * lit
+            let col = vein_math.Vec3.new(
+                a.x * (amb.x + sun_rad.x * diff_s) + sun_rad.x * spec,
+                a.y * (amb.y + sun_rad.y * diff_s) + sun_rad.y * spec,
+                a.z * (amb.z + sun_rad.z * diff_s) + sun_rad.z * spec,
+            )
+            (col, shadow_rays)
+        },
+        .Metal { albedo, roughness } => {
+            let f0 = rt_clamp01_vec3(albedo)
+            let r = rt_clamp_f32(roughness, 0.03f32, 1.0f32)
+            let refl_dir = reflect_dir(view_dir, n).normalize_or_zero()
+            let env = if refl_dir.y >= 0.0f32 {
+                eval_sunlit_sky_unit(refl_dir, sun_dir, sun_rad)
+            } else {
+                rt_lerp_vec3(
+                    vein_math.Vec3.new(0.02f32, 0.14f32, 0.22f32),
+                    vein_math.Vec3.new(0.24f32, 0.48f32, 0.58f32),
+                    rt_clamp01(1.0f32 + refl_dir.y),
+                )
+            }
+            let cos_v = rt_clamp01(n.dot(v))
+            let fres = fresnel_schlick_conductor(cos_v, f0)
+            let spec = oc_ggx_direct(n, v, sun_dir, r) * lit
+            let col = vein_math.Vec3.new(
+                fres.x * (env.x + sun_rad.x * spec),
+                fres.y * (env.y + sun_rad.y * spec),
+                fres.z * (env.z + sun_rad.z * spec),
+            )
+            (col, shadow_rays)
+        },
+        .Dielectric { ior, tint, absorb } => {
+            let t_col = rt_clamp01_vec3(tint)
+            let refl_dir = reflect_dir(view_dir, n).normalize_or_zero()
+            let sky_r = eval_sunlit_sky_unit(refl_dir, sun_dir, sun_rad)
+            let cos_v = rt_clamp01(n.dot(v))
+            let f = fresnel_schlick(cos_v, 1.0f32, if ior > 1.0f32 { ior } else { 1.5f32 })
+            let body = vein_math.Vec3.new(
+                t_col.x * (amb.x * 0.9f32 + 0.08f32),
+                t_col.y * (amb.y * 0.9f32 + 0.12f32),
+                t_col.z * (amb.z * 0.9f32 + 0.15f32),
+            )
+            let spec = oc_ggx_direct(n, v, sun_dir, 0.05f32) * lit
+            let _ = absorb
+            let col = vein_math.Vec3.new(
+                body.x * (1.0f32 - f) + sky_r.x * f + sun_rad.x * spec * 0.35f32,
+                body.y * (1.0f32 - f) + sky_r.y * f + sun_rad.y * spec * 0.35f32,
+                body.z * (1.0f32 - f) + sky_r.z * f + sun_rad.z * spec * 0.35f32,
+            )
+            (col, shadow_rays)
+        },
+        .Emissive { radiance } => (rt_sanitize_finite_nonneg_vec3(radiance), shadow_rays),
+    }
+}
+
+/// Evaluates Beer-Lambert water absorption `exp(-sigma_water * dist)` for sunlit deep turquoise sea.
+priv fn oc_water_transmittance(dist: f32) -> vein_math.Vec3 {
+    let d = if std.f32.is_finite(dist) && dist > 0.0f32 { dist } else { 0.0f32 }
+    vein_math.Vec3.new(
+        std.f32.exp(-0.42f32 * d),
+        std.f32.exp(-0.115f32 * d),
+        std.f32.exp(-0.068f32 * d),
+    )
+}
+
+/// Shades an ocean surface hit with Fresnel reflection, GGX sun glints, underwater Beer-Lambert
+/// absorption + submerged ball refraction, Gerstner Jacobian crest foam, and zero-pow aerial haze.
+priv fn oc_shade_ocean_hit(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    ray: RtRay,
+    hit: OceanRayHit,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+) -> (vein_math.Vec3, u64) {
+    let extra_rays = 0u64
+    let v = ray.dir.neg()
+    let n = oc_apply_micro_ripples(hit.normal, hit.point.x, hit.point.z, cfg.time, hit.t)
+    let cos_v = rt_clamp01(n.dot(v))
+
+    // Offset shadow & reflection rays along geometric `hit.normal` to avoid micro-ripple self-tilt.
+    let shadow_o = rt_offset_origin(hit.point, hit.normal, true)
+    let shadow_ray = RtRay.new(shadow_o, sun_dir, OCEAN_RAY_EPS, cfg.max_dist)
+    let in_sun = if is_occluded(bvh, shadow_ray) { 0.0f32 } else { 1.0f32 }
+    extra_rays = extra_rays + 1u64
+
+    // Schlick Fresnel (F0 = 0.02 for air-water interface).
+    let fresnel = OCEAN_WATER_F0 + (1.0f32 - OCEAN_WATER_F0) * oc_pow5(1.0f32 - cos_v)
+
+    // 1. Reflection: trace RtBvh for reflected floating balls, falling back to sunlit sky.
+    let raw_refl = reflect_dir(ray.dir, n)
+    let refl_dir = vein_math.Vec3.new(
+        raw_refl.x,
+        if raw_refl.y < 0.015f32 { 0.015f32 } else { raw_refl.y },
+        raw_refl.z,
+    ).normalize_or_zero()
+    let refl_ray = RtRay.new(shadow_o, refl_dir, OCEAN_RAY_EPS, cfg.max_dist)
+    extra_rays = extra_rays + 1u64
+    let refl_col = match trace_closest(bvh, refl_ray) {
+        .Some(rh) => {
+            let (sc, sr) = oc_shade_sphere_simple(bvh, materials, rh, refl_dir, sun_dir, sun_rad)
+            extra_rays = extra_rays + sr
+            sc
+        },
+        .None => eval_sunlit_sky_unit(refl_dir, sun_dir, sun_rad),
+    }
+
+    // 2. Direct sun GGX sparkling glints (sharp sparkle + subtle broader wave sheen).
+    let glint_sharp = oc_ggx_direct(n, v, sun_dir, 0.042f32)
+    let glint_broad = oc_ggx_direct(n, v, sun_dir, 0.16f32) * 0.18f32
+    let glint = (glint_sharp + glint_broad) * in_sun
+
+    // 3. Underwater refraction & Beer-Lambert deep turquoise body scatter.
+    let deep_water = vein_math.Vec3.new(0.008f32, 0.068f32, 0.135f32)
+    let shallow_scatter = vein_math.Vec3.new(0.032f32, 0.255f32, 0.315f32)
+    let depth_col = if hit.point.y > cfg.seabed_y { hit.point.y - cfg.seabed_y } else { 0.25f32 }
+    let bed_t = oc_water_transmittance(depth_col)
+    let seabed_albedo = vein_math.Vec3.new(0.55f32, 0.49f32, 0.38f32)
+    let sun_y = rt_clamp01(sun_dir.y)
+    let water_body = vein_math.Vec3.new(
+        deep_water.x * (1.0f32 - bed_t.x) + (shallow_scatter.x + seabed_albedo.x * bed_t.x * 0.4f32) * (0.35f32 + 0.65f32 * sun_y),
+        deep_water.y * (1.0f32 - bed_t.y) + (shallow_scatter.y + seabed_albedo.y * bed_t.y * 0.4f32) * (0.35f32 + 0.65f32 * sun_y),
+        deep_water.z * (1.0f32 - bed_t.z) + (shallow_scatter.z + seabed_albedo.z * bed_t.z * 0.4f32) * (0.35f32 + 0.65f32 * sun_y),
+    )
+
+    // Trace underwater refracted ray against RtBvh in the near/mid field to reveal submerged balls.
+    let refr_col = water_body
+    if hit.t <= 75.0f32 {
+        if refract_dir(ray.dir, n, 1.0f32 / OCEAN_WATER_IOR) is .Some(refr_dir) {
+            let refr_o = rt_offset_origin(hit.point, hit.normal, false)
+            let refr_ray = RtRay.new(refr_o, refr_dir, OCEAN_RAY_EPS, 22.0f32)
+            extra_rays = extra_rays + 1u64
+            if trace_closest(bvh, refr_ray) is .Some(sh) {
+                let (sc, sr) = oc_shade_sphere_simple(bvh, materials, sh, refr_dir, sun_dir, sun_rad)
+                extra_rays = extra_rays + sr
+                let tr = oc_water_transmittance(sh.t)
+                refr_col = vein_math.Vec3.new(
+                    sc.x * tr.x + deep_water.x * (1.0f32 - tr.x),
+                    sc.y * tr.y + deep_water.y * (1.0f32 - tr.y),
+                    sc.z * tr.z + deep_water.z * (1.0f32 - tr.z),
+                )
+            }
+        }
+    }
+
+    // Subtle sunlit turquoise subsurface glow through steep wave crests.
+    let crest_h = if field.max_amplitude > 1.0e-4f32 {
+        rt_clamp01((hit.point.y + 0.2f32 * field.max_amplitude) / (1.2f32 * field.max_amplitude))
+    } else {
+        0.0f32
+    }
+    let back_sun = rt_clamp01(ray.dir.dot(sun_dir))
+    let sss = crest_h * (0.20f32 + 0.80f32 * back_sun * back_sun) * (1.0f32 - cos_v) * (0.4f32 + 0.6f32 * in_sun)
+    let sss_tint = vein_math.Vec3.new(0.04f32 * sss, 0.36f32 * sss, 0.34f32 * sss)
+
+    let water_col = vein_math.Vec3.new(
+        (refr_col.x + sss_tint.x) * (1.0f32 - fresnel) + refl_col.x * fresnel + sun_rad.x * glint * 0.48f32,
+        (refr_col.y + sss_tint.y) * (1.0f32 - fresnel) + refl_col.y * fresnel + sun_rad.y * glint * 0.48f32,
+        (refr_col.z + sss_tint.z) * (1.0f32 - fresnel) + refl_col.z * fresnel + sun_rad.z * glint * 0.48f32,
+    )
+
+    // 4. Gerstner Jacobian crest foam modulated by procedural noise.
+    let foam_noise = vein_math.value_noise2d(
+        hit.point.x * 1.9f32 + cfg.time * 0.35f32,
+        hit.point.z * 1.9f32 - cfg.time * 0.25f32,
+        19u64,
+    )
+    let foam_w = rt_clamp01(hit.foam * (0.55f32 + 0.65f32 * foam_noise))
+    let ndotl = rt_clamp01(n.dot(sun_dir))
+    let foam_lit = 0.36f32 + 0.64f32 * ndotl * in_sun
+    let foam_col = vein_math.Vec3.new(
+        0.94f32 * foam_lit + sun_rad.x * 0.04f32 * ndotl * in_sun,
+        0.97f32 * foam_lit + sun_rad.y * 0.04f32 * ndotl * in_sun,
+        1.00f32 * foam_lit + sun_rad.z * 0.04f32 * ndotl * in_sun,
+    )
+    let shaded = rt_lerp_vec3(water_col, foam_col, foam_w)
+
+    // 5. Zero-pow aerial perspective haze blending smoothly into sunlit horizon.
+    let haze = 1.0f32 - std.f32.exp(-hit.t * 0.0042f32)
+    let horizon_col = oc_eval_horizon_haze(ray.dir, sun_dir, sun_rad)
+    (rt_lerp_vec3(shaded, horizon_col, rt_clamp01(haze)), extra_rays)
+}
+
+/// Evaluates ocean surface or sunlit sky along `ray` without re-tracing `RtBvh`.
+priv fn oc_trace_env_only(
+    field: vein_math.OceanWaveField,
+    ray: RtRay,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+) -> vein_math.Vec3 {
+    if intersect_ocean_surface(field, ray, cfg.time) is .Some(oh) {
+        let v = ray.dir.neg()
+        let cos_v = rt_clamp01(oh.normal.dot(v))
+        let f = OCEAN_WATER_F0 + (1.0f32 - OCEAN_WATER_F0) * oc_pow5(1.0f32 - cos_v)
+        let refl_d = reflect_dir(ray.dir, oh.normal)
+        let clamped_rd = vein_math.Vec3.new(
+            refl_d.x,
+            if refl_d.y < 0.01f32 { 0.01f32 } else { refl_d.y },
+            refl_d.z,
+        ).normalize_or_zero()
+        let sky_r = eval_sunlit_sky_unit(clamped_rd, sun_dir, sun_rad)
+        let deep = vein_math.Vec3.new(0.02f32, 0.17f32, 0.24f32)
+        let base = rt_lerp_vec3(deep, sky_r, f)
+        let foam_col = vein_math.Vec3.new(0.92f32, 0.96f32, 1.0f32)
+        return rt_lerp_vec3(base, foam_col, rt_clamp01(oh.foam * 0.85f32))
+    }
+    eval_sunlit_sky_unit(ray.dir, sun_dir, sun_rad)
+}
+
+/// Evaluates environment + ocean + spheres along a secondary ray (1-bounce reflection/refraction).
+priv fn oc_trace_secondary(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    ray: RtRay,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+) -> (vein_math.Vec3, u64) {
+    let extra = 1u64
+    let sphere_hit = trace_closest(bvh, ray)
+    let t_cap = match sphere_hit {
+        .Some(sh) => sh.t,
+        .None => ray.t_max,
+    }
+    let ocean_ray = RtRay { t_max: t_cap, ..ray }
+    if intersect_ocean_surface(field, ocean_ray, cfg.time) is .Some(oh) {
+        let v = ray.dir.neg()
+        let cos_v = rt_clamp01(oh.normal.dot(v))
+        let f = OCEAN_WATER_F0 + (1.0f32 - OCEAN_WATER_F0) * oc_pow5(1.0f32 - cos_v)
+        let refl_d = reflect_dir(ray.dir, oh.normal)
+        let clamped_rd = vein_math.Vec3.new(
+            refl_d.x,
+            if refl_d.y < 0.01f32 { 0.01f32 } else { refl_d.y },
+            refl_d.z,
+        ).normalize_or_zero()
+        let sky_r = eval_sunlit_sky_unit(clamped_rd, sun_dir, sun_rad)
+        let deep = vein_math.Vec3.new(0.02f32, 0.17f32, 0.24f32)
+        let base = rt_lerp_vec3(deep, sky_r, f)
+        let foam_col = vein_math.Vec3.new(0.92f32, 0.96f32, 1.0f32)
+        return (rt_lerp_vec3(base, foam_col, rt_clamp01(oh.foam * 0.85f32)), extra)
+    }
+    if sphere_hit is .Some(sh) {
+        let (sc, sr) = oc_shade_sphere_simple(bvh, materials, sh, ray.dir, sun_dir, sun_rad)
+        return (sc, extra + sr)
+    }
+    (eval_sunlit_sky_unit(ray.dir, sun_dir, sun_rad), extra)
+}
+
+/// Shades a primary sphere hit with sun shadows, sky/ocean reflections, and dielectric refraction.
+priv fn oc_shade_sphere_primary(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    ray: RtRay,
+    hit: RtHit,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+) -> (vein_math.Vec3, u64) {
+    let mat = rt_lookup_material(materials, hit.mat_id)
+    let n = hit.normal
+    let v = ray.dir.neg()
+    let extra_rays = 0u64
+
+    let ndotl = rt_clamp01(n.dot(sun_dir))
+    let lit = 0.0f32
+    if ndotl > 0.0f32 {
+        let shadow_o = rt_offset_origin(hit.point, n, true)
+        let shadow_ray = RtRay.new(shadow_o, sun_dir, OCEAN_RAY_EPS, cfg.max_dist)
+        extra_rays = extra_rays + 1u64
+        if !is_occluded(bvh, shadow_ray) {
+            lit = 1.0f32
+        }
+    }
+
+    let sky_t = rt_clamp01(n.y * 0.5f32 + 0.5f32)
+    let water_bounce = vein_math.Vec3.new(0.05f32, 0.25f32, 0.33f32)
+    let sky_fill = vein_math.Vec3.new(0.36f32, 0.55f32, 0.80f32)
+    let amb = rt_lerp_vec3(water_bounce, sky_fill, sky_t)
+
+    let shaded = match mat {
+        .Diffuse { albedo } => {
+            let a = rt_clamp01_vec3(albedo)
+            let diff_s = ndotl * OCEAN_INV_PI * lit
+            let spec = oc_ggx_direct(n, v, sun_dir, 0.26f32) * 0.05f32 * lit
+            // Subtle Fresnel rim reflection of sky/sea on glossy plastic & rubber spheres.
+            let cos_v = rt_clamp01(n.dot(v))
+            let rim_f = 0.03f32 + 0.14f32 * oc_pow5(1.0f32 - cos_v)
+            let refl_d = reflect_dir(ray.dir, n).normalize_or_zero()
+            let env_r = if refl_d.y >= 0.0f32 {
+                eval_sunlit_sky_unit(refl_d, sun_dir, sun_rad)
+            } else {
+                water_bounce
+            }
+            vein_math.Vec3.new(
+                a.x * (amb.x + sun_rad.x * diff_s) * (1.0f32 - rim_f) + env_r.x * rim_f + sun_rad.x * spec,
+                a.y * (amb.y + sun_rad.y * diff_s) * (1.0f32 - rim_f) + env_r.y * rim_f + sun_rad.y * spec,
+                a.z * (amb.z + sun_rad.z * diff_s) * (1.0f32 - rim_f) + env_r.z * rim_f + sun_rad.z * spec,
+            )
+        },
+        .Metal { albedo, roughness } => {
+            let f0 = rt_clamp01_vec3(albedo)
+            let r = rt_clamp_f32(roughness, 0.03f32, 1.0f32)
+            let refl_d = reflect_dir(ray.dir, n).normalize_or_zero()
+            let refl_o = rt_offset_origin(hit.point, n, true)
+            let refl_ray = RtRay.new(refl_o, refl_d, OCEAN_RAY_EPS, cfg.max_dist)
+            let (refl_col, rr) = oc_trace_secondary(bvh, materials, field, refl_ray, cfg, sun_dir, sun_rad)
+            extra_rays = extra_rays + rr
+            let cos_v = rt_clamp01(n.dot(v))
+            let fres = fresnel_schlick_conductor(cos_v, f0)
+            let spec = oc_ggx_direct(n, v, sun_dir, r) * lit * 0.65f32
+            // Blend sharp reflection with soft ambient fill proportional to roughness.
+            let env = rt_lerp_vec3(refl_col, amb, r * 0.45f32)
+            vein_math.Vec3.new(
+                fres.x * (env.x + sun_rad.x * spec),
+                fres.y * (env.y + sun_rad.y * spec),
+                fres.z * (env.z + sun_rad.z * spec),
+            )
+        },
+        .Dielectric { ior, tint, absorb } => {
+            let safe_ior = if std.f32.is_finite(ior) && ior > 1.0f32 { ior } else { 1.5f32 }
+            let cos_v = rt_clamp01(n.dot(v))
+            let f = fresnel_schlick(cos_v, 1.0f32, safe_ior)
+
+            // Reflection lobe
+            let refl_d = reflect_dir(ray.dir, n).normalize_or_zero()
+            let refl_o = rt_offset_origin(hit.point, n, true)
+            let refl_ray = RtRay.new(refl_o, refl_d, OCEAN_RAY_EPS, cfg.max_dist)
+            let (refl_col, rr) = oc_trace_secondary(bvh, materials, field, refl_ray, cfg, sun_dir, sun_rad)
+            extra_rays = extra_rays + rr
+
+            // Refraction lobe through sphere (entry -> exit/TIR with Beer-Lambert tint -> background)
+            let refr_col = refl_col
+            if refract_dir(ray.dir, n, 1.0f32 / safe_ior) is .Some(in_dir) {
+                let in_o = rt_offset_origin(hit.point, n, false)
+                let in_ray = RtRay.new(in_o, in_dir, OCEAN_RAY_EPS, 20.0f32)
+                extra_rays = extra_rays + 1u64
+                let (bg_col, travel) = match trace_closest(bvh, in_ray) {
+                    .Some(exit_h) => {
+                        let is_tir = false
+                        let out_dir = match refract_dir(in_dir, exit_h.normal, safe_ior) {
+                            .Some(od) => od,
+                            .None => {
+                                is_tir = true
+                                reflect_dir(in_dir, exit_h.normal).normalize_or_zero()
+                            },
+                        }
+                        // TIR stays on same (inward) side of `exit_h.normal`; exit refraction crosses out.
+                        let out_o = rt_offset_origin(exit_h.point, exit_h.normal, is_tir)
+                        let out_ray = RtRay.new(out_o, out_dir, OCEAN_RAY_EPS, cfg.max_dist)
+                        let (c_out, r_out) = oc_trace_secondary(bvh, materials, field, out_ray, cfg, sun_dir, sun_rad)
+                        extra_rays = extra_rays + r_out
+                        (c_out, exit_h.t)
+                    },
+                    .None => {
+                        // Already verified `in_ray` missed `bvh`; skip redundant BVH trace.
+                        let env_ray = RtRay { t_max: cfg.max_dist, ..in_ray }
+                        (oc_trace_env_only(field, env_ray, cfg, sun_dir, sun_rad), 0.5f32)
+                    },
+                }
+                let bl = beer_lambert(tint, absorb, travel)
+                refr_col = vein_math.Vec3.new(bg_col.x * bl.x, bg_col.y * bl.y, bg_col.z * bl.z)
+            }
+
+            let spec = oc_ggx_direct(n, v, sun_dir, 0.04f32) * lit * 0.45f32
+            vein_math.Vec3.new(
+                refr_col.x * (1.0f32 - f) + refl_col.x * f + sun_rad.x * spec,
+                refr_col.y * (1.0f32 - f) + refl_col.y * f + sun_rad.y * spec,
+                refr_col.z * (1.0f32 - f) + refl_col.z * f + sun_rad.z * spec,
+            )
+        },
+        .Emissive { radiance } => rt_sanitize_finite_nonneg_vec3(radiance),
+    }
+
+    let haze = 1.0f32 - std.f32.exp(-hit.t * 0.0042f32)
+    let horizon_col = oc_eval_horizon_haze(ray.dir, sun_dir, sun_rad)
+    (rt_lerp_vec3(shaded, horizon_col, rt_clamp01(haze)), extra_rays)
+}
+
+/// Traces one primary camera ray against spheres (`RtBvh`) and the displaced `OceanWaveField`.
+priv fn oc_trace_primary(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    ray: RtRay,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+) -> (vein_math.Vec3, u64) {
+    let sphere_hit = trace_closest(bvh, ray)
+    let ocean_tmax = match sphere_hit {
+        .Some(sh) => sh.t,
+        .None => ray.t_max,
+    }
+    let ocean_ray = RtRay { t_max: ocean_tmax, ..ray }
+    if intersect_ocean_surface(field, ocean_ray, cfg.time) is .Some(oh) {
+        return oc_shade_ocean_hit(bvh, materials, field, ocean_ray, oh, cfg, sun_dir, sun_rad)
+    }
+    if sphere_hit is .Some(sh) {
+        return oc_shade_sphere_primary(bvh, materials, field, ray, sh, cfg, sun_dir, sun_rad)
+    }
+    (eval_sunlit_sky_unit(ray.dir, sun_dir, sun_rad), 0u64)
+}
+
+/// Renders scanlines `[y_start, y_end)` directly into a disjoint RGB8 slice.
+priv fn oc_render_strip_into_slice(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    basis: RtCameraBasis,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+    inv_w: f32,
+    inv_h: f32,
+    inv_spp: f32,
+    y_start: u32,
+    y_end: u32,
+    mut out: [u8],
+) -> (u64, u64) {
+    let primary_rays = 0u64
+    let bounce_rays = 0u64
+    let off = 0u64
+    let max_d = if std.f32.is_finite(cfg.max_dist) && cfg.max_dist > 1.0f32 {
+        cfg.max_dist
+    } else {
+        240.0f32
+    }
+
+    let py = y_start
+    while py < y_end {
+        for px in 0..cfg.width {
+            let acc_r = 0.0f32
+            let acc_g = 0.0f32
+            let acc_b = 0.0f32
+            for s in 0..cfg.spp {
+                let rng = RtRng.from_pixel(cfg.seed, px, py, s)
+                let jx = rng.next_f32()
+                let jy = rng.next_f32()
+                let raw_ray = rt_primary_ray(basis, px, py, jx, jy, inv_w, inv_h)
+                let ray = RtRay { t_min: OCEAN_RAY_EPS, t_max: max_d, ..raw_ray }
+                let (rad, br) = oc_trace_primary(bvh, materials, field, ray, cfg, sun_dir, sun_rad)
+                acc_r = acc_r + rad.x
+                acc_g = acc_g + rad.y
+                acc_b = acc_b + rad.z
+                primary_rays = primary_rays + 1u64
+                bounce_rays = bounce_rays + br
+            }
+            let avg = vein_math.Vec3.new(acc_r * inv_spp, acc_g * inv_spp, acc_b * inv_spp)
+            let rgb8 = radiance_to_rgb8(avg, cfg.exposure)
+            out[off] = rgb8.0
+            out[off + 1u64] = rgb8.1
+            out[off + 2u64] = rgb8.2
+            off = off + 3u64
+        }
+        py = py + 1u32
+    }
+    (primary_rays, bounce_rays)
+}
+
+/// Single-threaded sunlit ocean + PBR sphere renderer writing `width * height * 3` RGB8 bytes into `rgb_out`.
+pub fn render_ocean_scene_into(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    cam: Camera3D,
+    cfg: OceanRenderConfig,
+    mut rgb_out: Vec<u8>,
+) -> RtStats {
+    if cfg.width == 0u32 || cfg.height == 0u32 || cfg.spp == 0u32 {
+        rgb_out.clear()
+        return RtStats {
+            width: cfg.width,
+            height: cfg.height,
+            spp: cfg.spp,
+            primary_rays: 0u64,
+            bounce_rays: 0u64,
+            total_rays: 0u64,
+        }
+    }
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    rt_prepare_zero_buffer(mut rgb_out, total_bytes)
+    let basis = match rt_build_camera_basis(cam, cfg.width, cfg.height) {
+        .Some(b) => b,
+        .None => {
+            return RtStats {
+                width: cfg.width,
+                height: cfg.height,
+                spp: cfg.spp,
+                primary_rays: 0u64,
+                bounce_rays: 0u64,
+                total_rays: 0u64,
+            }
+        },
+    }
+    let sun_dir = oc_unit_sun(cfg.sun_dir)
+    let sun_rad = rt_sanitize_finite_nonneg_vec3(cfg.sun_radiance)
+    let inv_w = 1.0f32 / cfg.width.to_f32()
+    let inv_h = 1.0f32 / cfg.height.to_f32()
+    let inv_spp = 1.0f32 / cfg.spp.to_f32()
+
+    let (primary_rays, bounce_rays) = {
+        let s = rgb_out.view_of_mut()
+        oc_render_strip_into_slice(
+            bvh,
+            materials,
+            field,
+            basis,
+            cfg,
+            sun_dir,
+            sun_rad,
+            inv_w,
+            inv_h,
+            inv_spp,
+            0u32,
+            cfg.height,
+            mut s,
+        )
+    }
+    RtStats {
+        width: cfg.width,
+        height: cfg.height,
+        spp: cfg.spp,
+        primary_rays,
+        bounce_rays,
+        total_rays: primary_rays + bounce_rays,
+    }
+}
+
+/// Single-threaded sunlit ocean + PBR sphere renderer returning an `RtImage`.
+pub fn render_ocean_scene(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    cam: Camera3D,
+    cfg: OceanRenderConfig,
+) -> RtImage {
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    let rgb = Vec.with_capacity<u8>(total_bytes)
+    let stats = render_ocean_scene_into(bvh, materials, field, cam, cfg, mut rgb)
+    RtImage {
+        width: cfg.width,
+        height: cfg.height,
+        rgb: move rgb,
+        stats,
+    }
+}
+
+/// Zero-merge direct-write parallel ocean render path using `std.tasks.par_for_chunks_mut`.
+priv fn oc_render_chunks_direct(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    basis: RtCameraBasis,
+    cfg: OceanRenderConfig,
+    sun_dir: vein_math.Vec3,
+    sun_rad: vein_math.Vec3,
+    inv_w: f32,
+    inv_h: f32,
+    inv_spp: f32,
+    strip_rows: u32,
+    mut rgb_out: Vec<u8>,
+) -> RtStats needs { std.tasks.Tasks } {
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    rt_prepare_zero_buffer(mut rgb_out, total_bytes)
+    let row_bytes = cfg.width.to_u64() * 3u64
+    let chunk_bytes = strip_rows.to_u64() * row_bytes
+    let prim_acc = std.sync.Atomic.new(0u64)
+    let bounce_acc = std.sync.Atomic.new(0u64)
+
+    {
+        let slice_mut = rgb_out.view_of_mut()
+        std.tasks.par_for_chunks_mut<u8>(mut slice_mut, chunk_bytes, { chunk_idx, mut chunk =>
+            let y0 = (chunk_idx * strip_rows.to_u64()).to_u32()
+            let raw_y1 = y0.to_u64() + strip_rows.to_u64()
+            let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+            let (pr, br) = oc_render_strip_into_slice(
+                bvh,
+                materials,
+                field,
+                basis,
+                cfg,
+                sun_dir,
+                sun_rad,
+                inv_w,
+                inv_h,
+                inv_spp,
+                y0,
+                y1,
+                mut chunk,
+            )
+            let _ = prim_acc.fetch_add(pr, .Relaxed)
+            let _ = bounce_acc.fetch_add(br, .Relaxed)
+        })
+    }
+
+    let primary_rays = std.sync.Atomic.into_inner(move prim_acc)
+    let bounce_rays = std.sync.Atomic.into_inner(move bounce_acc)
+    RtStats {
+        width: cfg.width,
+        height: cfg.height,
+        spp: cfg.spp,
+        primary_rays,
+        bounce_rays,
+        total_rays: primary_rays + bounce_rays,
+    }
+}
+
+priv fn oc_choose_strip_rows(height: u32, workers: u32) -> u32 {
+    if height <= 1u32 || workers <= 1u32 {
+        return height
+    }
+    let target_strips = workers.to_u64() * 4u64
+    let raw = height.to_u64() / target_strips
+    if raw <= 1u64 {
+        return 1u32
+    }
+    if raw > OCEAN_MAX_STRIP_ROWS.to_u64() {
+        return OCEAN_MAX_STRIP_ROWS
+    }
+    raw.to_u32()
+}
+
+/// Multi-threaded sunlit ocean + PBR sphere renderer writing RGB8 bytes into `rgb_out`.
+///
+/// Uses zero-merge `std.tasks.par_for_chunks_mut` at full pool width (`worker_count == 0` or
+/// `>= Tasks.width()`), bounded `std.tasks.for_n_bounded` for explicit sub-pool concurrency caps,
+/// and inline single-threaded execution when effective workers `<= 1`.
+/// Guaranteed bit-exact identical to `render_ocean_scene_into` across all `worker_count` values.
+pub fn render_ocean_scene_parallel_into(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    cam: Camera3D,
+    cfg: OceanRenderConfig,
+    worker_count: u32,
+    mut rgb_out: Vec<u8>,
+) -> RtStats needs { std.tasks.Tasks } {
+    let eff_workers = rt_effective_workers(worker_count)
+    if eff_workers <= 1u32 || cfg.width == 0u32 || cfg.height <= 1u32 || cfg.spp == 0u32 {
+        return render_ocean_scene_into(bvh, materials, field, cam, cfg, mut rgb_out)
+    }
+
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    let basis = match rt_build_camera_basis(cam, cfg.width, cfg.height) {
+        .Some(b) => b,
+        .None => {
+            rt_prepare_zero_buffer(mut rgb_out, total_bytes)
+            return RtStats {
+                width: cfg.width,
+                height: cfg.height,
+                spp: cfg.spp,
+                primary_rays: 0u64,
+                bounce_rays: 0u64,
+                total_rays: 0u64,
+            }
+        },
+    }
+
+    let sun_dir = oc_unit_sun(cfg.sun_dir)
+    let sun_rad = rt_sanitize_finite_nonneg_vec3(cfg.sun_radiance)
+    let inv_w = 1.0f32 / cfg.width.to_f32()
+    let inv_h = 1.0f32 / cfg.height.to_f32()
+    let inv_spp = 1.0f32 / cfg.spp.to_f32()
+    let strip_rows = oc_choose_strip_rows(cfg.height, eff_workers)
+    let pool_w = std.tasks.Tasks.width()
+
+    if pool_w >= 2u64 && (worker_count == 0u32 || eff_workers.to_u64() >= pool_w) {
+        return oc_render_chunks_direct(
+            bvh,
+            materials,
+            field,
+            basis,
+            cfg,
+            sun_dir,
+            sun_rad,
+            inv_w,
+            inv_h,
+            inv_spp,
+            strip_rows,
+            mut rgb_out,
+        )
+    }
+
+    rgb_out.clear()
+    let num_strips = (cfg.height.to_u64() + strip_rows.to_u64() - 1u64) / strip_rows.to_u64()
+    let max_conc = eff_workers.to_u64()
+    let row_bytes = cfg.width.to_u64() * 3u64
+
+    let strips = std.tasks.for_n_bounded<RtStripResult>(num_strips, max_conc, { strip_idx =>
+        let y0 = (strip_idx * strip_rows.to_u64()).to_u32()
+        let raw_y1 = y0.to_u64() + strip_rows.to_u64()
+        let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+        let bytes = (y1 - y0).to_u64() * row_bytes
+        let buf = Vec.filled<u8>(bytes, 0u8)
+        let (pr, br) = {
+            let s = buf.view_of_mut()
+            oc_render_strip_into_slice(
+                bvh,
+                materials,
+                field,
+                basis,
+                cfg,
+                sun_dir,
+                sun_rad,
+                inv_w,
+                inv_h,
+                inv_spp,
+                y0,
+                y1,
+                mut s,
+            )
+        }
+        RtStripResult { rgb: move buf, primary_rays: pr, bounce_rays: br }
+    })
+
+    let stats_cfg = RtConfig.new(cfg.width, cfg.height, cfg.spp, 1u32, cfg.seed)
+    rt_merge_strips(strips, stats_cfg, mut rgb_out)
+}
+
+/// Multi-threaded sunlit ocean + PBR sphere renderer returning an `RtImage` (bit-exact with single-threaded).
+pub fn render_ocean_scene_parallel(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    field: vein_math.OceanWaveField,
+    cam: Camera3D,
+    cfg: OceanRenderConfig,
+    worker_count: u32,
+) -> RtImage needs { std.tasks.Tasks } {
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    let rgb = Vec.with_capacity<u8>(total_bytes)
+    let stats = render_ocean_scene_parallel_into(
+        bvh,
+        materials,
+        field,
+        cam,
+        cfg,
+        worker_count,
+        mut rgb,
+    )
+    RtImage {
+        width: cfg.width,
+        height: cfg.height,
+        rgb: move rgb,
+        stats,
+    }
+}
