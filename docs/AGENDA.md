@@ -1,12 +1,12 @@
-# Building with Vein `v4.0.0`
+# Building with Vein `v4.5.0`
 
 Practical guide to structuring, simulating, rendering, and testing projects with Vein on **Blood `0.0.28`**.
 
-See also: [README](../README.md) · [`examples/glass_room`](../examples/glass_room/) · [`pkg/`](../pkg/) · [Website](https://someh2705.github.io/Vein/)
+See also: [README](../README.md) · [`examples/glass_room`](../examples/glass_room/) · [`examples/ocean_balls`](../examples/ocean_balls/) · [`pkg/`](../pkg/) · [Website](https://someh2705.github.io/Vein/)
 
 ## 1. Separate Simulation (`caps: []`) from Host Effects
 
-Keep simulation, physics, rendering, and AI packages pure (`caps: []` in `package.blood`). Only your executable entry point declares `[.Clock, .Fs, .Stdio]` and provides concrete handlers.
+Keep simulation, physics, rendering, and AI packages pure (`caps: []` in `package.blood`). Only your executable entry point declares `[.Clock, .Fs, .Scheduler, .Stdio]` and provides concrete handlers.
 
 ```text
 my_game/
@@ -57,20 +57,28 @@ let stages = sched.parallel_stages()?
 // read_a and read_b share stage 0; write_c runs in stage 1
 ```
 
-## 4. Data-Driven 3D Path Tracing (`examples/glass_room`)
+## 4. Flagship Examples
 
-Describe geometry, materials, camera, area lights, and render settings in a spec struct (`GlassRoomSpec`), compile it into an `RtBvh`, and trace with Next-Event Estimation + Veach power-heuristic MIS (`vein_render3d/rt_nee.blood`):
+### Data-Driven 3D Path Tracing (`examples/glass_room`)
+
+Describe geometry, materials, camera, area lights, and render settings in `GlassRoomSpec`, compile into an `RtBvh`, and trace with NEE + Veach power-heuristic MIS (`vein_render3d/rt_nee.blood`) across deterministic `fork` strips (`vein_render3d/rt_parallel.blood`):
 
 ```sh
 blood run --release glass_room.main
 ```
 
-Outputs `/tmp/vein_glass_room.ppm` (P6 binary PPM). See `pkg/vein_render3d/rt_nee.blood` for `RtAreaLight`, `power_heuristic`, `eval_direct_lighting`, and `render_path_traced_nee`, and `pkg/vein_render3d/rt_parallel.blood` for deterministic multi-threaded `fork` strip rendering.
+### Multi-Material Ocean Physics & Render (`examples/ocean_balls`)
+
+Simulate 4,096 balls across 10 densities on an 8-octave Gerstner wave field (`vein_math/ocean_wave.blood`) using parallel `SoA` buoyancy (`vein_physics3d/ocean_buoyancy.blood`) and the zero-alloc 2D XZ flat-CSR broadphase (`vein_physics3d/xz_grid.blood`), then render all 4,096 spheres with `vein_render3d/ocean_renderer.blood`:
+
+```sh
+blood run --release ocean_balls.main
+```
 
 ## 5. Physics & 2D Rendering Core
 
 - **2D Physics (`vein_physics`)**: `Bvh2D` dynamic AABB tree, `IslandTracker` union-find sleeping islands, `SiSolver2D` sequential impulse solver, `XpbdSolver2D` sub-stepped distance constraints, `move_and_slide_2d`, `TriggerTracker2D`.
-- **3D Physics (`vein_physics3d`)**: `Bvh3D`, `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `raycast_3d`.
+- **3D Physics (`vein_physics3d`)**: `XzCsrGrid`, `ocean_buoyancy`, `Bvh3D`, `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `raycast_3d`.
 - **2D Rendering (`vein_render`)**: `RenderGraph` (dead-pass culling, CSR edges, transient aliasing), `TiledLightGrid2D`, 64-bit `batch_sort`, `Canvas2D`, `SpriteAtlas`, SVG snapshots.
 - **3D Culling & Voxels**: `Frustum3D` (6-plane cull) in `vein_render3d`, `VoxelChunk` and `greedy_mesh_chunk` in `vein_voxel`.
 
@@ -82,10 +90,10 @@ blood lint                           # workspace lint rules
 blood test                           # unit + std.Tape property tests
 blood test --seed 42                 # alternate randomized property-test inputs
 blood run --release glass_room.main  # run flagship PBR path tracer
+blood run --release ocean_balls.main # run 4,096-ball sunlit ocean simulation & render
 ```
 
 ## 7. Next Planned Milestone
 
 - Native GPU rendering, window/input, and OS audio adapters kept strictly outside `caps: []`.
-- Multi-material wave/buoyancy simulation (`ocean_balls`) over `SoA` + `fork` parallel `Bvh3D`.
 - WebAssembly browser build target.

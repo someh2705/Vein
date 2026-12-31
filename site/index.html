@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein v4.0.0 — Core Game Engine for Blood</title>
-  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) and the flagship glass_room PBR path tracer." />
+  <title>Vein v4.5.0 — Core Game Engine for Blood</title>
+  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) with flagship glass_room PBR path tracer and 4,096-ball sunlit ocean simulation." />
   <meta name="theme-color" content="#0c0d10" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0d10'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -21,7 +21,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#flagship">Glass Room</a>
+        <a href="#flagship">Flagships</a>
         <a href="#code">Code</a>
         <a href="#packages">Packages</a>
         <a href="#quickstart">Quickstart</a>
@@ -32,11 +32,11 @@
 
   <main>
     <section class="hero" id="flagship" aria-labelledby="hero-title">
-      <div class="container hero-grid">
-        <div class="hero-copy">
+      <div class="container">
+        <div class="hero-top">
           <h1 id="hero-title">Build 2D and 3D games in Blood.</h1>
           <p class="hero-sub">
-            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) with effect-driven DI, a <code>Portable</code> ECS with parallel stages, BVH/SI/XPBD physics, and a PBR path tracer.
+            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) with effect-driven DI, a <code>Portable</code> ECS with parallel stages, BVH/SI/XPBD physics, Gerstner ocean buoyancy, and a PBR path tracer.
           </p>
           <div class="hero-ctas">
             <a href="#quickstart" class="btn btn-primary">Create a Project</a>
@@ -49,29 +49,42 @@
             </div>
             <div>
               <dt>Glass Room</dt>
-              <dd id="heroRayStat">7.41 Mrays/s</dd>
+              <dd>7.41 Mrays/s</dd>
             </div>
             <div>
-              <dt>Packages</dt>
-              <dd>24 core</dd>
+              <dt>Ocean Physics</dt>
+              <dd>4.26M steps/s</dd>
             </div>
             <div>
-              <dt>Blood</dt>
-              <dd>0.0.28</dd>
+              <dt>XzCsrGrid vs Bvh3D</dt>
+              <dd>18.57x faster</dd>
             </div>
           </dl>
         </div>
 
-        <figure class="render-panel">
-          <div class="render-head">
-            <span class="render-title">examples/glass_room · pure Blood PBR path tracer</span>
-            <span class="render-meta">99 prims · 115 BVH nodes</span>
-          </div>
-          <img src="assets/glass_room_render.png" alt="Glass Room rendered by Vein's pure Blood PBR path tracer with chrome, gold, titanium spheres, crystal lens cube, and dielectric glass conservatory panes" class="render-img" />
-          <figcaption class="render-foot">
-            <code>blood run --release glass_room.main</code> · 640x360 @ 32 SPP · NEE + MIS · 4 OS threads · <strong>7.41 Mrays/sec</strong> (3.50x)
-          </figcaption>
-        </figure>
+        <div class="showcase-grid">
+          <figure class="render-panel">
+            <div class="render-head">
+              <span class="render-title">examples/glass_room · PBR path tracer</span>
+              <span class="render-meta">99 prims · 115 BVH nodes</span>
+            </div>
+            <img src="assets/glass_room_render.png" alt="Glass Room rendered by Vein's pure Blood PBR path tracer with chrome, gold, titanium spheres, crystal lens cube, and dielectric glass conservatory panes" class="render-img" />
+            <figcaption class="render-foot">
+              <code>blood run --release glass_room.main</code> · 640x360 @ 32 SPP · NEE + MIS · 4 OS threads · <strong>7.41 Mrays/sec</strong> (3.50x)
+            </figcaption>
+          </figure>
+
+          <figure class="render-panel">
+            <div class="render-head">
+              <span class="render-title">examples/ocean_balls · 4,096 balls</span>
+              <span class="render-meta">10 materials · 8 octaves</span>
+            </div>
+            <img src="assets/ocean_balls_render.png" alt="Sunlit ocean with 4,096 multi-material floating and sinking balls rendered in pure Blood" class="render-img" />
+            <figcaption class="render-foot">
+              <code>blood run --release ocean_balls.main</code> · 346.40 ms physics (<strong>4.26M</strong> ball-substeps/s) · render <strong>1.74 Mrays/sec</strong>
+            </figcaption>
+          </figure>
+        </div>
       </div>
     </section>
 
@@ -195,7 +208,7 @@ Package {
 }</code></pre>
           </div>
           <p class="bench-note">
-            Run the flagship path tracer: <code>git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein &amp;&amp; blood run --release glass_room.main</code>.
+            Run both flagships: <code>git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein &amp;&amp; blood run --release glass_room.main &amp;&amp; blood run --release ocean_balls.main</code>.
           </p>
         </div>
 
@@ -242,7 +255,10 @@ Package {
         </div>
         <!-- BENCH_DATA_END -->
         <p class="bench-note">
-          <code>glass_room</code> NEE+MIS multi-threaded (<code>std.tasks.PoolTasks</code>, 4 OS threads, zero-merge <code>par_for_chunks_mut</code>): 640x360 @ 32 SPP, max depth 12, 99 prims / 115 BVH nodes / 3 area lights, 48,178,297 rays (7,372,800 primary + 40,805,497 bounce/shadow) in 6,499.75 ms (<strong>7.41 Mrays/sec</strong>, <strong>3.50x</strong> vs pre-<code>v4.0.0</code> 2.12 Mrays/sec single-threaded baseline).
+          <code>glass_room</code> (4 OS threads, zero-merge <code>par_for_chunks_mut</code>): 640x360 @ 32 SPP, max depth 12, 99 prims / 115 BVH nodes, 48,178,297 rays in 6,499.75 ms (<strong>7.41 Mrays/sec</strong>, 3.50x vs 2.12 single-threaded baseline).
+        </p>
+        <p class="bench-note">
+          <code>ocean_balls</code> (4,096 balls, 10 materials, 180 ticks x 2 substeps = 3.00 s, 4 OS threads): <code>wave_buoyancy</code> 244.98 ms + <code>contacts_stage</code> 101.42 ms (<code>broadphase</code> 90.07 ms est, <code>solve</code> 11.35 ms est) = 346.40 ms (<strong>4.26M</strong> ball-substeps/sec, <code>peak_accel</code> 1.74 g); <code>XzCsrGrid</code> 0.25 ms/step vs cold <code>Bvh3D</code> rebuild 4.65 ms/step (<strong>18.57x</strong>, exact 256 == 256 pairs); render 640x360 @ 8 SPP, 4,209,983 rays in 2,418.72 ms (<strong>1.74 Mrays/sec</strong>).
         </p>
       </div>
     </section>
@@ -250,9 +266,9 @@ Package {
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Vein v4.0.0 · MIT License · Blood 0.0.28 (pre-alpha)</span>
+      <span>Vein v4.5.0 · MIT License · Blood 0.0.28 (pre-alpha)</span>
       <div class="footer-links">
-        <a href="#flagship">Glass Room</a>
+        <a href="#flagship">Flagships</a>
         <a href="#code">Code</a>
         <a href="#packages">Packages</a>
         <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>

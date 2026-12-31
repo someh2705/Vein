@@ -26,6 +26,7 @@ Workspace {
         "pkg/vein_voxel",
         "pkg/vein_console",
         "examples/glass_room",
+        "examples/ocean_balls",
     ]
     toolchain: "0.0.28"
 }

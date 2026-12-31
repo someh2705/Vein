@@ -2,28 +2,45 @@
 
 **A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
 
-Vein `v4.0.0` ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and the flagship **`glass_room`** path-traced PBR example on **Blood `0.0.28`**.
+Vein `v4.5.0` ships 24 core library packages (23 pure `caps: []` simulation packages plus `vein_app` for clock, filesystem, and stdio) and 2 flagship examples on **Blood `0.0.28`**: **`glass_room`** (PBR path tracer) and **`ocean_balls`** (4,096-ball sunlit Gerstner ocean physics + render).
 
-![Glass Room rendered by Vein's pure Blood PBR path tracer](site/assets/glass_room_render.png)
+| `examples/glass_room` | `examples/ocean_balls` |
+|---|---|
+| ![Glass Room rendered by Vein's pure Blood PBR path tracer](site/assets/glass_room_render.png) | ![Sunlit ocean with 4,096 multi-material floating and sinking balls rendered in pure Blood](site/assets/ocean_balls_render.png) |
 
-[Guide](docs/AGENDA.md) · [Run Flagship](#flagship-glass_room) · [Create a Project](#create-a-project) · [Core Code](#core-code) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
+[Guide](docs/AGENDA.md) · [Flagship Examples](#flagship-examples) · [Create a Project](#create-a-project) · [Core Code](#core-code) · [Packages](#packages) · [Website](https://someh2705.github.io/Vein/) · [Contributing](CONTRIBUTING.md)
 
-## Flagship: `glass_room`
-
-`examples/glass_room` builds a data-driven 3D room (`GlassRoomSpec`) with 7 spheres, 92 boxes, 115 `RtBvh` nodes, 17 PBR materials (chrome, polished gold, brushed titanium, copper, dielectric glass conservatory panes, crystal lens cube), and 3 area lights. It renders with Next-Event Estimation + Veach power-heuristic MIS (`rt_nee.blood`) across deterministic multi-threaded `fork` strips (`rt_parallel.blood`) to `/tmp/vein_glass_room.ppm` (P6 binary PPM).
+## Flagship Examples
 
 ```sh
 git clone https://github.com/someh2705/Vein.git
 cd Vein
 
 blood run --release glass_room.main
+blood run --release ocean_balls.main
 ```
+
+### `glass_room` — PBR Path Tracer
+
+Data-driven 3D room (`GlassRoomSpec`) with 7 spheres, 92 boxes, 115 `RtBvh` nodes, 17 PBR materials (chrome, polished gold, brushed titanium, copper, dielectric glass panes, crystal lens cube), and 3 area lights. Renders with NEE + Veach power-heuristic MIS (`rt_nee.blood`) across deterministic multi-threaded `fork` strips (`rt_parallel.blood`) to `/tmp/vein_glass_room.ppm`.
 
 | Resolution | SPP | Max Depth | Primitives / BVH | Workers | Total Rays | Time | Throughput |
 |---|---|---|---|---|---|---|---|
 | `640x360` | `32` | `12` | `99` / `115` (`3` area lights) | `4` (auto, zero-merge `par_for_chunks_mut`) | `48,178,297` (`7,372,800` primary + `40,805,497` bounce/shadow) | `6,499.75 ms` | **`7.41 Mrays/sec`** |
 
 _Measured on `blood 0.0.28` with `std.tasks.PoolTasks` (4 OS threads, `worker_count: 0u32` auto-detect). Pre-`v4.0.0` single-threaded baseline (`v3.26.0`, no NEE): `480x270 @ 16 SPP`, `max_depth 12`, `10,797,294` rays in `5,085.34 ms` (`2.12 Mrays/sec`) — **`3.50x` speedup**._
+
+### `ocean_balls` — 4,096-Ball Sunlit Ocean Simulation & Render
+
+Data-driven simulation (`OceanDemoSpec`) of **4,096 balls** across 10 canonical densities (`HollowPlastic` `50` through `Iron` `7870 kg/m³`) on an 8-octave Gerstner wave field (`OceanWaveField.sunlit_swell()`), simulated for `180` ticks × `2` substeps = `360` substeps (`3.00 s`) on 4 OS threads via `std.tasks.PoolTasks`, then rendered to `/tmp/vein_ocean_balls.ppm` with all 4,096 spheres in `RtBvh` (`4,825` nodes).
+
+| Workload | Configuration | Directly Timed | Notes | Throughput |
+|---|---|---|---|---|
+| **Physics** (`4,096` balls) | `180` ticks × `2` substeps (`3.00 s`), `8` Gerstner octaves, `4` OS threads | `wave_buoyancy`: `244.98 ms` · `contacts_stage`: `101.42 ms` (`broadphase`: `90.07 ms` est, `solve`: `11.35 ms` est) · **total `346.40 ms`** (`1.92 ms/tick`) | `peak_accel = 1.74 g` | **`4.26M` ball-substeps/sec** |
+| **Broadphase** (`4,096` balls) | Exact sphere-pair parity `256 == 256` | `XzCsrGrid`: `0.25 ms/step` vs `Bvh3D`: `4.65 ms/step` | Cold from-scratch `Bvh3D` rebuild | **`18.57x` faster** |
+| **Render** (`640x360 @ 8 SPP`) | `4,096` spheres / `4,825` BVH nodes, `4` OS threads | `4,209,983` total rays in **`2,418.72 ms`** | Sunlit ocean + Beer-Lambert refraction | **`1.74 Mrays/sec`** |
+
+Density stratification at `t = 3.00 s` (mean Y): `HollowPlastic` (`+0.34 m`, `608/614` floating) -> `Cork` (`+0.11 m`) -> `Pine` (`-0.12 m`) -> `Oak` (`-0.72 m`) -> `Ice` (`-1.58 m`) -> `Rubber` (`-2.69 m`) -> `Glass` (`-6.89 m`) -> `Aluminum` (`-7.19 m`) -> `Steel` (`-7.53 m`) -> `Iron` (`-7.60 m`, `0/203` floating).
 
 ## Create a Project
 
@@ -141,7 +158,7 @@ See `examples/glass_room/main.blood` for `GlassRoomSpec`, `compile_glass_room_sc
 
 | Package | Path | Caps | Purpose |
 |---|---|---|---|
-| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `Spring1D`/`Spring2D`, `hash2d`/`value_noise2d`/`worley2d`, `Quat`, `Mat4`, `Fixed32`/`FixedVec2`, curves |
+| `vein_math` | `pkg/vein_math` | `[]` | `Vec2`/`Vec3`/`Vec4`, `vec2`/`vec3`, `Spring1D`/`Spring2D`, `ocean_wave` (Gerstner), `noise`, `Quat`, `Mat4`, `Fixed32`/`FixedVec2`, curves |
 | `vein_ecs` | `pkg/vein_ecs` | `[]` | `World`, `ArchetypeStore`, `ScratchArena`/`BitSet`, `BlueprintRegistry`, `QueryFilter`, `Timer`/`TimerBank`, `ObserverRegistry`, `Schedule.parallel_stages`, checkpoints |
 | `vein_scene` | `pkg/vein_scene` | `[]` | `SceneBuilder`, `SceneNode` trees, bottom-up `OnReady`, JSON serialization, `PrefabCatalog` templates |
 | `vein_inspect` | `pkg/vein_inspect` | `[]` | JSON-RPC 2.0 queries for world counts, entities, schedules, invariants, and batch calls |
@@ -165,8 +182,8 @@ See `examples/glass_room/main.blood` for `GlassRoomSpec`, `compile_glass_room_sc
 
 | Package | Path | Caps | Purpose |
 |---|---|---|---|
-| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `Bvh3D`, `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, sphere/AABB contacts, `raycast_3d` |
-| `vein_render3d` | `pkg/vein_render3d` | `[]` | `RtBvh`, PBR `raytracer`, `rt_nee` (NEE + Veach MIS), `rt_parallel` (`fork` strips), `Frustum3D`, `Canvas3D`, `Camera3D`, `DrawList3D`, 3D SVG |
+| `vein_physics3d` | `pkg/vein_physics3d` | `[]` | `XzCsrGrid`, `ocean_buoyancy`, `Bvh3D`, `Physics3D`/`Body3D`, `move_and_slide_3d`, `RigidBody3D.SoA`, `SpatialHash3D`, `raycast_3d` |
+| `vein_render3d` | `pkg/vein_render3d` | `[]` | `RtBvh`, PBR `raytracer`, `rt_nee` (NEE + MIS), `rt_parallel` (`fork`), `ocean_renderer`, `Frustum3D`, `Canvas3D`, `Camera3D`, `DrawList3D`, 3D SVG |
 | `vein_voxel` | `pkg/vein_voxel` | `[]` | 16x16x16 `VoxelChunk`, `fill_box`, solid count, exposed-face culling, `greedy_mesh_chunk`/`MergedQuad`, 3D air connectivity |
 
 ### AI, Networking & Tools (7)

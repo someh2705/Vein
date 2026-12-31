@@ -91,6 +91,9 @@ jobs:
       - name: Run glass_room raytracer showcase
         run: blood run --release glass_room.main
 
+      - name: Run ocean_balls physics & ocean showcase
+        run: blood run --release ocean_balls.main
+
       - name: Check site JavaScript syntax
         run: node --check site/app.js
 

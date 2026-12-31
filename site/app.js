@@ -213,7 +213,7 @@ assert audit.is_clean()`,
   // 24-Package Table
   // ---------------------------------------------------------------------------
   const packages = [
-    { name: "vein_math", group: "core", caps: "[]", use: "Vec2/3/4, vec2/vec3, Spring1D/Spring2D, hash2d/value_noise2d/worley2d, Quat, Mat4, Fixed32/FixedVec2, curves" },
+    { name: "vein_math", group: "core", caps: "[]", use: "Vec2/3/4, vec2/vec3, Spring1D/Spring2D, ocean_wave (Gerstner), noise, Quat, Mat4, Fixed32/FixedVec2, curves" },
     { name: "vein_ecs", group: "core", caps: "[]", use: "World, ArchetypeStore, ScratchArena/BitSet, BlueprintRegistry, QueryFilter, Timer/TimerBank, ObserverRegistry, Schedule.parallel_stages, checkpoints" },
     { name: "vein_scene", group: "core", caps: "[]", use: "SceneBuilder, SceneNode trees, bottom-up OnReady, JSON serialization, PrefabCatalog templates" },
     { name: "vein_inspect", group: "core", caps: "[]", use: "JSON-RPC 2.0 queries for world summary, entities, schedules, invariants, and batch calls" },
@@ -229,8 +229,8 @@ assert audit.is_clean()`,
     { name: "vein_nav", group: "2d", caps: "[]", use: "4/8-way A* pathfinding, BFS distance fields, FlowField2D, PatrolRoute/PatrolAgent, reachability checks" },
     { name: "vein_procgen", group: "2d", caps: "[]", use: "Seeded PRNG, 2D value/fBM noise, WfcRules/solve_wfc, weighted tables, dungeon generator, heightmap terrain" },
 
-    { name: "vein_physics3d", group: "3d", caps: "[]", use: "Bvh3D, Physics3D/Body3D, move_and_slide_3d, RigidBody3D.SoA, SpatialHash3D, sphere/AABB contacts, raycast_3d" },
-    { name: "vein_render3d", group: "3d", caps: "[]", use: "RtBvh, PBR raytracer, rt_nee (NEE + Veach MIS), rt_parallel (fork strips), Frustum3D, Canvas3D, Camera3D, DrawList3D, 3D SVG" },
+    { name: "vein_physics3d", group: "3d", caps: "[]", use: "XzCsrGrid, ocean_buoyancy, Bvh3D, Physics3D/Body3D, move_and_slide_3d, RigidBody3D.SoA, SpatialHash3D, raycast_3d" },
+    { name: "vein_render3d", group: "3d", caps: "[]", use: "RtBvh, PBR raytracer, rt_nee (NEE + MIS), rt_parallel (fork), ocean_renderer, Frustum3D, Canvas3D, Camera3D, DrawList3D, 3D SVG" },
     { name: "vein_voxel", group: "3d", caps: "[]", use: "16x16x16 VoxelChunk, fill_box, solid count, exposed-face culling, greedy_mesh_chunk/MergedQuad, 3D air connectivity" },
 
     { name: "vein_ai", group: "gameplay", caps: "[]", use: "BtBuilder, BehaviorTree, utility scoring, plan_goap/GoapAction, JSON decision traces, 2D steering and boids" },

@@ -1,0 +1,13 @@
+/// ocean_balls: Flagship sunlit ocean & 4,096 multi-material floating/sinking balls physics + raytrace showcase.
+Package {
+    name: "ocean_balls"
+    version: "4.5.0"
+    src: "."
+    entry: "ocean_balls.main"
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_physics3d" }
+        Dep { name: "vein_render3d" }
+    ]
+}
