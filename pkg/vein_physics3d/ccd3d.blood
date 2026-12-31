@@ -1,0 +1,556 @@
+namespace vein_physics3d
+
+/// Epsilon guarding degenerate distances, directions, and parallel slab checks.
+priv const CCD_EPS: f64 = 1.0e-12f64
+
+/// Analytic continuous collision detection hit result over normalized time `toi in [0.0, 1.0]`.
+@derive(Copy, Show)
+pub struct CcdHit3D {
+    pub toi: f32,
+    pub normal: vein_math.Vec3,
+    pub point: vein_math.Vec3,
+    pub penetration: f32,
+}
+
+priv fn ccd_vec3_finite(v: vein_math.Vec3) -> bool {
+    std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+}
+
+/// Solves the smallest non-negative entry root in `[0.0, 1.0]` for `a*t^2 + 2*half_b*t + c = 0`
+/// (with `c > 0` and `half_b < 0`) using the cancellation-free Citardauq formula `c / (-half_b + sqrt(disc))`.
+priv fn ccd_citardauq_entry(a: f64, half_b: f64, c: f64) -> Option<f64> {
+    if !std.f64.is_finite(a) || !std.f64.is_finite(half_b) || !std.f64.is_finite(c) {
+        return .None
+    }
+    if a <= 1.0e-24f64 || half_b >= 0.0f64 {
+        return .None
+    }
+    let disc = half_b * half_b - a * c
+    if !std.f64.is_finite(disc) || disc < 0.0f64 {
+        return .None
+    }
+    let s = std.f64.sqrt(disc)
+    let q = -half_b + s
+    if q <= 0.0f64 || !std.f64.is_finite(q) {
+        return .None
+    }
+    let t = c / q
+    if std.f64.is_finite(t) && t >= 0.0f64 && t <= 1.0f64 {
+        return .Some(t)
+    }
+    .None
+}
+
+priv fn ccd_normalize3_f64(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let len_sq = x * x + y * y + z * z
+    if !std.f64.is_finite(len_sq) || len_sq <= 1.0e-24f64 {
+        return (0.0f64, 1.0f64, 0.0f64)
+    }
+    let inv = 1.0f64 / std.f64.sqrt(len_sq)
+    (x * inv, y * inv, z * inv)
+}
+
+priv fn ccd_clean_f32(v: f64) -> f32 {
+    if std.f64.is_finite(v) {
+        let f = v.to_f32()
+        if std.f32.is_finite(f) { f } else { 0.0f32 }
+    } else {
+        0.0f32
+    }
+}
+
+priv fn ccd_make_hit(
+    t: f64,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    px: f64,
+    py: f64,
+    pz: f64,
+    pen: f64,
+) -> CcdHit3D {
+    let (unx, uny, unz) = ccd_normalize3_f64(nx, ny, nz)
+    let safe_pen = if std.f64.is_finite(pen) && pen > 0.0f64 { ccd_clean_f32(pen) } else { 0.0f32 }
+    CcdHit3D {
+        toi: std.f32.clamp(ccd_clean_f32(t), 0.0f32, 1.0f32),
+        normal: vein_math.vec3(ccd_clean_f32(unx), ccd_clean_f32(uny), ccd_clean_f32(unz)),
+        point: vein_math.vec3(ccd_clean_f32(px), ccd_clean_f32(py), ccd_clean_f32(pz)),
+        penetration: safe_pen,
+    }
+}
+
+/// Exact `f64` Citardauq continuous sweep between two moving spheres over `t in [0.0, 1.0]`.
+///
+/// Returned `normal` points from sphere `B` toward sphere `A`, so swapping `(A, B)` yields an
+/// identical `toi` and exact negated `normal`. Returns `toi = 0.0` with `penetration` when
+/// already overlapping; returns `.None` on separating, zero-relative-velocity, or non-finite inputs.
+pub fn sweep_sphere_sphere_3d(
+    pos_a: vein_math.Vec3,
+    vel_a: vein_math.Vec3,
+    r_a: f32,
+    pos_b: vein_math.Vec3,
+    vel_b: vein_math.Vec3,
+    r_b: f32,
+) -> Option<CcdHit3D> {
+    if !ccd_vec3_finite(pos_a) || !ccd_vec3_finite(vel_a) || !ccd_vec3_finite(pos_b) || !ccd_vec3_finite(vel_b) {
+        return .None
+    }
+    if !std.f32.is_finite(r_a) || !std.f32.is_finite(r_b) || r_a < 0.0f32 || r_b < 0.0f32 {
+        return .None
+    }
+
+    let pax = pos_a.x.to_f64()
+    let pay = pos_a.y.to_f64()
+    let paz = pos_a.z.to_f64()
+    let vax = vel_a.x.to_f64()
+    let vay = vel_a.y.to_f64()
+    let vaz = vel_a.z.to_f64()
+    let pbx = pos_b.x.to_f64()
+    let pby = pos_b.y.to_f64()
+    let pbz = pos_b.z.to_f64()
+    let vbx = vel_b.x.to_f64()
+    let vby = vel_b.y.to_f64()
+    let vbz = vel_b.z.to_f64()
+    let ra = r_a.to_f64()
+    let rb = r_b.to_f64()
+    let rad = ra + rb
+
+    let dpx = pax - pbx
+    let dpy = pay - pby
+    let dpz = paz - pbz
+    let dist_sq = dpx * dpx + dpy * dpy + dpz * dpz
+    let c = dist_sq - rad * rad
+
+    if c <= 0.0f64 {
+        let dist = std.f64.sqrt(dist_sq)
+        let (nx, ny, nz) = if dist > CCD_EPS {
+            let inv = 1.0f64 / dist
+            (dpx * inv, dpy * inv, dpz * inv)
+        } else {
+            (0.0f64, 1.0f64, 0.0f64)
+        }
+        return .Some(ccd_make_hit(0.0f64, nx, ny, nz, pax - nx * ra, pay - ny * ra, paz - nz * ra, rad - dist))
+    }
+
+    let rvx = vax - vbx
+    let rvy = vay - vby
+    let rvz = vaz - vbz
+    let a = rvx * rvx + rvy * rvy + rvz * rvz
+    let half_b = dpx * rvx + dpy * rvy + dpz * rvz
+
+    let .Some(t) = ccd_citardauq_entry(a, half_b, c) else {
+        return .None
+    }
+    let hx = dpx + rvx * t
+    let hy = dpy + rvy * t
+    let hz = dpz + rvz * t
+    let (nx, ny, nz) = if hx * hx + hy * hy + hz * hz > 1.0e-24f64 {
+        ccd_normalize3_f64(hx, hy, hz)
+    } else {
+        ccd_normalize3_f64(-rvx, -rvy, -rvz)
+    }
+    let cx = (pax + vax * t) - nx * ra
+    let cy = (pay + vay * t) - ny * ra
+    let cz = (paz + vaz * t) - nz * ra
+    .Some(ccd_make_hit(t, nx, ny, nz, cx, cy, cz, 0.0f64))
+}
+
+/// Exact `f64` continuous sweep of a moving sphere against a double-sided infinite plane
+/// `dot(plane_normal, x) + plane_d = 0` over `t in [0.0, 1.0]`.
+///
+/// The returned `normal` always faces the starting side of the sphere.
+pub fn sweep_sphere_plane_3d(
+    pos: vein_math.Vec3,
+    vel: vein_math.Vec3,
+    radius: f32,
+    plane_normal: vein_math.Vec3,
+    plane_d: f32,
+) -> Option<CcdHit3D> {
+    if !ccd_vec3_finite(pos) || !ccd_vec3_finite(vel) || !ccd_vec3_finite(plane_normal) {
+        return .None
+    }
+    if !std.f32.is_finite(radius) || radius < 0.0f32 || !std.f32.is_finite(plane_d) {
+        return .None
+    }
+
+    let pnx = plane_normal.x.to_f64()
+    let pny = plane_normal.y.to_f64()
+    let pnz = plane_normal.z.to_f64()
+    let n_len_sq = pnx * pnx + pny * pny + pnz * pnz
+    if !std.f64.is_finite(n_len_sq) || n_len_sq <= 1.0e-24f64 {
+        return .None
+    }
+    let inv_n = 1.0f64 / std.f64.sqrt(n_len_sq)
+    let nx = pnx * inv_n
+    let ny = pny * inv_n
+    let nz = pnz * inv_n
+    let d = plane_d.to_f64() * inv_n
+
+    let px = pos.x.to_f64()
+    let py = pos.y.to_f64()
+    let pz = pos.z.to_f64()
+    let vx = vel.x.to_f64()
+    let vy = vel.y.to_f64()
+    let vz = vel.z.to_f64()
+    let r = radius.to_f64()
+
+    let dist = nx * px + ny * py + nz * pz + d
+    let denom = nx * vx + ny * vy + nz * vz
+    if dist < 0.0f64 {
+        nx = -nx
+        ny = -ny
+        nz = -nz
+        dist = -dist
+        denom = -denom
+    }
+
+    if dist <= r {
+        return .Some(ccd_make_hit(0.0f64, nx, ny, nz, px - nx * dist, py - ny * dist, pz - nz * dist, r - dist))
+    }
+    if denom >= 0.0f64 || !std.f64.is_finite(denom) {
+        return .None
+    }
+    let t = (r - dist) / denom
+    if std.f64.is_finite(t) && t >= 0.0f64 && t <= 1.0f64 {
+        let hx = (px + vx * t) - nx * r
+        let hy = (py + vy * t) - ny * r
+        let hz = (pz + vz * t) - nz * r
+        return .Some(ccd_make_hit(t, nx, ny, nz, hx, hy, hz, 0.0f64))
+    }
+    .None
+}
+
+priv fn ccd_update_best(best: Option<CcdHit3D>, cand: CcdHit3D) -> Option<CcdHit3D> {
+    match best {
+        .None => .Some(cand),
+        .Some(cur) => if cand.toi < cur.toi { .Some(cand) } else { .Some(cur) },
+    }
+}
+
+/// Checks if a point moving `(px, py, pz) + t * (vx, vy, vz)` hits a flat face quad pushed out by `r`.
+priv fn ccd_test_face_x(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    plane_x: f64, face_x: f64, sign_x: f64,
+    miny: f64, maxy: f64, minz: f64, maxz: f64,
+) -> Option<CcdHit3D> {
+    if vx * sign_x >= 0.0f64 {
+        return .None
+    }
+    let t = (plane_x - px) / vx
+    if !std.f64.is_finite(t) || t < 0.0f64 || t > 1.0f64 {
+        return .None
+    }
+    let hy = py + vy * t
+    let hz = pz + vz * t
+    if hy >= miny && hy <= maxy && hz >= minz && hz <= maxz {
+        return .Some(ccd_make_hit(t, sign_x, 0.0f64, 0.0f64, face_x, hy, hz, 0.0f64))
+    }
+    .None
+}
+
+priv fn ccd_test_face_y(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    plane_y: f64, face_y: f64, sign_y: f64,
+    minx: f64, maxx: f64, minz: f64, maxz: f64,
+) -> Option<CcdHit3D> {
+    if vy * sign_y >= 0.0f64 {
+        return .None
+    }
+    let t = (plane_y - py) / vy
+    if !std.f64.is_finite(t) || t < 0.0f64 || t > 1.0f64 {
+        return .None
+    }
+    let hx = px + vx * t
+    let hz = pz + vz * t
+    if hx >= minx && hx <= maxx && hz >= minz && hz <= maxz {
+        return .Some(ccd_make_hit(t, 0.0f64, sign_y, 0.0f64, hx, face_y, hz, 0.0f64))
+    }
+    .None
+}
+
+priv fn ccd_test_face_z(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    plane_z: f64, face_z: f64, sign_z: f64,
+    minx: f64, maxx: f64, miny: f64, maxy: f64,
+) -> Option<CcdHit3D> {
+    if vz * sign_z >= 0.0f64 {
+        return .None
+    }
+    let t = (plane_z - pz) / vz
+    if !std.f64.is_finite(t) || t < 0.0f64 || t > 1.0f64 {
+        return .None
+    }
+    let hx = px + vx * t
+    let hy = py + vy * t
+    if hx >= minx && hx <= maxx && hy >= miny && hy <= maxy {
+        return .Some(ccd_make_hit(t, 0.0f64, 0.0f64, sign_z, hx, hy, face_z, 0.0f64))
+    }
+    .None
+}
+
+/// Checks moving point against an X-aligned edge cylinder of radius `r` over `[minx, maxx]`.
+priv fn ccd_test_edge_x(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    minx: f64, maxx: f64, ey: f64, ez: f64, r: f64,
+) -> Option<CcdHit3D> {
+    let dy = py - ey
+    let dz = pz - ez
+    let c = dy * dy + dz * dz - r * r
+    if c <= 0.0f64 {
+        return .None
+    }
+    let a = vy * vy + vz * vz
+    let half_b = dy * vy + dz * vz
+    let .Some(t) = ccd_citardauq_entry(a, half_b, c) else {
+        return .None
+    }
+    let hx = px + vx * t
+    if hx >= minx && hx <= maxx {
+        return .Some(ccd_make_hit(t, 0.0f64, dy + vy * t, dz + vz * t, hx, ey, ez, 0.0f64))
+    }
+    .None
+}
+
+priv fn ccd_test_edge_y(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    ex: f64, miny: f64, maxy: f64, ez: f64, r: f64,
+) -> Option<CcdHit3D> {
+    let dx = px - ex
+    let dz = pz - ez
+    let c = dx * dx + dz * dz - r * r
+    if c <= 0.0f64 {
+        return .None
+    }
+    let a = vx * vx + vz * vz
+    let half_b = dx * vx + dz * vz
+    let .Some(t) = ccd_citardauq_entry(a, half_b, c) else {
+        return .None
+    }
+    let hy = py + vy * t
+    if hy >= miny && hy <= maxy {
+        return .Some(ccd_make_hit(t, dx + vx * t, 0.0f64, dz + vz * t, ex, hy, ez, 0.0f64))
+    }
+    .None
+}
+
+priv fn ccd_test_edge_z(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    ex: f64, ey: f64, minz: f64, maxz: f64, r: f64,
+) -> Option<CcdHit3D> {
+    let dx = px - ex
+    let dy = py - ey
+    let c = dx * dx + dy * dy - r * r
+    if c <= 0.0f64 {
+        return .None
+    }
+    let a = vx * vx + vy * vy
+    let half_b = dx * vx + dy * vy
+    let .Some(t) = ccd_citardauq_entry(a, half_b, c) else {
+        return .None
+    }
+    let hz = pz + vz * t
+    if hz >= minz && hz <= maxz {
+        return .Some(ccd_make_hit(t, dx + vx * t, dy + vy * t, 0.0f64, ex, ey, hz, 0.0f64))
+    }
+    .None
+}
+
+priv fn ccd_test_corner(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    cx: f64, cy: f64, cz: f64, r: f64,
+) -> Option<CcdHit3D> {
+    let dx = px - cx
+    let dy = py - cy
+    let dz = pz - cz
+    let c = dx * dx + dy * dy + dz * dz - r * r
+    if c <= 0.0f64 {
+        return .None
+    }
+    let a = vx * vx + vy * vy + vz * vz
+    let half_b = dx * vx + dy * vy + dz * vz
+    let .Some(t) = ccd_citardauq_entry(a, half_b, c) else {
+        return .None
+    }
+    .Some(ccd_make_hit(t, dx + vx * t, dy + vy * t, dz + vz * t, cx, cy, cz, 0.0f64))
+}
+
+priv fn ccd_slab_box_reject(
+    px: f64, py: f64, pz: f64,
+    vx: f64, vy: f64, vz: f64,
+    minx: f64, miny: f64, minz: f64,
+    maxx: f64, maxy: f64, maxz: f64,
+) -> bool {
+    let tmin = 0.0f64
+    let tmax = 1.0f64
+
+    if std.f64.abs(vx) < CCD_EPS {
+        if px < minx || px > maxx { return true }
+    } else {
+        let t1 = (minx - px) / vx
+        let t2 = (maxx - px) / vx
+        let lo = if t1 < t2 { t1 } else { t2 }
+        let hi = if t1 > t2 { t1 } else { t2 }
+        if lo > tmin { tmin = lo }
+        if hi < tmax { tmax = hi }
+        if tmin > tmax { return true }
+    }
+
+    if std.f64.abs(vy) < CCD_EPS {
+        if py < miny || py > maxy { return true }
+    } else {
+        let t1 = (miny - py) / vy
+        let t2 = (maxy - py) / vy
+        let lo = if t1 < t2 { t1 } else { t2 }
+        let hi = if t1 > t2 { t1 } else { t2 }
+        if lo > tmin { tmin = lo }
+        if hi < tmax { tmax = hi }
+        if tmin > tmax { return true }
+    }
+
+    if std.f64.abs(vz) < CCD_EPS {
+        if pz < minz || pz > maxz { return true }
+    } else {
+        let t1 = (minz - pz) / vz
+        let t2 = (maxz - pz) / vz
+        let lo = if t1 < t2 { t1 } else { t2 }
+        let hi = if t1 > t2 { t1 } else { t2 }
+        if lo > tmin { tmin = lo }
+        if hi < tmax { tmax = hi }
+        if tmin > tmax { return true }
+    }
+
+    false
+}
+
+/// Exact analytic `f64` sweep of a moving sphere against an axis-aligned box over `t in [0.0, 1.0]`.
+///
+/// Models the exact Minkowski-rounded AABB (6 flat face quads + 12 edge cylinders + 8 corner spheres)
+/// with Citardauq roots, preceded by an expanded-AABB slab fast reject. Returns `toi = 0.0` when
+/// already overlapping; never misses thin walls regardless of speed.
+pub fn sweep_sphere_aabb_3d(
+    pos: vein_math.Vec3,
+    vel: vein_math.Vec3,
+    radius: f32,
+    box_min: vein_math.Vec3,
+    box_max: vein_math.Vec3,
+) -> Option<CcdHit3D> {
+    if !ccd_vec3_finite(pos) || !ccd_vec3_finite(vel) || !ccd_vec3_finite(box_min) || !ccd_vec3_finite(box_max) {
+        return .None
+    }
+    if !std.f32.is_finite(radius) || radius < 0.0f32 {
+        return .None
+    }
+
+    let minx = std.f64.min(box_min.x.to_f64(), box_max.x.to_f64())
+    let miny = std.f64.min(box_min.y.to_f64(), box_max.y.to_f64())
+    let minz = std.f64.min(box_min.z.to_f64(), box_max.z.to_f64())
+    let maxx = std.f64.max(box_min.x.to_f64(), box_max.x.to_f64())
+    let maxy = std.f64.max(box_min.y.to_f64(), box_max.y.to_f64())
+    let maxz = std.f64.max(box_min.z.to_f64(), box_max.z.to_f64())
+
+    let px = pos.x.to_f64()
+    let py = pos.y.to_f64()
+    let pz = pos.z.to_f64()
+    let vx = vel.x.to_f64()
+    let vy = vel.y.to_f64()
+    let vz = vel.z.to_f64()
+    let r = radius.to_f64()
+
+    // Already-overlapping check via closest point on AABB.
+    let cpx = std.f64.clamp(px, minx, maxx)
+    let cpy = std.f64.clamp(py, miny, maxy)
+    let cpz = std.f64.clamp(pz, minz, maxz)
+    let dpx = px - cpx
+    let dpy = py - cpy
+    let dpz = pz - cpz
+    let dist_sq = dpx * dpx + dpy * dpy + dpz * dpz
+    if dist_sq <= r * r {
+        let dist = std.f64.sqrt(dist_sq)
+        if dist > CCD_EPS {
+            return .Some(ccd_make_hit(0.0f64, dpx, dpy, dpz, cpx, cpy, cpz, r - dist))
+        }
+        // Center strictly inside box: push out through the nearest face.
+        let dl = px - minx
+        let dr = maxx - px
+        let db = py - miny
+        let dt = maxy - py
+        let dn = pz - minz
+        let df = maxz - pz
+        let best_d = dl
+        let nx = -1.0f64
+        let ny = 0.0f64
+        let nz = 0.0f64
+        let fx = minx
+        let fy = py
+        let fz = pz
+        if dr < best_d { best_d = dr; nx = 1.0f64; ny = 0.0f64; nz = 0.0f64; fx = maxx; fy = py; fz = pz }
+        if db < best_d { best_d = db; nx = 0.0f64; ny = -1.0f64; nz = 0.0f64; fx = px; fy = miny; fz = pz }
+        if dt < best_d { best_d = dt; nx = 0.0f64; ny = 1.0f64; nz = 0.0f64; fx = px; fy = maxy; fz = pz }
+        if dn < best_d { best_d = dn; nx = 0.0f64; ny = 0.0f64; nz = -1.0f64; fx = px; fy = py; fz = minz }
+        if df < best_d { best_d = df; nx = 0.0f64; ny = 0.0f64; nz = 1.0f64; fx = px; fy = py; fz = maxz }
+        return .Some(ccd_make_hit(0.0f64, nx, ny, nz, fx, fy, fz, r + best_d))
+    }
+
+    if vx * vx + vy * vy + vz * vz <= 1.0e-24f64 {
+        return .None
+    }
+
+    // Fast reject against expanded outer AABB.
+    if ccd_slab_box_reject(px, py, pz, vx, vy, vz, minx - r, miny - r, minz - r, maxx + r, maxy + r, maxz + r) {
+        return .None
+    }
+
+    let best: Option<CcdHit3D> = .None
+    // 6 expanded face quads.
+    if ccd_test_face_x(px, py, pz, vx, vy, vz, minx - r, minx, -1.0f64, miny, maxy, minz, maxz) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_face_x(px, py, pz, vx, vy, vz, maxx + r, maxx, 1.0f64, miny, maxy, minz, maxz) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_face_y(px, py, pz, vx, vy, vz, miny - r, miny, -1.0f64, minx, maxx, minz, maxz) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_face_y(px, py, pz, vx, vy, vz, maxy + r, maxy, 1.0f64, minx, maxx, minz, maxz) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_face_z(px, py, pz, vx, vy, vz, minz - r, minz, -1.0f64, minx, maxx, miny, maxy) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_face_z(px, py, pz, vx, vy, vz, maxz + r, maxz, 1.0f64, minx, maxx, miny, maxy) is .Some(h) { best = ccd_update_best(best, h) }
+
+    // Convexity: any valid face-quad hit lies on the outer [min-r, max+r] boundary, so no edge
+    // cylinder or corner sphere can have an earlier entry toi.
+    if best is .Some(_) {
+        return best
+    }
+
+    if r <= 0.0f64 {
+        return .None
+    }
+
+    // 12 edge cylinders (only needed when radius > 0).
+    if ccd_test_edge_x(px, py, pz, vx, vy, vz, minx, maxx, miny, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_x(px, py, pz, vx, vy, vz, minx, maxx, miny, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_x(px, py, pz, vx, vy, vz, minx, maxx, maxy, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_x(px, py, pz, vx, vy, vz, minx, maxx, maxy, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+
+    if ccd_test_edge_y(px, py, pz, vx, vy, vz, minx, miny, maxy, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_y(px, py, pz, vx, vy, vz, minx, miny, maxy, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_y(px, py, pz, vx, vy, vz, maxx, miny, maxy, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_y(px, py, pz, vx, vy, vz, maxx, miny, maxy, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+
+    if ccd_test_edge_z(px, py, pz, vx, vy, vz, minx, miny, minz, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_z(px, py, pz, vx, vy, vz, minx, maxy, minz, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_z(px, py, pz, vx, vy, vz, maxx, miny, minz, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_edge_z(px, py, pz, vx, vy, vz, maxx, maxy, minz, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+
+    // 8 corner spheres.
+    if ccd_test_corner(px, py, pz, vx, vy, vz, minx, miny, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, minx, miny, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, minx, maxy, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, minx, maxy, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, maxx, miny, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, maxx, miny, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, maxx, maxy, minz, r) is .Some(h) { best = ccd_update_best(best, h) }
+    if ccd_test_corner(px, py, pz, vx, vy, vz, maxx, maxy, maxz, r) is .Some(h) { best = ccd_update_best(best, h) }
+
+    best
+}
