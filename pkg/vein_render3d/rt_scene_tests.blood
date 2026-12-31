@@ -1,0 +1,59 @@
+namespace vein_render3d
+
+test "rt_scene compiles general ECS SoA scene with auto-synced area light prim_ids" {
+    let world = RtSceneWorld.new()
+    let m_floor = world.add_material(RtMaterial.diffuse(vein_math.vec3(0.65f32, 0.62f32, 0.58f32)))
+    let m_metal = world.add_material(RtMaterial.metal(vein_math.vec3(0.95f32, 0.96f32, 0.98f32), 0.04f32))
+    let m_glass = world.add_material(RtMaterial.dielectric(1.5f32, vein_math.vec3(0.88f32, 0.98f32, 0.95f32), 0.16f32))
+    let m_light = world.add_material(RtMaterial.emissive(vein_math.vec3(4.0f32, 3.8f32, 3.5f32)))
+    assert world.materials.len() == 4u64
+
+    world.spawn_sphere(vein_math.vec3(-1.2f32, 0.8f32, -2.5f32), 0.8f32, m_metal)
+    world.spawn_sphere(vein_math.vec3(1.1f32, 0.6f32, -2.2f32), 0.6f32, m_glass)
+    world.spawn_box(vein_math.vec3(-4.0f32, -0.2f32, -6.0f32), vein_math.vec3(4.0f32, 0.0f32, 2.0f32), m_floor)
+    world.spawn_box(vein_math.vec3(-0.4f32, 0.0f32, -0.8f32), vein_math.vec3(0.4f32, 0.8f32, 0.0f32), m_glass)
+    world.spawn_area_light(
+        vein_math.vec3(-2.0f32, 3.6f32, -4.0f32),
+        vein_math.vec3(2.0f32, 3.7f32, -1.0f32),
+        vein_math.vec3(0.0f32, -1.0f32, 0.0f32),
+        vein_math.vec3(4.0f32, 3.8f32, 3.5f32),
+        m_light,
+    )
+    world.spawn_area_light(
+        vein_math.vec3(-3.9f32, 0.2f32, -4.0f32),
+        vein_math.vec3(-3.8f32, 1.2f32, -1.0f32),
+        vein_math.vec3(1.0f32, 0.0f32, 0.0f32),
+        vein_math.vec3(3.0f32, 2.0f32, 1.0f32),
+        m_light,
+    )
+
+    let cam = Camera3D.new(vein_math.vec3(0.0f32, 1.8f32, 3.2f32), vein_math.vec3(0.0f32, 0.8f32, -2.0f32), 32.0f32, 18.0f32)
+    let scene = world.compile(cam)
+    assert scene.sphere_count == 2u64
+    assert scene.box_count == 4u64
+    assert scene.lights.len() == 2u64
+    assert scene.bvh.prim_count() == 6u64
+
+    // Area light prim_ids are strictly auto-synced to the final 2 BVH primitives (4, 5).
+    assert scene.lights[0u64].prim_id == 4u32
+    assert scene.lights[1u64].prim_id == 5u32
+
+    // Smoke-render via raw unbiased R2 QMC + All-Light NEE + verify raw RGB24 and P6 PPM encoders.
+    let cfg = RtConfig.new(16u32, 9u32, 2u32, 6u32, 42u64).with_exposure(0.9f32)
+    provide { std.tasks.Tasks.Deterministic } {
+        let img = render_path_traced_qmc_nee_parallel(
+            scene.bvh,
+            scene.materials.view_of(),
+            scene.lights.view_of(),
+            scene.camera,
+            cfg,
+            12.0f32,
+            4u32,
+        )
+        assert img.rgb.len() == 16u64 * 9u64 * 3u64
+        let raw = encode_rgb24_bytes(img.rgb.view_of())
+        assert raw.len() == img.rgb.len()
+        let ppm = encode_ppm_p6_image(img)
+        assert ppm.len() == 12u64 + raw.len()
+    }
+}

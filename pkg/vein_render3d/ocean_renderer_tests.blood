@@ -1,8 +1,23 @@
 namespace vein_render3d
 
+priv fn oc_test_palette() -> Vec<RtMaterial> {
+    let mats = Vec.with_capacity<RtMaterial>(10u64)
+    mats.push(RtMaterial.diffuse(vein_math.vec3(0.98f32, 0.16f32, 0.10f32)))
+    mats.push(RtMaterial.diffuse(vein_math.vec3(0.92f32, 0.56f32, 0.14f32)))
+    mats.push(RtMaterial.diffuse(vein_math.vec3(0.96f32, 0.79f32, 0.20f32)))
+    mats.push(RtMaterial.diffuse(vein_math.vec3(0.78f32, 0.30f32, 0.12f32)))
+    mats.push(RtMaterial.dielectric(1.31f32, vein_math.vec3(0.58f32, 0.95f32, 1.00f32), 0.24f32))
+    mats.push(RtMaterial.diffuse(vein_math.vec3(0.08f32, 0.34f32, 0.96f32)))
+    mats.push(RtMaterial.dielectric(1.50f32, vein_math.vec3(0.44f32, 0.99f32, 0.78f32), 0.18f32))
+    mats.push(RtMaterial.metal(vein_math.vec3(0.95f32, 0.97f32, 1.00f32), 0.04f32))
+    mats.push(RtMaterial.metal(vein_math.vec3(0.98f32, 0.78f32, 0.24f32), 0.06f32))
+    mats.push(RtMaterial.metal(vein_math.vec3(0.28f32, 0.33f32, 0.44f32), 0.22f32))
+    mats
+}
+
 priv fn oc_test_build_scene() -> (RtBvh, Vec<RtMaterial>, vein_math.OceanWaveField, Camera3D) {
     let field = vein_math.OceanWaveField.sunlit_swell()
-    let mats = ocean_ball_material_palette()
+    let mats = oc_test_palette()
     let spheres = Vec.new<RtSphere>()
     // Mix of buoyant plastic/cork/pine, refractive ice/glass, glossy steel/aluminum, and submerged iron.
     spheres.push(RtSphere.new(vein_math.vec3(-2.6f32, 0.35f32, -6.5f32), 0.55f32, 0u32))
@@ -110,7 +125,7 @@ test "ocean_renderer sunlit sky palette and bit-exact parallel parity across wor
     let sky_sun = eval_sunlit_sky(sun_dir, sun_dir, sun_rad)
     let sky_away = eval_sunlit_sky(vein_math.vec3(-0.5f32, 0.7f32, 0.5f32), sun_dir, sun_rad)
     assert sky_sun.x > sky_away.x && sky_sun.y > sky_away.y
-    assert ocean_ball_material_palette().len() == 10u64
+    assert oc_test_palette().len() == 10u64
 
     let (bvh, mats, field, base_cam) = oc_test_build_scene()
     let cam = Camera3D.new(base_cam.eye, base_cam.target, 16.0f32, 11.0f32)
@@ -188,6 +203,33 @@ test "ocean_renderer handles edge cases zero dims degenerate camera and single r
         let s1 = render_ocean_scene(bvh, mats.view_of(), field, cam, r1)
         let p1 = render_ocean_scene_parallel(bvh, mats.view_of(), field, cam, r1, 4u32)
         rt_par_assert_images_bit_exact(s1, p1)
+    }
+}
+
+test "ocean_renderer fast 1440p60 video mode matches bit-exact and reuses rgb24 buffer" {
+    let (bvh, mats, field, base_cam) = oc_test_build_scene()
+    let cam = Camera3D.new(base_cam.eye, base_cam.target, 20.0f32, 13.0f32)
+    let cfg = OceanRenderConfig.sunlit(20u32, 13u32, 1u32, 2.25f32, 555u64)
+
+    let single_buf = Vec.new<u8>()
+    let st_single = render_ocean_fast_into(bvh, mats.view_of(), field, cam, cfg, mut single_buf)
+    let single_img = RtImage { width: cfg.width, height: cfg.height, rgb: move single_buf, stats: st_single }
+    assert single_img.rgb.len() == 20u64 * 13u64 * 3u64
+    assert single_img.stats.primary_rays == 20u64 * 13u64
+
+    provide { std.tasks.Tasks.Deterministic } {
+        let p0 = render_ocean_fast_parallel(bvh, mats.view_of(), field, cam, cfg, 0u32)
+        let p4 = render_ocean_fast_parallel(bvh, mats.view_of(), field, cam, cfg, 4u32)
+        rt_par_assert_images_bit_exact(single_img, p0)
+        rt_par_assert_images_bit_exact(single_img, p4)
+
+        // Reuse pre-sized rgb24 buffer across two frames via render_ocean_rgb24_into.
+        let frame_buf = Vec.filled<u8>(20u64 * 13u64 * 3u64, 99u8)
+        let st_r = render_ocean_rgb24_into(bvh, mats.view_of(), field, cam, cfg, true, 4u32, mut frame_buf)
+        rt_par_assert_images_bit_exact(
+            single_img,
+            RtImage { width: cfg.width, height: cfg.height, rgb: move frame_buf, stats: st_r },
+        )
     }
 }
 

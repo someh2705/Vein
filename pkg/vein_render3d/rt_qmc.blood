@@ -1,0 +1,813 @@
+namespace vein_render3d
+
+/// Plastic constant reciprocals for Martin Roberts' 2D R2 low-discrepancy quasirandom sequence
+/// (`phi_2 = 1.32471795724474602596`, `alpha_1 = 1 / phi_2`, `alpha_2 = 1 / phi_2^2`).
+priv const QMC_R2_ALPHA1: f64 = 0.75487766624669276005f64
+priv const QMC_R2_ALPHA2: f64 = 0.56984029099805326591f64
+priv const QMC_U_MAX: f32 = 0.99999994f32
+priv const QMC_EPS: f32 = 1.0e-6f32
+
+/// Wraps `x` into `[0.0, 1.0)` in `f64` and clamps strictly `< 1.0f32`.
+priv fn qmc_fract_u01(x: f64) -> f32 {
+    let f = (x - std.f64.floor(x)).to_f32()
+    if !std.f32.is_finite(f) || f <= 0.0f32 {
+        return 0.0f32
+    }
+    if f >= QMC_U_MAX {
+        return QMC_U_MAX
+    }
+    f
+}
+
+/// Evaluates the 2D R2 low-discrepancy sequence at `sample_idx` with Cranley-Patterson toroidal
+/// rotation `(shift_x, shift_y)` in `[0, 1)^2`.
+///
+/// Unbiased under uniform pixel-hashed shifts while reducing 2D sampling discrepancy from
+/// `O(1 / sqrt(N))` to `O(log(N) / N)`.
+pub fn qmc_r2_2d(sample_idx: u32, shift_x: f32, shift_y: f32) -> (f32, f32) {
+    let n = (sample_idx.to_u64() + 1u64).to_f64()
+    let sx = if std.f32.is_finite(shift_x) { shift_x.to_f64() } else { 0.0f64 }
+    let sy = if std.f32.is_finite(shift_y) { shift_y.to_f64() } else { 0.0f64 }
+    (
+        qmc_fract_u01(sx + n * QMC_R2_ALPHA1),
+        qmc_fract_u01(sy + n * QMC_R2_ALPHA2),
+    )
+}
+
+/// Computes a deterministic per-pixel Cranley-Patterson shift `(shift_x, shift_y)` for `stream_id`.
+pub fn qmc_pixel_shift(seed: u64, px: u32, py: u32, stream_id: u32) -> (f32, f32) {
+    let rng = RtRng.from_pixel(seed ^ 0xA076_1D64_78BD_642Fu64, px, py, stream_id)
+    let sx = rng.next_f32()
+    let sy = rng.next_f32()
+    (sx, sy)
+}
+
+/// Evaluates direct lighting against **ALL** visible facing area lights (`p_select = 1.0` per light)
+/// using per-light Cranley-Patterson R2 stratification and exact Veach power-heuristic MIS.
+///
+/// Intended for `depth == 0` where evaluating every area light eliminates `N`-way direct-light
+/// selection variance on walls and floors while remaining 100% physically unbiased.
+pub fn eval_direct_lighting_all_lights_qmc(
+    bvh: RtBvh,
+    hit: RtHit,
+    wo: vein_math.Vec3,
+    mat: RtMaterial,
+    lights: [RtAreaLight],
+    seed: u64,
+    px: u32,
+    py: u32,
+    sample_idx: u32,
+) -> (vein_math.Vec3, u64) {
+    let n_lights = lights.len()
+    if n_lights == 0u64 {
+        return (vein_math.Vec3.zero(), 0u64)
+    }
+    match mat {
+        .Dielectric { .. } => return (vein_math.Vec3.zero(), 0u64),
+        .Emissive { .. } => return (vein_math.Vec3.zero(), 0u64),
+        .Metal { roughness, .. } => {
+            let r = rt_clamp_f32(roughness, 0.0f32, 1.0f32)
+            if r * r <= 1.0e-4f32 {
+                return (vein_math.Vec3.zero(), 0u64)
+            }
+        },
+        .Diffuse { .. } => {},
+    }
+
+    let n = hit.normal
+    let cos_v = n.dot(wo)
+    if !std.f32.is_finite(cos_v) || cos_v <= QMC_EPS {
+        return (vein_math.Vec3.zero(), 0u64)
+    }
+
+    let acc_r = 0.0f32
+    let acc_g = 0.0f32
+    let acc_b = 0.0f32
+    let shadow_rays = 0u64
+    let origin = rt_offset_origin(hit.point, n, true)
+
+    for li in 0u64..n_lights {
+        let light = lights[li]
+        let rad = rt_sanitize_finite_nonneg_vec3(light.radiance)
+        if rad.x <= 0.0f32 && rad.y <= 0.0f32 && rad.z <= 0.0f32 {
+            continue
+        }
+        let (sx, sy) = qmc_pixel_shift(seed, px, py, 2u32 + li.to_u32())
+        let (u1, u2) = qmc_r2_2d(sample_idx, sx, sy)
+        let (l_pt, area_pdf, face_n) = nee_sample_light_detail(light, u1, u2)
+        if area_pdf <= QMC_EPS {
+            continue
+        }
+
+        let to_l = vein_math.Vec3.new(
+            l_pt.x - origin.x,
+            l_pt.y - origin.y,
+            l_pt.z - origin.z,
+        )
+        let dist_sq = to_l.length_sq()
+        if !std.f32.is_finite(dist_sq) || dist_sq <= 1.0e-8f32 {
+            continue
+        }
+        let dist = std.f32.sqrt(dist_sq)
+        let inv_dist = 1.0f32 / dist
+        let wi = vein_math.Vec3.new(to_l.x * inv_dist, to_l.y * inv_dist, to_l.z * inv_dist)
+
+        let cos_surf = n.dot(wi)
+        if !std.f32.is_finite(cos_surf) || cos_surf <= QMC_EPS {
+            continue
+        }
+        let neg_wi = vein_math.Vec3.new(-wi.x, -wi.y, -wi.z)
+        let cos_light = face_n.dot(neg_wi)
+        if !std.f32.is_finite(cos_light) || cos_light <= QMC_EPS {
+            continue
+        }
+
+        // Exact solid-angle PDF with p_select = 1.0 (area_pdf = 1 / area).
+        let pdf_light = (area_pdf * dist_sq) / cos_light
+        if !std.f32.is_finite(pdf_light) || pdf_light <= QMC_EPS {
+            continue
+        }
+
+        let shadow_tmax = nee_shadow_tmax(l_pt, dist)
+        if shadow_tmax <= 0.0f32 {
+            continue
+        }
+        let shadow_ray = RtRay.new(origin, wi, 0.0f32, shadow_tmax)
+        shadow_rays = shadow_rays + 1u64
+        if is_occluded(bvh, shadow_ray) {
+            continue
+        }
+
+        let (f_cos, pdf_bsdf) = nee_eval_brdf_and_pdf(mat, wo, wi, n, cos_surf)
+        if !std.f32.is_finite(pdf_bsdf) || pdf_bsdf <= QMC_EPS {
+            continue
+        }
+        let w_mis = power_heuristic(pdf_light, pdf_bsdf)
+        let scale = w_mis / pdf_light
+        if std.f32.is_finite(scale) && scale > 0.0f32 {
+            acc_r = acc_r + f_cos.x * rad.x * scale
+            acc_g = acc_g + f_cos.y * rad.y * scale
+            acc_b = acc_b + f_cos.z * rad.z * scale
+        }
+    }
+
+    (vein_math.Vec3.new(acc_r, acc_g, acc_b), shadow_rays)
+}
+
+/// Computes exact BSDF-hit MIS weight against an emitter when `prev_all_lights` is `true`
+/// (`p_select = 1.0` matching `depth == 0` all-light NEE) or `false` (`p_select = 1 / active_count`
+/// matching `depth >= 1` single-light NEE). Guarantees `w_nee + w_bsdf == 1.0` with zero double-counting.
+priv fn qmc_emissive_mis_weight(
+    lights: [RtAreaLight],
+    hit: RtHit,
+    wi: vein_math.Vec3,
+    prev_was_delta: bool,
+    prev_bsdf_pdf: f32,
+    prev_all_lights: bool,
+) -> f32 {
+    if !prev_all_lights {
+        return nee_emissive_mis_weight(lights, hit, wi, prev_was_delta, prev_bsdf_pdf)
+    }
+    let n = lights.len()
+    if prev_was_delta || n == 0u64 || !hit.front_face || !std.f32.is_finite(prev_bsdf_pdf) || prev_bsdf_pdf <= 0.0f32 {
+        return 1.0f32
+    }
+    let matched_pdf_sum = 0.0f32
+    let matched_any = false
+    for i in 0u64..n {
+        let light = lights[i]
+        let rad = rt_sanitize_finite_nonneg_vec3(light.radiance)
+        if rad.x <= 0.0f32 && rad.y <= 0.0f32 && rad.z <= 0.0f32 {
+            continue
+        }
+        if light.prim_id == hit.prim_id {
+            let (_, face_n) = nee_axis_and_normal(light.min, light.max, light.normal)
+            if hit.normal.dot(face_n) > 0.5f32 {
+                let pdf_l = area_light_solid_angle_pdf(light, wi, hit.t)
+                if std.f32.is_finite(pdf_l) && pdf_l > 0.0f32 {
+                    matched_pdf_sum = matched_pdf_sum + pdf_l
+                    matched_any = true
+                }
+            }
+        }
+    }
+    if !matched_any || matched_pdf_sum <= 0.0f32 {
+        return 1.0f32
+    }
+    power_heuristic(prev_bsdf_pdf, matched_pdf_sum)
+}
+
+/// Unbiased QMC + All-Light depth-0 NEE + Veach MIS path sample integrator (zero per-ray heap allocs).
+///
+/// - At `depth == 0`: evaluates ALL visible area lights (`p_select = 1.0`, per-light R2 stratified)
+///   and uses R2 stratified `(u1, u2)` for the primary diffuse/metal BSDF bounce.
+/// - At `depth >= 1`: uses single-light NEE + exact Veach MIS matching `trace_path_sample_nee_unit`.
+/// - Symmetric indirect-only `firefly_clamp` (`depth > 0` for NEE, `depth > 1` for BSDF emitter/sky)
+///   keeps 1-bounce direct lighting and glossy specular highlights 100% unbiased.
+priv fn trace_path_sample_qmc_nee_unit(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    primary: RtRay,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+    px: u32,
+    py: u32,
+    sample_idx: u32,
+    mut rng: RtRng,
+) -> (vein_math.Vec3, u64) {
+    let cur_ray = primary
+    let tp_r = 1.0f32
+    let tp_g = 1.0f32
+    let tp_b = 1.0f32
+    let rad_r = 0.0f32
+    let rad_g = 0.0f32
+    let rad_b = 0.0f32
+    let bounce_rays = 0u64
+
+    let prev_specular = true
+    let prev_all_lights = false
+    let prev_bsdf_pdf = 0.0f32
+
+    let sky_h = rt_sanitize_finite_nonneg_vec3(cfg.sky_horizon)
+    let sky_z = rt_sanitize_finite_nonneg_vec3(cfg.sky_zenith)
+    let clamped_rr = if cfg.rr_start_depth == 0u32 { 1u32 } else { cfg.rr_start_depth }
+    let use_clamp = std.f32.is_finite(firefly_clamp) && firefly_clamp > 0.0f32
+
+    let depth = 0u32
+    while depth < cfg.max_depth {
+        match trace_closest(bvh, cur_ray) {
+            .None => {
+                let sky = eval_sky_gradient_unit(cur_ray.dir, sky_h, sky_z)
+                let contrib = vein_math.Vec3.new(tp_r * sky.x, tp_g * sky.y, tp_b * sky.z)
+                let clamped = if use_clamp && depth > 1u32 {
+                    nee_clamp_firefly(contrib, firefly_clamp)
+                } else {
+                    contrib
+                }
+                rad_r = rad_r + clamped.x
+                rad_g = rad_g + clamped.y
+                rad_b = rad_b + clamped.z
+                break
+            },
+            .Some(hit) => {
+                let mat = rt_lookup_material(materials, hit.mat_id)
+                let wo = vein_math.Vec3.new(-cur_ray.dir.x, -cur_ray.dir.y, -cur_ray.dir.z)
+
+                match mat {
+                    .Emissive { radiance } => {
+                        let e = rt_sanitize_finite_nonneg_vec3(radiance)
+                        let w_mis = if depth == 0u32 || prev_specular {
+                            1.0f32
+                        } else {
+                            qmc_emissive_mis_weight(
+                                lights,
+                                hit,
+                                cur_ray.dir,
+                                prev_specular,
+                                prev_bsdf_pdf,
+                                prev_all_lights,
+                            )
+                        }
+                        let contrib = vein_math.Vec3.new(
+                            tp_r * e.x * w_mis,
+                            tp_g * e.y * w_mis,
+                            tp_b * e.z * w_mis,
+                        )
+                        let clamped = if use_clamp && depth > 1u32 {
+                            nee_clamp_firefly(contrib, firefly_clamp)
+                        } else {
+                            contrib
+                        }
+                        rad_r = rad_r + clamped.x
+                        rad_g = rad_g + clamped.y
+                        rad_b = rad_b + clamped.z
+                        break
+                    },
+                    .Diffuse { albedo } => {
+                        if depth + 1u32 >= cfg.max_depth {
+                            break
+                        }
+                        if lights.len() > 0u64 {
+                            let (direct, s_rays) = if depth == 0u32 {
+                                eval_direct_lighting_all_lights_qmc(
+                                    bvh,
+                                    hit,
+                                    wo,
+                                    mat,
+                                    lights,
+                                    cfg.seed,
+                                    px,
+                                    py,
+                                    sample_idx,
+                                )
+                            } else {
+                                eval_direct_lighting_unit(bvh, hit, wo, mat, lights, mut rng)
+                            }
+                            bounce_rays = bounce_rays + s_rays
+                            let d_contrib = vein_math.Vec3.new(
+                                tp_r * direct.x,
+                                tp_g * direct.y,
+                                tp_b * direct.z,
+                            )
+                            let d_clamped = if use_clamp && depth > 0u32 {
+                                nee_clamp_firefly(d_contrib, firefly_clamp)
+                            } else {
+                                d_contrib
+                            }
+                            rad_r = rad_r + d_clamped.x
+                            rad_g = rad_g + d_clamped.y
+                            rad_b = rad_b + d_clamped.z
+                        }
+
+                        let a = rt_clamp01_vec3(albedo)
+                        tp_r = tp_r * a.x
+                        tp_g = tp_g * a.y
+                        tp_b = tp_b * a.z
+                        let max_t_d = rt_max_comp(vein_math.Vec3.new(tp_r, tp_g, tp_b))
+                        if std.f32.is_nan(max_t_d) || max_t_d <= RT_EPS {
+                            break
+                        }
+                        if depth >= clamped_rr {
+                            let survive = rt_clamp_f32(max_t_d, 0.05f32, 0.95f32)
+                            if rng.next_f32() >= survive {
+                                break
+                            }
+                            let inv_s = 1.0f32 / survive
+                            tp_r = tp_r * inv_s
+                            tp_g = tp_g * inv_s
+                            tp_b = tp_b * inv_s
+                        }
+
+                        // R2-stratified bounce at depth == 0; independent RNG at depth >= 1.
+                        let (u1, u2) = if depth == 0u32 {
+                            let (bsx, bsy) = qmc_pixel_shift(cfg.seed, px, py, 1u32)
+                            qmc_r2_2d(sample_idx, bsx, bsy)
+                        } else {
+                            (rng.next_f32(), rng.next_f32())
+                        }
+                        let new_dir = sample_cosine_hemisphere_unit(hit.normal, u1, u2)
+                        let cos_i = hit.normal.dot(new_dir)
+                        let new_origin = rt_offset_origin(hit.point, hit.normal, true)
+                        prev_specular = false
+                        prev_all_lights = depth == 0u32
+                        prev_bsdf_pdf = if cos_i > 0.0f32 { cos_i / 3.14159265358979323846f32 } else { 0.0f32 }
+                        cur_ray = RtRay.new(new_origin, new_dir, RT_BOUNCE_T_MIN, RT_RAY_T_MAX)
+                        bounce_rays = bounce_rays + 1u64
+                    },
+                    .Metal { albedo, roughness } => {
+                        if depth + 1u32 >= cfg.max_depth {
+                            break
+                        }
+                        let r = rt_clamp_f32(roughness, 0.0f32, 1.0f32)
+                        let is_mirror = r * r <= 1.0e-4f32
+                        if !is_mirror && lights.len() > 0u64 {
+                            let (direct, s_rays) = if depth == 0u32 {
+                                eval_direct_lighting_all_lights_qmc(
+                                    bvh,
+                                    hit,
+                                    wo,
+                                    mat,
+                                    lights,
+                                    cfg.seed,
+                                    px,
+                                    py,
+                                    sample_idx,
+                                )
+                            } else {
+                                eval_direct_lighting_unit(bvh, hit, wo, mat, lights, mut rng)
+                            }
+                            bounce_rays = bounce_rays + s_rays
+                            let d_contrib = vein_math.Vec3.new(
+                                tp_r * direct.x,
+                                tp_g * direct.y,
+                                tp_b * direct.z,
+                            )
+                            let d_clamped = if use_clamp && depth > 0u32 {
+                                nee_clamp_firefly(d_contrib, firefly_clamp)
+                            } else {
+                                d_contrib
+                            }
+                            rad_r = rad_r + d_clamped.x
+                            rad_g = rad_g + d_clamped.y
+                            rad_b = rad_b + d_clamped.z
+                        }
+
+                        let (u1, u2) = if depth == 0u32 {
+                            let (bsx, bsy) = qmc_pixel_shift(cfg.seed, px, py, 1u32)
+                            qmc_r2_2d(sample_idx, bsx, bsy)
+                        } else {
+                            (rng.next_f32(), rng.next_f32())
+                        }
+                        let sc = match scatter_metal_unit(cur_ray.dir, hit.normal, albedo, roughness, u1, u2) {
+                            .Some(s) => s,
+                            .None => break,
+                        }
+                        tp_r = tp_r * sc.weight.x
+                        tp_g = tp_g * sc.weight.y
+                        tp_b = tp_b * sc.weight.z
+                        let max_t_m = rt_max_comp(vein_math.Vec3.new(tp_r, tp_g, tp_b))
+                        if std.f32.is_nan(max_t_m) || max_t_m <= RT_EPS {
+                            break
+                        }
+                        if depth >= clamped_rr {
+                            let survive = rt_clamp_f32(max_t_m, 0.05f32, 0.95f32)
+                            if rng.next_f32() >= survive {
+                                break
+                            }
+                            let inv_s = 1.0f32 / survive
+                            tp_r = tp_r * inv_s
+                            tp_g = tp_g * inv_s
+                            tp_b = tp_b * inv_s
+                        }
+                        let new_origin = rt_offset_origin(hit.point, hit.normal, true)
+                        prev_specular = is_mirror
+                        prev_all_lights = depth == 0u32
+                        prev_bsdf_pdf = if is_mirror {
+                            0.0f32
+                        } else {
+                            nee_ggx_vndf_pdf(wo, sc.dir, hit.normal, r * r)
+                        }
+                        cur_ray = RtRay.new(new_origin, sc.dir, RT_BOUNCE_T_MIN, RT_RAY_T_MAX)
+                        bounce_rays = bounce_rays + 1u64
+                    },
+                    .Dielectric { ior, tint, absorb } => {
+                        if !hit.front_face {
+                            let atten = beer_lambert(tint, absorb, hit.t)
+                            tp_r = tp_r * atten.x
+                            tp_g = tp_g * atten.y
+                            tp_b = tp_b * atten.z
+                        }
+                        if depth + 1u32 >= cfg.max_depth {
+                            break
+                        }
+                        let max_t_g = rt_max_comp(vein_math.Vec3.new(tp_r, tp_g, tp_b))
+                        if std.f32.is_nan(max_t_g) || max_t_g <= RT_EPS {
+                            break
+                        }
+                        if depth >= clamped_rr {
+                            let survive = rt_clamp_f32(max_t_g, 0.05f32, 0.95f32)
+                            if rng.next_f32() >= survive {
+                                break
+                            }
+                            let inv_s = 1.0f32 / survive
+                            tp_r = tp_r * inv_s
+                            tp_g = tp_g * inv_s
+                            tp_b = tp_b * inv_s
+                        }
+                        let u = rng.next_f32()
+                        let sc = scatter_dielectric_unit(cur_ray.dir, hit.normal, hit.front_face, ior, u)
+                        let new_origin = rt_offset_origin(hit.point, hit.normal, sc.reflected)
+                        prev_specular = true
+                        prev_all_lights = false
+                        prev_bsdf_pdf = 0.0f32
+                        cur_ray = RtRay.new(new_origin, sc.dir, RT_BOUNCE_T_MIN, RT_RAY_T_MAX)
+                        bounce_rays = bounce_rays + 1u64
+                    },
+                }
+            },
+        }
+        depth = depth + 1u32
+    }
+
+    (rt_sanitize_nonneg_vec3(vein_math.Vec3.new(rad_r, rad_g, rad_b)), bounce_rays)
+}
+
+/// Renders scanlines `[y_start, y_end)` using unbiased R2 QMC + All-Light depth-0 NEE directly
+/// into a disjoint pre-allocated RGB8 slice.
+priv fn qmc_render_strip_into_slice(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    basis: RtCameraBasis,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+    inv_w: f32,
+    inv_h: f32,
+    inv_spp: f32,
+    y_start: u32,
+    y_end: u32,
+    mut out: [u8],
+) -> (u64, u64) {
+    let primary_rays = 0u64
+    let bounce_rays = 0u64
+    let off = 0u64
+
+    let py = y_start
+    while py < y_end {
+        for px in 0u32..cfg.width {
+            let (pix_sx, pix_sy) = qmc_pixel_shift(cfg.seed, px, py, 0u32)
+            let acc_r = 0.0f32
+            let acc_g = 0.0f32
+            let acc_b = 0.0f32
+            for s in 0u32..cfg.spp {
+                let (jx, jy) = qmc_r2_2d(s, pix_sx, pix_sy)
+                let rng = RtRng.from_pixel(cfg.seed, px, py, s)
+                let ray = rt_primary_ray(basis, px, py, jx, jy, inv_w, inv_h)
+                let (rad, br) = trace_path_sample_qmc_nee_unit(
+                    bvh,
+                    materials,
+                    lights,
+                    ray,
+                    cfg,
+                    firefly_clamp,
+                    px,
+                    py,
+                    s,
+                    mut rng,
+                )
+                acc_r = acc_r + rad.x
+                acc_g = acc_g + rad.y
+                acc_b = acc_b + rad.z
+                primary_rays = primary_rays + 1u64
+                bounce_rays = bounce_rays + br
+            }
+            let avg = vein_math.Vec3.new(acc_r * inv_spp, acc_g * inv_spp, acc_b * inv_spp)
+            let rgb8 = radiance_to_rgb8(avg, cfg.exposure)
+            out[off] = rgb8.0
+            out[off + 1u64] = rgb8.1
+            out[off + 2u64] = rgb8.2
+            off = off + 3u64
+        }
+        py = py + 1u32
+    }
+    (primary_rays, bounce_rays)
+}
+
+/// Zero-merge direct-write parallel QMC + All-Light NEE path using `std.tasks.par_for_chunks_mut`.
+priv fn qmc_render_chunks_direct(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    basis: RtCameraBasis,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+    inv_w: f32,
+    inv_h: f32,
+    inv_spp: f32,
+    strip_rows: u32,
+    mut rgb_out: Vec<u8>,
+) -> RtStats needs { std.tasks.Tasks } {
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    rt_prepare_zero_buffer(mut rgb_out, total_bytes)
+    let row_bytes = cfg.width.to_u64() * 3u64
+    let chunk_bytes = strip_rows.to_u64() * row_bytes
+    let prim_acc = std.sync.Atomic.new(0u64)
+    let bounce_acc = std.sync.Atomic.new(0u64)
+
+    {
+        let slice_mut = rgb_out.view_of_mut()
+        std.tasks.par_for_chunks_mut<u8>(mut slice_mut, chunk_bytes, { chunk_idx, mut chunk =>
+            let y0 = (chunk_idx * strip_rows.to_u64()).to_u32()
+            let raw_y1 = y0.to_u64() + strip_rows.to_u64()
+            let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+            let (pr, br) = qmc_render_strip_into_slice(
+                bvh,
+                materials,
+                lights,
+                basis,
+                cfg,
+                firefly_clamp,
+                inv_w,
+                inv_h,
+                inv_spp,
+                y0,
+                y1,
+                mut chunk,
+            )
+            let _ = prim_acc.fetch_add(pr, .Relaxed)
+            let _ = bounce_acc.fetch_add(br, .Relaxed)
+        })
+    }
+
+    let primary_rays = std.sync.Atomic.into_inner(move prim_acc)
+    let bounce_rays = std.sync.Atomic.into_inner(move bounce_acc)
+    RtStats {
+        width: cfg.width,
+        height: cfg.height,
+        spp: cfg.spp,
+        primary_rays,
+        bounce_rays,
+        total_rays: primary_rays + bounce_rays,
+    }
+}
+
+/// Single-threaded unbiased R2 QMC + All-Light depth-0 NEE + Veach MIS path tracer writing into `rgb_out`.
+pub fn render_path_traced_qmc_nee_into(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    cam: Camera3D,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+    mut rgb_out: Vec<u8>,
+) -> RtStats {
+    if cfg.width == 0u32 || cfg.height == 0u32 || cfg.spp == 0u32 {
+        rgb_out.clear()
+        return RtStats {
+            width: cfg.width,
+            height: cfg.height,
+            spp: cfg.spp,
+            primary_rays: 0u64,
+            bounce_rays: 0u64,
+            total_rays: 0u64,
+        }
+    }
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    rt_prepare_zero_buffer(mut rgb_out, total_bytes)
+    let basis = match rt_build_camera_basis(cam, cfg.width, cfg.height) {
+        .Some(b) => b,
+        .None => {
+            return RtStats {
+                width: cfg.width,
+                height: cfg.height,
+                spp: cfg.spp,
+                primary_rays: 0u64,
+                bounce_rays: 0u64,
+                total_rays: 0u64,
+            }
+        },
+    }
+    if cfg.max_depth == 0u32 {
+        return RtStats {
+            width: cfg.width,
+            height: cfg.height,
+            spp: cfg.spp,
+            primary_rays: 0u64,
+            bounce_rays: 0u64,
+            total_rays: 0u64,
+        }
+    }
+
+    let inv_w = 1.0f32 / cfg.width.to_f32()
+    let inv_h = 1.0f32 / cfg.height.to_f32()
+    let inv_spp = 1.0f32 / cfg.spp.to_f32()
+    let (primary_rays, bounce_rays) = {
+        let s = rgb_out.view_of_mut()
+        qmc_render_strip_into_slice(
+            bvh,
+            materials,
+            lights,
+            basis,
+            cfg,
+            firefly_clamp,
+            inv_w,
+            inv_h,
+            inv_spp,
+            0u32,
+            cfg.height,
+            mut s,
+        )
+    }
+    RtStats {
+        width: cfg.width,
+        height: cfg.height,
+        spp: cfg.spp,
+        primary_rays,
+        bounce_rays,
+        total_rays: primary_rays + bounce_rays,
+    }
+}
+
+/// Single-threaded unbiased R2 QMC + All-Light depth-0 NEE + Veach MIS path tracer returning `RtImage`.
+pub fn render_path_traced_qmc_nee(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    cam: Camera3D,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+) -> RtImage {
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    let rgb = Vec.with_capacity<u8>(total_bytes)
+    let stats = render_path_traced_qmc_nee_into(bvh, materials, lights, cam, cfg, firefly_clamp, mut rgb)
+    RtImage {
+        width: cfg.width,
+        height: cfg.height,
+        rgb: move rgb,
+        stats,
+    }
+}
+
+/// Multi-threaded unbiased R2 QMC + All-Light depth-0 NEE + Veach MIS path tracer writing into `rgb_out`.
+///
+/// Uses zero-merge `std.tasks.par_for_chunks_mut` at full pool width (`worker_count == 0` or
+/// `>= Tasks.width()`), bounded `std.tasks.for_n_bounded` for explicit sub-pool concurrency caps,
+/// and inline single-threaded execution when effective workers `<= 1`.
+/// Guaranteed **bit-exact identical** to `render_path_traced_qmc_nee_into` across all worker counts.
+pub fn render_path_traced_qmc_nee_parallel_into(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    cam: Camera3D,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+    worker_count: u32,
+    mut rgb_out: Vec<u8>,
+) -> RtStats needs { std.tasks.Tasks } {
+    let eff_workers = rt_effective_workers(worker_count)
+    if eff_workers <= 1u32 || cfg.width == 0u32 || cfg.height <= 1u32 || cfg.spp == 0u32 || cfg.max_depth == 0u32 {
+        return render_path_traced_qmc_nee_into(bvh, materials, lights, cam, cfg, firefly_clamp, mut rgb_out)
+    }
+
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    let basis = match rt_build_camera_basis(cam, cfg.width, cfg.height) {
+        .Some(b) => b,
+        .None => {
+            rt_prepare_zero_buffer(mut rgb_out, total_bytes)
+            return RtStats {
+                width: cfg.width,
+                height: cfg.height,
+                spp: cfg.spp,
+                primary_rays: 0u64,
+                bounce_rays: 0u64,
+                total_rays: 0u64,
+            }
+        },
+    }
+
+    let inv_w = 1.0f32 / cfg.width.to_f32()
+    let inv_h = 1.0f32 / cfg.height.to_f32()
+    let inv_spp = 1.0f32 / cfg.spp.to_f32()
+    let strip_rows = rt_choose_strip_rows(cfg.height, eff_workers)
+    let pool_w = std.tasks.Tasks.width()
+
+    if pool_w >= 2u64 && (worker_count == 0u32 || eff_workers.to_u64() >= pool_w) {
+        return qmc_render_chunks_direct(
+            bvh,
+            materials,
+            lights,
+            basis,
+            cfg,
+            firefly_clamp,
+            inv_w,
+            inv_h,
+            inv_spp,
+            strip_rows,
+            mut rgb_out,
+        )
+    }
+
+    rgb_out.clear()
+    let num_strips = (cfg.height.to_u64() + strip_rows.to_u64() - 1u64) / strip_rows.to_u64()
+    let max_conc = eff_workers.to_u64()
+    let row_bytes = cfg.width.to_u64() * 3u64
+
+    let strips = std.tasks.for_n_bounded<RtStripResult>(num_strips, max_conc, { strip_idx =>
+        let y0 = (strip_idx * strip_rows.to_u64()).to_u32()
+        let raw_y1 = y0.to_u64() + strip_rows.to_u64()
+        let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+        let bytes = (y1 - y0).to_u64() * row_bytes
+        let buf = Vec.filled<u8>(bytes, 0u8)
+        let (pr, br) = {
+            let s = buf.view_of_mut()
+            qmc_render_strip_into_slice(
+                bvh,
+                materials,
+                lights,
+                basis,
+                cfg,
+                firefly_clamp,
+                inv_w,
+                inv_h,
+                inv_spp,
+                y0,
+                y1,
+                mut s,
+            )
+        }
+        RtStripResult { rgb: move buf, primary_rays: pr, bounce_rays: br }
+    })
+
+    rt_merge_strips(strips, cfg, mut rgb_out)
+}
+
+/// Multi-threaded unbiased R2 QMC + All-Light depth-0 NEE + Veach MIS path tracer returning `RtImage`.
+pub fn render_path_traced_qmc_nee_parallel(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    lights: [RtAreaLight],
+    cam: Camera3D,
+    cfg: RtConfig,
+    firefly_clamp: f32,
+    worker_count: u32,
+) -> RtImage needs { std.tasks.Tasks } {
+    let total_bytes = cfg.width.to_u64() * cfg.height.to_u64() * 3u64
+    let rgb = Vec.with_capacity<u8>(total_bytes)
+    let stats = render_path_traced_qmc_nee_parallel_into(
+        bvh,
+        materials,
+        lights,
+        cam,
+        cfg,
+        firefly_clamp,
+        worker_count,
+        mut rgb,
+    )
+    RtImage {
+        width: cfg.width,
+        height: cfg.height,
+        rgb: move rgb,
+        stats,
+    }
+}
