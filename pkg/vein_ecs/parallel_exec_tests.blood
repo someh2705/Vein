@@ -1,0 +1,271 @@
+namespace vein_ecs
+
+@derive(Copy, Show)
+priv struct MultiplierRunner {
+    factor: u64,
+}
+
+impl SystemRunner for MultiplierRunner {
+    fn run_system(runner: MultiplierRunner, sys_id: u64) -> u64 {
+        sys_id * runner.factor + 7u64
+    }
+}
+
+priv struct BarrierRunner {
+    completed: std.sync.Atomic<u64>,
+}
+
+impl SystemRunner for BarrierRunner {
+    fn run_system(runner: BarrierRunner, _sys_id: u64) -> u64 {
+        runner.completed.fetch_add(1u64, .AcqRel)
+    }
+}
+
+// Pure test services verifying Blood Effect Auto-DI through `StageSystem`.
+priv shareable service StepScale {
+    fn factor() -> u64;
+}
+
+priv layer StepScale.Const(k: u64): StepScale {
+    fn factor() -> u64 { k }
+}
+
+priv layer TestStageSystems: StageSystem needs { StepScale } {
+    fn run(sys_id: u64) -> u64 {
+        sys_id * StepScale.factor() + 100u64
+    }
+}
+
+test "parallel_exec empty solo overflow-proof bounds worker clamping and cycle error" {
+    provide { std.tasks.Tasks.Deterministic } {
+        assert ecs_effective_workers(0u32) >= 1u64
+        assert ecs_effective_workers(999u32) == MAX_ECS_EXEC_WORKERS
+
+        let empty_sched = Schedule.for_label(.Startup)
+        let empty_plan = ParallelStagePlan.compile(empty_sched)?
+        assert empty_plan.is_empty()
+        assert empty_plan.stage_count() == 0u64
+        assert empty_plan.system_count() == 0u64
+        assert empty_plan.max_width() == 0u64
+        assert empty_plan.stage_systems(0u64).is_empty()
+        assert empty_plan.stage_systems(std.u64.MAX).is_empty()
+        assert empty_plan.stage_of(1u64) is .None
+        assert empty_plan.flat_slot_of(1u64) is .None
+
+        let empty_rep = empty_plan.execute(MultiplierRunner { factor: 3u64 }, 4u32)
+        assert empty_rep.stage_count == 0u64
+        assert empty_rep.system_count == 0u64
+        assert empty_rep.parallel_stages_run == 0u64
+        assert empty_rep.results.is_empty()
+        assert empty_rep.result_for(empty_plan, 999u64) is .None
+
+        // Single-system stage always runs inline even with workers = 4.
+        let one_sched = Schedule.for_label(.Update)
+        let s0 = one_sched.add_system("solo", AccessSet.write(AccessSet.bit(0u32)))
+        let one_plan = ParallelStagePlan.compile(one_sched)?
+        assert one_plan.stage_count() == 1u64
+        assert one_plan.max_width() == 1u64
+        assert one_plan.stage_of(s0) == .Some(0u64)
+        assert one_plan.flat_slot_of(s0) == .Some(0u64)
+        assert one_plan.stage_systems(std.u64.MAX).is_empty()
+
+        let one_rep = one_plan.execute(MultiplierRunner { factor: 10u64 }, 4u32)
+        assert one_rep.parallel_stages_run == 0u64
+        assert one_rep.result_for(one_plan, s0) == .Some(s0 * 10u64 + 7u64)
+        assert one_rep.result_for(one_plan, 9999u64) is .None
+
+        // Cycle propagates cleanly as CycleDetected.
+        let cyc = Schedule.for_label(.Last)
+        let a = cyc.add_system("a", AccessSet.none())
+        let b = cyc.add_system("b", AccessSet.none())
+        cyc.before(a, b)
+        cyc.before(b, a)
+        let saw_cycle = try {
+            let _ = ParallelStagePlan.compile(cyc)?
+            false
+        } catch {
+            ScheduleError.CycleDetected { .. } => true,
+            ScheduleError.UnknownSystem { .. } => false,
+        }
+        assert saw_cycle
+    }
+}
+
+test "parallel_exec bit-exact parity execute_into StageSystem service and barrier" {
+    provide { std.tasks.Tasks.Deterministic, StepScale.Const(5u64), TestStageSystems } {
+        let s = Schedule.for_label(.Update)
+        let pos = AccessSet.bit(0u32)
+        let vel = AccessSet.bit(1u32)
+        let hp = AccessSet.bit(2u32)
+
+        // Stage 0: 3 concurrent readers; Stage 1: writer; Stage 2: 2 concurrent post-readers.
+        let r1 = s.add_system("r_pos", AccessSet.read(pos))
+        let r2 = s.add_system("r_vel", AccessSet.read(vel))
+        let r3 = s.add_system("r_hp", AccessSet.read(hp))
+        let w = s.add_system("w_pos", AccessSet.write(pos))
+        let p1 = s.add_system("post_a", AccessSet.read(pos))
+        let p2 = s.add_system("post_b", AccessSet.read(pos))
+        s.before(r1, w)
+        s.before(r2, w)
+        s.before(r3, w)
+        s.before(w, p1)
+        s.before(w, p2)
+
+        let plan = ParallelStagePlan.compile(s)?
+        assert plan.stage_count() == 3u64
+        assert plan.system_count() == 6u64
+        assert plan.max_width() == 3u64
+        assert plan.stage_systems(0u64).len() == 3u64
+        assert plan.stage_systems(1u64).len() == 1u64
+        assert plan.stage_systems(2u64).len() == 2u64
+        assert plan.stage_of(w) == .Some(1u64)
+
+        let runner = MultiplierRunner { factor: 13u64 }
+        let rep1 = plan.execute(runner, 1u32)
+        let rep0 = plan.execute(runner, 0u32)
+        let rep4 = plan.execute(runner, 4u32)
+        assert rep1.parallel_stages_run == 0u64
+        assert rep4.parallel_stages_run == 2u64
+        assert rep4.effective_workers == 4u64
+        for i in 0u64..6u64 {
+            assert rep0.results[i] == rep1.results[i]
+            assert rep4.results[i] == rep1.results[i]
+        }
+
+        // Reusable execute_into retains backing capacity across repeated frames.
+        let buf = Vec.with_capacity<u64>(16u64)
+        let cap0 = buf.cap()
+        let sum = plan.execute_into(runner, 4u32, mut buf)
+        assert sum.system_count == 6u64
+        assert buf.cap() == cap0
+        for i in 0u64..6u64 {
+            assert buf[i] == rep1.results[i]
+        }
+
+        // Blood Effect Auto-DI via StageSystem + StepScale matches workers 1 vs 4 bit-exact.
+        let svc1 = plan.execute_service(1u32)
+        let svc4 = plan.execute_service(4u32)
+        assert svc4.parallel_stages_run == 2u64
+        assert svc1.result_for(plan, w) == .Some(w * 5u64 + 100u64)
+        for i in 0u64..6u64 {
+            assert svc1.results[i] == svc4.results[i]
+        }
+
+        // Verify stage barrier on main thread.
+        let br = BarrierRunner { completed: std.sync.Atomic.new(0u64) }
+        let bar_rep = plan.execute(br, 4u32)
+        assert bar_rep.system_count == 6u64
+        assert br.completed.into_inner() == 6u64
+        assert bar_rep.result_for(plan, w) == .Some(3u64)
+        let .Some(seen_p1) = bar_rep.result_for(plan, p1) else {
+            assert false
+            return
+        }
+        let .Some(seen_p2) = bar_rep.result_for(plan, p2) else {
+            assert false
+            return
+        }
+        assert seen_p1 >= 4u64 && seen_p2 >= 4u64
+    }
+}
+
+test "parallel_exec plan is std.Portable inside Mutex and std.Shareable across fork" {
+    let s = Schedule.for_label(.FixedUpdate)
+    let _ = s.add_system("a", AccessSet.read(AccessSet.bit(0u32)))
+    let _ = s.add_system("b", AccessSet.read(AccessSet.bit(1u32)))
+    let plan = ParallelStagePlan.compile(s)?
+
+    // Shareable proof: borrow `plan` directly across concurrent `fork` tasks.
+    provide { std.tasks.Tasks.Deterministic } {
+        scope {
+            let t1 = fork { plan.stage_count() }
+            let t2 = fork { plan.system_count() }
+            assert t1.join_ok() == 1u64
+            assert t2.join_ok() == 2u64
+        }
+    }
+
+    // Portable proof: move `plan` into linear `std.sync.Mutex`.
+    let m: std.sync.Mutex<ParallelStagePlan> = std.sync.Mutex.new(plan)
+    m.with { p =>
+        assert p.stage_count() == 1u64
+        assert p.system_count() == 2u64
+    }
+    let out = (move m).into_inner()
+    assert out.max_width() == 2u64
+}
+
+test "prop parallel_exec preserves DAG edges conflict-freedom bijection and parity" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    provide { std.tasks.Tasks.Deterministic } {
+        let s = Schedule.for_label(.Update)
+        let n = random.uint_span(1, 14)
+        let ids = Vec.with_capacity<u64>(n)
+        let accesses = Vec.with_capacity<AccessSet>(n)
+        for i in 0u64..n {
+            let bit = AccessSet.bit(random.uint_span(0, 3).to_u32())
+            let is_write = random.uint_span(0, 1) == 1u64
+            let access = if is_write { AccessSet.write(bit) } else { AccessSet.read(bit) }
+            ids.push(s.add_system("s_${i}", access))
+            accesses.push(access)
+        }
+        let edges = Vec.new<(u64, u64)>()
+        for i in 0u64..n {
+            for j in (i + 1u64)..n {
+                if random.uint_span(0, 3) == 0u64 {
+                    s.before(ids[i], ids[j])
+                    edges.push((ids[i], ids[j]))
+                }
+            }
+        }
+
+        let plan = ParallelStagePlan.compile(s)?
+        assert plan.system_count() == n
+
+        // Bijection: every registered system appears exactly once in all_systems_view().
+        let all_ids = plan.all_systems_view()
+        assert all_ids.len() == n
+        for i in 0u64..n {
+            assert plan.stage_of(ids[i]) is .Some(_)
+            assert plan.flat_slot_of(ids[i]) is .Some(_)
+        }
+
+        // DAG ordering invariant: every edge (u, v) satisfies stage_of(u) < stage_of(v).
+        for ei in 0u64..edges.len() {
+            let (u, v) = edges[ei]
+            let .Some(su) = plan.stage_of(u) else {
+                assert false
+                return
+            }
+            let .Some(sv) = plan.stage_of(v) else {
+                assert false
+                return
+            }
+            assert su < sv
+        }
+
+        // Conflict-freedom invariant: no two systems in the same stage conflict.
+        for si in 0u64..plan.stage_count() {
+            let st = plan.stage_systems(si)
+            for a in 0u64..st.len() {
+                let ia = (st[a] - 1u64)
+                for b in (a + 1u64)..st.len() {
+                    let ib = (st[b] - 1u64)
+                    assert !AccessSet.conflicts_with(accesses[ia], accesses[ib])
+                }
+            }
+        }
+
+        // Bit-exact execution parity between workers = 1 and workers = 4.
+        let runner = MultiplierRunner { factor: (seed & 0xFFu64) + 1u64 }
+        let rep1 = plan.execute(runner, 1u32)
+        let rep4 = plan.execute(runner, 4u32)
+        assert rep1.results.len() == n
+        assert rep4.results.len() == n
+        for i in 0u64..n {
+            assert rep1.results[i] == rep4.results[i]
+        }
+    }
+}

@@ -1,0 +1,357 @@
+namespace vein_ecs
+
+/// Maximum worker concurrency accepted by `ParallelStagePlan.execute` and
+/// `ParallelStagePlan.execute_service` when resolving `workers`.
+pub const MAX_ECS_EXEC_WORKERS: u64 = 64u64
+
+/// Stateless or read-only `std.Shareable` runner invoked for each system ID
+/// inside a conflict-free parallel stage.
+///
+/// Using a trait instead of storing `fn` pointers keeps `ParallelStagePlan`
+/// strictly `std.Portable` and `std.Shareable`. Note that trait ops have an
+/// empty `needs` row — use `StageSystem` + `execute_service` when systems
+/// need Blood effect services (`GameTime`, `AudioCue`, `Renderer`, `AppCtx`).
+pub trait SystemRunner {
+    fn run_system(runner: Self, sys_id: u64) -> u64
+}
+
+/// Effect-driven `shareable service` executed for each system ID inside a
+/// conflict-free parallel stage via `ParallelStagePlan.execute_service`.
+///
+/// Games wire a `layer GameSystems: StageSystem needs { ... }` to invoke
+/// Blood effects concurrently across `std.tasks.Tasks` workers with zero
+/// runner-struct boilerplate and zero host capabilities in `vein_ecs`.
+pub shareable service StageSystem {
+    fn run(sys_id: u64) -> u64;
+}
+
+/// Flat CSR execution plan compiled from `Schedule.parallel_stages()`.
+///
+/// Stores all stage boundaries in `stage_offsets` (length `stage_count + 1`),
+/// all system IDs contiguously in `stage_systems`, and an O(1) `id_to_loc`
+/// index (`sys_id -> (stage_idx, flat_slot)`). Zero inner `Vec` allocations
+/// during traversal, zero `fn` pointers (`std.Portable` & `std.Shareable`).
+pub struct ParallelStagePlan {
+    priv stage_offsets: Vec<u64>,
+    priv stage_systems: Vec<u64>,
+    priv id_to_loc: std.Map<u64, (u64, u64)>,
+    priv max_width: u64,
+}
+
+/// Compact summary returned by zero-allocation `execute_into` / `execute_service_into`.
+@derive(Copy, Eq, Show)
+pub struct StageExecSummary {
+    pub stage_count: u64,
+    pub system_count: u64,
+    pub max_width: u64,
+    pub effective_workers: u64,
+    pub parallel_stages_run: u64,
+}
+
+/// Execution summary and canonical per-system result buffer returned by
+/// `ParallelStagePlan.execute` and `ParallelStagePlan.execute_service`.
+///
+/// `results` aligns 1:1 with `plan.all_systems_view()` in exact canonical CSR order
+/// regardless of worker count or task scheduling order.
+pub struct StageExecReport {
+    pub stage_count: u64,
+    pub system_count: u64,
+    pub max_width: u64,
+    pub effective_workers: u64,
+    pub parallel_stages_run: u64,
+    pub results: Vec<u64>,
+}
+
+/// Resolves requested `workers` (`0` = `std.tasks.Tasks.width()`) clamped to `[1, MAX_ECS_EXEC_WORKERS]`.
+pub fn ecs_effective_workers(workers: u32) -> u64 needs { std.tasks.Tasks } {
+    let raw = if workers == 0u32 {
+        std.tasks.Tasks.width()
+    } else {
+        workers.to_u64()
+    }
+    if raw <= 1u64 {
+        1u64
+    } else if raw > MAX_ECS_EXEC_WORKERS {
+        MAX_ECS_EXEC_WORKERS
+    } else {
+        raw
+    }
+}
+
+/// Compiles `schedule` into a flat CSR `ParallelStagePlan`.
+/// Propagates `ScheduleError.CycleDetected` / `ScheduleError.UnknownSystem`.
+pub fn ParallelStagePlan.compile(schedule: Schedule) -> ParallelStagePlan fails { ScheduleError } {
+    let stages = schedule.parallel_stages()?
+    let stage_count = stages.len()
+    let total_systems = schedule.system_count()
+
+    let stage_offsets = Vec.with_capacity<u64>(stage_count + 1u64)
+    let stage_systems = Vec.with_capacity<u64>(total_systems)
+    let id_to_loc = std.Map.with_capacity<u64, (u64, u64)>(total_systems)
+    let max_width = 0u64
+
+    stage_offsets.push(0u64)
+    for si in 0u64..stage_count {
+        let stage = stages[si].view_of()
+        let width = stage.len()
+        if width > max_width {
+            max_width = width
+        }
+        for j in 0u64..width {
+            let sid = stage[j]
+            let flat_slot = stage_systems.len()
+            stage_systems.push(sid)
+            id_to_loc.insert(sid, (si, flat_slot))
+        }
+        stage_offsets.push(stage_systems.len())
+    }
+
+    ParallelStagePlan {
+        stage_offsets,
+        stage_systems,
+        id_to_loc,
+        max_width,
+    }
+}
+
+/// Returns the number of sequential barrier stages in `plan`.
+pub fn ParallelStagePlan.stage_count(plan: ParallelStagePlan) -> u64 {
+    let ol = plan.stage_offsets.len()
+    if ol == 0u64 { 0u64 } else { ol - 1u64 }
+}
+
+/// Returns the total number of scheduled systems across all stages.
+pub fn ParallelStagePlan.system_count(plan: ParallelStagePlan) -> u64 {
+    plan.stage_systems.len()
+}
+
+/// Returns the width (system count) of the widest parallel stage.
+pub fn ParallelStagePlan.max_width(plan: ParallelStagePlan) -> u64 {
+    plan.max_width
+}
+
+/// Returns `true` if `plan` contains no systems.
+pub fn ParallelStagePlan.is_empty(plan: ParallelStagePlan) -> bool {
+    plan.stage_systems.is_empty()
+}
+
+/// Borrows the contiguous slice of system IDs belonging to `stage_idx`,
+/// or an empty slice if `stage_idx` is out of bounds (overflow-proof for all `u64`).
+pub fn ParallelStagePlan.stage_systems(plan: ParallelStagePlan, stage_idx: u64) -> [u64] {
+    let view = plan.stage_systems.view_of()
+    if stage_idx >= plan.stage_count() {
+        return view[0u64..0u64]
+    }
+    let start = plan.stage_offsets[stage_idx]
+    let end = plan.stage_offsets[stage_idx + 1u64]
+    if end <= start || end > view.len() {
+        return view[0u64..0u64]
+    }
+    view[start..end]
+}
+
+/// Borrows all system IDs across every stage in canonical flat CSR order.
+pub fn ParallelStagePlan.all_systems_view(plan: ParallelStagePlan) -> [u64] {
+    plan.stage_systems.view_of()
+}
+
+/// Returns the stage index containing `sys_id` in **O(1)**, or `.None` if absent.
+pub fn ParallelStagePlan.stage_of(plan: ParallelStagePlan, sys_id: u64) -> Option<u64> {
+    match plan.id_to_loc.get_view(sys_id) {
+        .Some(loc) => .Some(loc.0),
+        .None => .None,
+    }
+}
+
+/// Returns the flat CSR slot index of `sys_id` in **O(1)**, or `.None` if absent.
+pub fn ParallelStagePlan.flat_slot_of(plan: ParallelStagePlan, sys_id: u64) -> Option<u64> {
+    match plan.id_to_loc.get_view(sys_id) {
+        .Some(loc) => .Some(loc.1),
+        .None => .None,
+    }
+}
+
+/// Looks up the recorded result for `sys_id` in `report` in **O(1)** via `plan.id_to_loc`.
+pub fn StageExecReport.result_for(
+    report: StageExecReport,
+    plan: ParallelStagePlan,
+    sys_id: u64,
+) -> Option<u64> {
+    let .Some(loc) = plan.id_to_loc.get_view(sys_id) else {
+        return .None
+    }
+    let slot = loc.1
+    if slot >= report.results.len() {
+        return .None
+    }
+    .Some(report.results[slot])
+}
+
+priv fn ensure_u64_len(mut vec: Vec<u64>, target: u64) {
+    let cur = vec.len()
+    if cur < target {
+        vec.reserve(target - cur)
+        for _ in cur..target {
+            vec.push(0u64)
+        }
+    } else if cur > target {
+        vec.truncate(target)
+    }
+}
+
+/// Executes every stage in `plan` using a `std.Shareable + SystemRunner` implementation,
+/// writing results directly into the caller-supplied reusable `results_out` buffer.
+///
+/// Full-width parallel stages (`workers == 0` or `eff_workers >= Tasks.width()`) write
+/// directly into disjoint slices via `std.tasks.par_for_chunks_mut` with **zero**
+/// per-frame or per-stage heap allocations after warm-up. Explicit sub-pool caps
+/// (`1 < eff_workers < Tasks.width()`) use `std.tasks.for_n_bounded`.
+pub fn ParallelStagePlan.execute_into<R: std.Shareable + SystemRunner>(
+    plan: ParallelStagePlan,
+    runner: R,
+    workers: u32,
+    mut results_out: Vec<u64>,
+) -> StageExecSummary needs { std.tasks.Tasks } {
+    let eff_workers = ecs_effective_workers(workers)
+    let pool_width = std.tasks.Tasks.width()
+    let stage_count = plan.stage_count()
+    let system_count = plan.system_count()
+    ensure_u64_len(mut results_out, system_count)
+    let out_v = results_out.view_of_mut()
+    let parallel_stages_run = 0u64
+
+    for si in 0u64..stage_count {
+        let start = plan.stage_offsets[si]
+        let end = plan.stage_offsets[si + 1u64]
+        if end <= start || end > system_count {
+            continue
+        }
+        let sys_ids = plan.stage_systems.view_of()[start..end]
+        let width = sys_ids.len()
+        if width == 1u64 || eff_workers <= 1u64 {
+            for j in 0u64..width {
+                out_v[start + j] = runner.run_system(sys_ids[j])
+            }
+        } else if eff_workers >= pool_width && pool_width > 1u64 {
+            // Zero-alloc direct-write parallel path at full pool width.
+            std.tasks.par_for_chunks_mut(mut out_v[start..end], 1u64) { chunk_idx, mut cell =>
+                if cell.len() > 0u64 {
+                    cell[0u64] = runner.run_system(sys_ids[chunk_idx])
+                }
+            }
+            parallel_stages_run = parallel_stages_run + 1u64
+        } else {
+            let cap = if eff_workers < width { eff_workers } else { width }
+            assert cap > 0u64
+            let stage_out = std.tasks.for_n_bounded(width, cap) { local_idx =>
+                runner.run_system(sys_ids[local_idx])
+            }
+            for j in 0u64..stage_out.len() {
+                out_v[start + j] = stage_out[j]
+            }
+            parallel_stages_run = parallel_stages_run + 1u64
+        }
+    }
+
+    StageExecSummary {
+        stage_count,
+        system_count,
+        max_width: plan.max_width,
+        effective_workers: eff_workers,
+        parallel_stages_run,
+    }
+}
+
+/// Allocating convenience wrapper around `execute_into` returning a `StageExecReport`.
+pub fn ParallelStagePlan.execute<R: std.Shareable + SystemRunner>(
+    plan: ParallelStagePlan,
+    runner: R,
+    workers: u32,
+) -> StageExecReport needs { std.tasks.Tasks } {
+    let results = Vec.with_capacity<u64>(plan.system_count())
+    let summary = plan.execute_into(runner, workers, mut results)
+    StageExecReport {
+        stage_count: summary.stage_count,
+        system_count: summary.system_count,
+        max_width: summary.max_width,
+        effective_workers: summary.effective_workers,
+        parallel_stages_run: summary.parallel_stages_run,
+        results,
+    }
+}
+
+/// Executes every stage in `plan` by dispatching each system ID through the
+/// `StageSystem` Blood effect service, writing directly into reusable `results_out`.
+///
+/// Allows game layers wired via `layer GameSystems: StageSystem needs { ... }`
+/// to call `shareable service`s concurrently across conflict-free ECS stages.
+pub fn ParallelStagePlan.execute_service_into(
+    plan: ParallelStagePlan,
+    workers: u32,
+    mut results_out: Vec<u64>,
+) -> StageExecSummary needs { std.tasks.Tasks, StageSystem } {
+    let eff_workers = ecs_effective_workers(workers)
+    let pool_width = std.tasks.Tasks.width()
+    let stage_count = plan.stage_count()
+    let system_count = plan.system_count()
+    ensure_u64_len(mut results_out, system_count)
+    let out_v = results_out.view_of_mut()
+    let parallel_stages_run = 0u64
+
+    for si in 0u64..stage_count {
+        let start = plan.stage_offsets[si]
+        let end = plan.stage_offsets[si + 1u64]
+        if end <= start || end > system_count {
+            continue
+        }
+        let sys_ids = plan.stage_systems.view_of()[start..end]
+        let width = sys_ids.len()
+        if width == 1u64 || eff_workers <= 1u64 {
+            for j in 0u64..width {
+                out_v[start + j] = StageSystem.run(sys_ids[j])
+            }
+        } else if eff_workers >= pool_width && pool_width > 1u64 {
+            std.tasks.par_for_chunks_mut(mut out_v[start..end], 1u64) { chunk_idx, mut cell =>
+                if cell.len() > 0u64 {
+                    cell[0u64] = StageSystem.run(sys_ids[chunk_idx])
+                }
+            }
+            parallel_stages_run = parallel_stages_run + 1u64
+        } else {
+            let cap = if eff_workers < width { eff_workers } else { width }
+            assert cap > 0u64
+            let stage_out = std.tasks.for_n_bounded(width, cap) { local_idx =>
+                StageSystem.run(sys_ids[local_idx])
+            }
+            for j in 0u64..stage_out.len() {
+                out_v[start + j] = stage_out[j]
+            }
+            parallel_stages_run = parallel_stages_run + 1u64
+        }
+    }
+
+    StageExecSummary {
+        stage_count,
+        system_count,
+        max_width: plan.max_width,
+        effective_workers: eff_workers,
+        parallel_stages_run,
+    }
+}
+
+/// Allocating convenience wrapper around `execute_service_into` returning a `StageExecReport`.
+pub fn ParallelStagePlan.execute_service(
+    plan: ParallelStagePlan,
+    workers: u32,
+) -> StageExecReport needs { std.tasks.Tasks, StageSystem } {
+    let results = Vec.with_capacity<u64>(plan.system_count())
+    let summary = plan.execute_service_into(workers, mut results)
+    StageExecReport {
+        stage_count: summary.stage_count,
+        system_count: summary.system_count,
+        max_width: summary.max_width,
+        effective_workers: summary.effective_workers,
+        parallel_stages_run: summary.parallel_stages_run,
+        results,
+    }
+}
