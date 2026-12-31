@@ -106,10 +106,10 @@ test "OceanDemoSpec spawns all 10 materials and separates floating vs sunken mat
 test "spawn_ocean_world stays finite and inside arena bounds for flagship preset" {
     let spec = OceanDemoSpec.flagship()
     let world = spawn_ocean_world(spec)
-    assert world.ball_count() == 4096u64
+    assert world.body_count() == 4096u64
     let hr = world.hot.view_of()
     let cr = world.cold.view_of()
-    for i in 0u64..world.ball_count() {
+    for i in 0u64..world.body_count() {
         assert std.f32.is_finite(hr.x[i]) && std.f32.is_finite(hr.y[i]) && std.f32.is_finite(hr.z[i])
         assert std.f32.abs(hr.x[i]) <= spec.sim.arena_half_extent
         assert std.f32.abs(hr.z[i]) <= spec.sim.arena_half_extent

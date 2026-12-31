@@ -17,14 +17,14 @@ test "spherical_cap_volume and area match exact analytic values" {
 
 test "Archimedes equilibrium matches density ratio within 1 percent and heavy balls rest on seabed" {
     let calm = vein_math.OceanWaveField.calm(9.81f32)
-    let cfg = OceanBallConfig.default_config()
-    let world = OceanBallWorld.new()
-    let _ = world.add_ball(vein_math.vec3(-8.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .HollowPlastic)
-    let _ = world.add_ball(vein_math.vec3(-4.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Cork)
-    let _ = world.add_ball(vein_math.vec3(0.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Pine)
-    let _ = world.add_ball(vein_math.vec3(4.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Ice)
-    let _ = world.add_ball(vein_math.vec3(8.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Glass)
-    let _ = world.add_ball(vein_math.vec3(12.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Iron)
+    let cfg = BuoyancyConfig.default_config()
+    let world = BuoyancyWorld3D.new()
+    let _ = world.add_body(vein_math.vec3(-8.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .HollowPlastic)
+    let _ = world.add_body(vein_math.vec3(-4.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Cork)
+    let _ = world.add_body(vein_math.vec3(0.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Pine)
+    let _ = world.add_body(vein_math.vec3(4.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Ice)
+    let _ = world.add_body(vein_math.vec3(8.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Glass)
+    let _ = world.add_body(vein_math.vec3(12.0f32, 0.0f32, 0.0f32), vein_math.Vec3.zero(), 0.4f32, .Iron)
 
     provide { std.tasks.Tasks.Deterministic } {
         for _ in 0u64..480u64 {
@@ -50,7 +50,7 @@ test "Archimedes equilibrium matches density ratio within 1 percent and heavy ba
 
 test "small light hollow ball stays stable under 600 steps with bounded acceleration" {
     let waves = vein_math.OceanWaveField.sunlit_swell()
-    let cfg = OceanBallConfig {
+    let cfg = BuoyancyConfig {
         arena_half_extent: 20.0f32,
         seabed_y: -8.0f32,
         seawater_density: RHO_SEAWATER,
@@ -59,14 +59,14 @@ test "small light hollow ball stays stable under 600 steps with bounded accelera
         linear_drag: 0.35f32,
         radiation_zeta: 0.28f32,
         cell_size: 1.0f32,
-        substeps: 1u32, // Auto-promoted to >= 2 for small light balls!
+        substeps: 1u32, // Auto-promoted to >= 2 for small light bodies!
         workers: 1u32,
         restitution_thresh: 0.5f32,
     }
-    let world = OceanBallWorld.new()
-    let tiny = OceanMaterialProps { density: 40.0f32, restitution: 0.7f32, friction: 0.3f32, drag_cd: 0.47f32, mat_id: 0u32 }
+    let world = BuoyancyWorld3D.new()
+    let tiny = FluidMaterialProps { density: 40.0f32, restitution: 0.7f32, friction: 0.3f32, drag_cd: 0.47f32, mat_id: 0u32 }
     // Push deep underwater to test worst-case upward buoyancy acceleration.
-    let _ = world.add_ball_props(vein_math.vec3(0.0f32, -4.0f32, 0.0f32), vein_math.Vec3.zero(), 0.05f32, tiny)
+    let _ = world.add_body_props(vein_math.vec3(0.0f32, -4.0f32, 0.0f32), vein_math.Vec3.zero(), 0.05f32, tiny)
 
     let peak_g = 0.0f32
     let saw_substeps = 0u32
@@ -84,16 +84,16 @@ test "small light hollow ball stays stable under 600 steps with bounded accelera
     assert std.f32.is_finite(hr.vx[0u64]) && std.f32.is_finite(hr.vy[0u64]) && std.f32.is_finite(hr.vz[0u64])
 }
 
-priv fn ob_build_parity_world() -> OceanBallWorld {
-    let w = OceanBallWorld.with_capacity(128u64)
+priv fn ob_build_parity_world() -> BuoyancyWorld3D {
+    let w = BuoyancyWorld3D.with_capacity(128u64)
     for i in 0u64..128u64 {
         let row = (i / 16u64).to_f32()
         let col = (i % 16u64).to_f32()
-        let mat = ocean_material_from_id((i % 10u64).to_u32())
+        let mat = fluid_material_from_id((i % 10u64).to_u32())
         let px = (col - 7.5f32) * 0.9f32
         let pz = (row - 3.5f32) * 0.9f32
         let py = (i % 5u64).to_f32() * 0.3f32 - 0.6f32
-        let _ = w.add_ball(vein_math.vec3(px, py, pz), vein_math.vec3(0.2f32, 0.0f32, -0.1f32), 0.35f32, mat)
+        let _ = w.add_body(vein_math.vec3(px, py, pz), vein_math.vec3(0.2f32, 0.0f32, -0.1f32), 0.35f32, mat)
     }
     w
 }
@@ -102,7 +102,7 @@ test "parallel workers 1 vs 4 produce bit-exact identical ocean state" {
     let waves = vein_math.OceanWaveField.sunlit_swell()
     let w1 = ob_build_parity_world()
     let w4 = ob_build_parity_world()
-    let c1 = OceanBallConfig {
+    let c1 = BuoyancyConfig {
         arena_half_extent: 20.0f32,
         seabed_y: -8.0f32,
         seawater_density: RHO_SEAWATER,
@@ -115,7 +115,7 @@ test "parallel workers 1 vs 4 produce bit-exact identical ocean state" {
         workers: 1u32,
         restitution_thresh: 0.5f32,
     }
-    let c4 = OceanBallConfig {
+    let c4 = BuoyancyConfig {
         arena_half_extent: 20.0f32,
         seabed_y: -8.0f32,
         seawater_density: RHO_SEAWATER,
@@ -151,18 +151,18 @@ test "parallel workers 1 vs 4 produce bit-exact identical ocean state" {
     }
 }
 
-test "prop ocean balls remain finite bounded inside arena and capped in accel" (seed: u64, mut random: std.Tape) {
+test "prop buoyant bodies remain finite bounded inside arena and capped in accel" (seed: u64, mut random: std.Tape) {
     let waves = vein_math.OceanWaveField.sunlit_swell()
-    let cfg = OceanBallConfig.default_config()
-    let world = OceanBallWorld.new()
+    let cfg = BuoyancyConfig.default_config()
+    let world = BuoyancyWorld3D.new()
     let n = random.uint_span(2, 16)
     for _ in 0u64..n {
         let px = random.int_span(-16, 16).to_f32() * 0.5f32
         let py = random.int_span(-10, 6).to_f32() * 0.5f32
         let pz = random.int_span(-16, 16).to_f32() * 0.5f32
         let r = random.uint_span(1, 5).to_f32() * 0.1f32
-        let mat = ocean_material_from_id(random.uint_span(0, 9).to_u32())
-        let _ = world.add_ball(vein_math.vec3(px, py, pz), vein_math.Vec3.zero(), r, mat)
+        let mat = fluid_material_from_id(random.uint_span(0, 9).to_u32())
+        let _ = world.add_body(vein_math.vec3(px, py, pz), vein_math.Vec3.zero(), r, mat)
     }
 
     provide { std.tasks.Tasks.Deterministic } {
@@ -185,12 +185,12 @@ test "prop ocean balls remain finite bounded inside arena and capped in accel" (
 
 test "stacked heavy iron balls never sink below seabed floor" {
     let calm = vein_math.OceanWaveField.calm(9.81f32)
-    let cfg = OceanBallConfig.default_config()
-    let world = OceanBallWorld.new()
+    let cfg = BuoyancyConfig.default_config()
+    let world = BuoyancyWorld3D.new()
     let r = 0.5f32
     // Place bottom iron ball on seabed and top iron ball overlapping slightly above it.
-    let _ = world.add_ball(vein_math.vec3(0.0f32, cfg.seabed_y + r, 0.0f32), vein_math.Vec3.zero(), r, .Iron)
-    let _ = world.add_ball(vein_math.vec3(0.0f32, cfg.seabed_y + r * 2.8f32, 0.0f32), vein_math.Vec3.zero(), r, .Iron)
+    let _ = world.add_body(vein_math.vec3(0.0f32, cfg.seabed_y + r, 0.0f32), vein_math.Vec3.zero(), r, .Iron)
+    let _ = world.add_body(vein_math.vec3(0.0f32, cfg.seabed_y + r * 2.8f32, 0.0f32), vein_math.Vec3.zero(), r, .Iron)
 
     provide { std.tasks.Tasks.Deterministic } {
         for _ in 0u64..120u64 {
@@ -202,8 +202,8 @@ test "stacked heavy iron balls never sink below seabed floor" {
     }
 }
 
-test "direct ball-ball collision conserves horizontal momentum and applies friction" {
-    let cfg = OceanBallConfig {
+test "direct body-body collision conserves horizontal momentum and applies friction" {
+    let cfg = BuoyancyConfig {
         arena_half_extent: 20.0f32,
         seabed_y: -10.0f32,
         seawater_density: RHO_SEAWATER,
@@ -216,11 +216,11 @@ test "direct ball-ball collision conserves horizontal momentum and applies frict
         workers: 1u32,
         restitution_thresh: 0.1f32,
     }
-    let world = OceanBallWorld.new()
-    let mat = OceanMaterialProps { density: 500.0f32, restitution: 0.8f32, friction: 0.5f32, drag_cd: 0.0f32, mat_id: 2u32 }
+    let world = BuoyancyWorld3D.new()
+    let mat = FluidMaterialProps { density: 500.0f32, restitution: 0.8f32, friction: 0.5f32, drag_cd: 0.0f32, mat_id: 2u32 }
     // Two identical dry balls high above water (submerged_frac == 0.0) colliding head-on with tangential slip.
-    let _ = world.add_ball_props(vein_math.vec3(-0.4f32, 10.0f32, 0.0f32), vein_math.vec3(4.0f32, 2.0f32, 0.0f32), 0.5f32, mat)
-    let _ = world.add_ball_props(vein_math.vec3(0.4f32, 10.0f32, 0.0f32), vein_math.vec3(-2.0f32, 0.0f32, 0.0f32), 0.5f32, mat)
+    let _ = world.add_body_props(vein_math.vec3(-0.4f32, 10.0f32, 0.0f32), vein_math.vec3(4.0f32, 2.0f32, 0.0f32), 0.5f32, mat)
+    let _ = world.add_body_props(vein_math.vec3(0.4f32, 10.0f32, 0.0f32), vein_math.vec3(-2.0f32, 0.0f32, 0.0f32), 0.5f32, mat)
 
     let p_before_x = 0.0f32
     let p_before_y = 0.0f32

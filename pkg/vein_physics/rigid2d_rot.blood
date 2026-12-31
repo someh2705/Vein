@@ -1,7 +1,7 @@
 namespace vein_physics
 
 /// Sentinel link index indicating a static world-space anchor on `RevoluteJoint2D`.
-pub const INVALID_LINK_IDX: u64 = std.u64.MAX
+pub const INVALID_BODY_IDX: u64 = std.u64.MAX
 
 priv const ROT2D_PI: f32 = 3.141592653589793f32
 priv const ROT2D_TWO_PI: f32 = 6.283185307179586f32
@@ -11,9 +11,9 @@ priv const ROT2D_BOUNCE_THRESH: f32 = 0.4f32
 priv const ROT2D_SLOP: f32 = 0.002f32
 priv const ROT2D_POS_PCT: f32 = 0.45f32
 
-/// SoA-ready 2D rotational disk body (coins, tokens, marbles; 48 B).
+/// SoA-ready 2D rotational disk body (disks, tokens, spheres; 48 B).
 @derive(Copy, std.SoA)
-pub struct CoinBody2D {
+pub struct DiskBody2D {
     pub x: f32,
     pub y: f32,
     pub vx: f32,
@@ -45,7 +45,7 @@ pub struct Gear2D {
 
 /// Dynamic or static rigid capsule link used in articulated chains and arms (48 B).
 @derive(Copy, Show)
-pub struct LinkBody2D {
+pub struct CapsuleBody2D {
     pub cx: f32,
     pub cy: f32,
     pub vx: f32,
@@ -60,14 +60,14 @@ pub struct LinkBody2D {
     pub friction: f32,
 }
 
-/// 2D revolute pin joint coupling two `LinkBody2D` links (or pinning `link_b` to world when
-/// `link_a == INVALID_LINK_IDX`).
+/// 2D revolute pin joint coupling two `CapsuleBody2D` links (or pinning `body_b` to world when
+/// `body_a == INVALID_BODY_IDX`).
 ///
 /// Relative angle limits operate on the wrapped `[-pi, +pi]` domain.
 @derive(Copy, Show)
 pub struct RevoluteJoint2D {
-    pub link_a: u64,
-    pub link_b: u64,
+    pub body_a: u64,
+    pub body_b: u64,
     pub anchor_ax: f32,
     pub anchor_ay: f32,
     pub anchor_bx: f32,
@@ -78,9 +78,9 @@ pub struct RevoluteJoint2D {
     pub max_rel_angle: f32,
 }
 
-/// Static thick line-segment wall for hoppers, ramps, funnels, and collection bins (28 B).
+/// Static thick line-segment wall for ramps, barriers, and containment geometry (28 B).
 @derive(Copy, Show)
-pub struct WallSeg2D {
+pub struct SegmentCollider2D {
     pub ax: f32,
     pub ay: f32,
     pub bx: f32,
@@ -90,30 +90,30 @@ pub struct WallSeg2D {
     pub friction: f32,
 }
 
-/// Tuning parameters for `CoinCascadeWorld2D.step`.
+/// Tuning parameters for `PhysicsWorld2DRot.step`.
 @derive(Copy, Show)
-pub struct CoinStepConfig {
+pub struct RotStepConfig2D {
     pub gravity_y: f32,
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub substeps: u32,
-    pub coin_iterations: u32,
+    pub disk_iterations: u32,
     pub joint_iterations: u32,
     pub bounds_half_x: f32,
     pub floor_y: f32,
 }
 
-/// Per-step diagnostic metrics returned by `CoinCascadeWorld2D.step`.
+/// Per-step diagnostic metrics returned by `PhysicsWorld2DRot.step`.
 ///
-/// `active_coin_pairs` counts overlapping coin pairs detected on the first coin-solver pass
+/// `active_disk_pairs` counts overlapping disk pairs detected on the first disk-solver pass
 /// of the final substep.
 @derive(Copy, Show)
-pub struct CoinStepStats {
-    pub coin_count: u64,
-    pub active_coin_pairs: u64,
+pub struct RotStepStats2D {
+    pub disk_count: u64,
+    pub active_disk_pairs: u64,
     pub gear_hits: u64,
-    pub link_hits: u64,
-    pub wall_hits: u64,
+    pub capsule_hits: u64,
+    pub segment_hits: u64,
     pub max_joint_error: f32,
     pub max_speed: f32,
 }
@@ -122,7 +122,7 @@ pub struct CoinStepStats {
 ///
 /// Stores `origin_x`, `origin_y`, and `cell_size` in `f64` so binning never truncates
 /// `cell_size` below `2 * max_radius`.
-priv struct CoinGrid2D {
+priv struct UniformGrid2D {
     origin_x: f64,
     origin_y: f64,
     cell_size: f64,
@@ -135,15 +135,15 @@ priv struct CoinGrid2D {
     cell_of: Vec<u32>,
 }
 
-/// Complete 2D rotational physics world for pouring coins, motorized gears, walls, and
+/// Complete 2D rotational physics world for dynamic disks, motorized gears, segments, and
 /// articulated revolute-joint chains.
-pub struct CoinCascadeWorld2D {
-    pub coins: CoinBody2D.SoA,
+pub struct PhysicsWorld2DRot {
+    pub disks: DiskBody2D.SoA,
     pub gears: Vec<Gear2D>,
-    pub links: Vec<LinkBody2D>,
+    pub capsules: Vec<CapsuleBody2D>,
     pub joints: Vec<RevoluteJoint2D>,
-    pub walls: Vec<WallSeg2D>,
-    priv grid: CoinGrid2D,
+    pub segments: Vec<SegmentCollider2D>,
+    priv grid: UniformGrid2D,
 }
 
 priv fn r2_finite(v: f32) -> f32 {
@@ -212,8 +212,8 @@ priv fn r2_zero_u32(mut buf: Vec<u32>, count: u64) {
     }
 }
 
-/// Creates a dynamic uniform-density circular coin (`I = 0.5 * m * r^2`).
-pub fn CoinBody2D.dynamic(
+/// Creates a dynamic uniform-density circular disk (`I = 0.5 * m * r^2`).
+pub fn DiskBody2D.dynamic(
     x: f32,
     y: f32,
     radius: f32,
@@ -221,7 +221,7 @@ pub fn CoinBody2D.dynamic(
     restitution: f32,
     friction: f32,
     kind: u32,
-) -> CoinBody2D {
+) -> DiskBody2D {
     let r = if std.f32.is_finite(radius) && radius > 1.0e-3f32 { radius } else { 0.1f32 }
     let inv_mass = if std.f32.is_finite(mass) && mass > 0.0f32 { 1.0f32 / mass } else { 0.0f32 }
     let inv_inertia = if inv_mass > 0.0f32 {
@@ -230,7 +230,7 @@ pub fn CoinBody2D.dynamic(
     } else {
         0.0f32
     }
-    CoinBody2D {
+    DiskBody2D {
         x: r2_finite(x),
         y: r2_finite(y),
         vx: 0.0f32,
@@ -247,16 +247,16 @@ pub fn CoinBody2D.dynamic(
 }
 
 /// Creates a static circular bumper disk.
-pub fn CoinBody2D.static_disk(
+pub fn DiskBody2D.static_disk(
     x: f32,
     y: f32,
     radius: f32,
     restitution: f32,
     friction: f32,
     kind: u32,
-) -> CoinBody2D {
+) -> DiskBody2D {
     let r = if std.f32.is_finite(radius) && radius > 1.0e-3f32 { radius } else { 0.1f32 }
-    CoinBody2D {
+    DiskBody2D {
         x: r2_finite(x),
         y: r2_finite(y),
         vx: 0.0f32,
@@ -306,7 +306,7 @@ pub fn Gear2D.step(mut g: Gear2D, dt: f32) {
 }
 
 /// Creates a dynamic capsule link with rod+disk rotational inertia.
-pub fn LinkBody2D.dynamic(
+pub fn CapsuleBody2D.dynamic(
     cx: f32,
     cy: f32,
     angle: f32,
@@ -315,7 +315,7 @@ pub fn LinkBody2D.dynamic(
     mass: f32,
     restitution: f32,
     friction: f32,
-) -> LinkBody2D {
+) -> CapsuleBody2D {
     let hl = r2_nonneg(half_length)
     let r = if std.f32.is_finite(radius) && radius > 1.0e-3f32 { radius } else { 0.05f32 }
     let inv_mass = if std.f32.is_finite(mass) && mass > 0.0f32 { 1.0f32 / mass } else { 0.0f32 }
@@ -330,7 +330,7 @@ pub fn LinkBody2D.dynamic(
     } else {
         0.0f32
     }
-    LinkBody2D {
+    CapsuleBody2D {
         cx: r2_finite(cx),
         cy: r2_finite(cy),
         vx: 0.0f32,
@@ -346,18 +346,18 @@ pub fn LinkBody2D.dynamic(
     }
 }
 
-/// Creates a revolute joint pinning `link_b`'s local anchor to a fixed world point.
+/// Creates a revolute joint pinning `body_b`'s local anchor to a fixed world point.
 pub fn RevoluteJoint2D.world_pin(
     world_x: f32,
     world_y: f32,
-    link_b: u64,
+    body_b: u64,
     local_bx: f32,
     local_by: f32,
     angular_damping: f32,
 ) -> RevoluteJoint2D {
     RevoluteJoint2D {
-        link_a: INVALID_LINK_IDX,
-        link_b,
+        body_a: INVALID_BODY_IDX,
+        body_b,
         anchor_ax: r2_finite(world_x),
         anchor_ay: r2_finite(world_y),
         anchor_bx: r2_finite(local_bx),
@@ -370,18 +370,18 @@ pub fn RevoluteJoint2D.world_pin(
 }
 
 /// Creates a revolute joint coupling two dynamic links at their local anchors.
-pub fn RevoluteJoint2D.between_links(
-    link_a: u64,
+pub fn RevoluteJoint2D.between_bodies(
+    body_a: u64,
     local_ax: f32,
     local_ay: f32,
-    link_b: u64,
+    body_b: u64,
     local_bx: f32,
     local_by: f32,
     angular_damping: f32,
 ) -> RevoluteJoint2D {
     RevoluteJoint2D {
-        link_a,
-        link_b,
+        body_a,
+        body_b,
         anchor_ax: r2_finite(local_ax),
         anchor_ay: r2_finite(local_ay),
         anchor_bx: r2_finite(local_bx),
@@ -402,8 +402,8 @@ pub fn RevoluteJoint2D.with_limits(
     let lo = std.f32.clamp(r2_finite(min_angle), -ROT2D_PI, ROT2D_PI)
     let hi = std.f32.clamp(r2_finite(max_angle), -ROT2D_PI, ROT2D_PI)
     RevoluteJoint2D {
-        link_a: joint.link_a,
-        link_b: joint.link_b,
+        body_a: joint.body_a,
+        body_b: joint.body_b,
         anchor_ax: joint.anchor_ax,
         anchor_ay: joint.anchor_ay,
         anchor_bx: joint.anchor_bx,
@@ -416,7 +416,7 @@ pub fn RevoluteJoint2D.with_limits(
 }
 
 /// Creates a static thick wall segment.
-pub fn WallSeg2D.new(
+pub fn SegmentCollider2D.new(
     ax: f32,
     ay: f32,
     bx: f32,
@@ -424,8 +424,8 @@ pub fn WallSeg2D.new(
     half_thickness: f32,
     restitution: f32,
     friction: f32,
-) -> WallSeg2D {
-    WallSeg2D {
+) -> SegmentCollider2D {
+    SegmentCollider2D {
         ax: r2_finite(ax),
         ay: r2_finite(ay),
         bx: r2_finite(bx),
@@ -436,22 +436,22 @@ pub fn WallSeg2D.new(
     }
 }
 
-/// Returns sensible default step settings for pouring coins and articulated chains.
-pub fn CoinStepConfig.default_config() -> CoinStepConfig {
-    CoinStepConfig {
+/// Returns sensible default step settings for dynamic disks and articulated chains.
+pub fn RotStepConfig2D.default_config() -> RotStepConfig2D {
+    RotStepConfig2D {
         gravity_y: -18.0f32,
         linear_damping: 0.08f32,
         angular_damping: 0.12f32,
         substeps: 2u32,
-        coin_iterations: 4u32,
+        disk_iterations: 4u32,
         joint_iterations: 12u32,
         bounds_half_x: 16.0f32,
         floor_y: -10.0f32,
     }
 }
 
-priv fn r2_new_grid() -> CoinGrid2D {
-    CoinGrid2D {
+priv fn r2_new_grid() -> UniformGrid2D {
+    UniformGrid2D {
         origin_x: 0.0,
         origin_y: 0.0,
         cell_size: 1.0,
@@ -465,52 +465,52 @@ priv fn r2_new_grid() -> CoinGrid2D {
     }
 }
 
-/// Creates an empty `CoinCascadeWorld2D`.
-pub fn CoinCascadeWorld2D.new() -> CoinCascadeWorld2D {
-    CoinCascadeWorld2D {
-        coins: CoinBody2D.SoA.new(),
+/// Creates an empty `PhysicsWorld2DRot`.
+pub fn PhysicsWorld2DRot.new() -> PhysicsWorld2DRot {
+    PhysicsWorld2DRot {
+        disks: DiskBody2D.SoA.new(),
         gears: Vec.new<Gear2D>(),
-        links: Vec.new<LinkBody2D>(),
+        capsules: Vec.new<CapsuleBody2D>(),
         joints: Vec.new<RevoluteJoint2D>(),
-        walls: Vec.new<WallSeg2D>(),
+        segments: Vec.new<SegmentCollider2D>(),
         grid: r2_new_grid(),
     }
 }
 
-pub fn CoinCascadeWorld2D.add_coin(mut w: CoinCascadeWorld2D, coin: CoinBody2D) -> u64 {
-    let idx = w.coins.len()
-    w.coins.push(coin)
+pub fn PhysicsWorld2DRot.add_disk(mut w: PhysicsWorld2DRot, disk: DiskBody2D) -> u64 {
+    let idx = w.disks.len()
+    w.disks.push(disk)
     idx
 }
 
-pub fn CoinCascadeWorld2D.add_gear(mut w: CoinCascadeWorld2D, gear: Gear2D) -> u64 {
+pub fn PhysicsWorld2DRot.add_gear(mut w: PhysicsWorld2DRot, gear: Gear2D) -> u64 {
     let idx = w.gears.len()
     w.gears.push(gear)
     idx
 }
 
-pub fn CoinCascadeWorld2D.add_link(mut w: CoinCascadeWorld2D, link: LinkBody2D) -> u64 {
-    let idx = w.links.len()
-    w.links.push(link)
+pub fn PhysicsWorld2DRot.add_capsule(mut w: PhysicsWorld2DRot, link: CapsuleBody2D) -> u64 {
+    let idx = w.capsules.len()
+    w.capsules.push(link)
     idx
 }
 
-pub fn CoinCascadeWorld2D.add_joint(mut w: CoinCascadeWorld2D, joint: RevoluteJoint2D) -> u64 {
+pub fn PhysicsWorld2DRot.add_joint(mut w: PhysicsWorld2DRot, joint: RevoluteJoint2D) -> u64 {
     let idx = w.joints.len()
     w.joints.push(joint)
     idx
 }
 
-pub fn CoinCascadeWorld2D.add_wall(mut w: CoinCascadeWorld2D, wall: WallSeg2D) -> u64 {
-    let idx = w.walls.len()
-    w.walls.push(wall)
+pub fn PhysicsWorld2DRot.add_segment(mut w: PhysicsWorld2DRot, seg: SegmentCollider2D) -> u64 {
+    let idx = w.segments.len()
+    w.segments.push(seg)
     idx
 }
 
-pub fn CoinCascadeWorld2D.coin_count(w: CoinCascadeWorld2D) -> u64 { w.coins.len() }
-pub fn CoinCascadeWorld2D.gear_count(w: CoinCascadeWorld2D) -> u64 { w.gears.len() }
-pub fn CoinCascadeWorld2D.link_count(w: CoinCascadeWorld2D) -> u64 { w.links.len() }
-pub fn CoinCascadeWorld2D.joint_count(w: CoinCascadeWorld2D) -> u64 { w.joints.len() }
+pub fn PhysicsWorld2DRot.disk_count(w: PhysicsWorld2DRot) -> u64 { w.disks.len() }
+pub fn PhysicsWorld2DRot.gear_count(w: PhysicsWorld2DRot) -> u64 { w.gears.len() }
+pub fn PhysicsWorld2DRot.capsule_count(w: PhysicsWorld2DRot) -> u64 { w.capsules.len() }
+pub fn PhysicsWorld2DRot.joint_count(w: PhysicsWorld2DRot) -> u64 { w.joints.len() }
 
 priv fn r2_rot_local(angle: f32, lx: f32, ly: f32) -> (f32, f32) {
     let (s, c) = std.f32.sin_cos(angle)
@@ -518,26 +518,26 @@ priv fn r2_rot_local(angle: f32, lx: f32, ly: f32) -> (f32, f32) {
 }
 
 /// Returns the Euclidean anchor separation error for `joint_idx`, or `0.0` if invalid.
-pub fn CoinCascadeWorld2D.joint_anchor_error(w: CoinCascadeWorld2D, joint_idx: u64) -> f32 {
+pub fn PhysicsWorld2DRot.joint_anchor_error(w: PhysicsWorld2DRot, joint_idx: u64) -> f32 {
     if joint_idx >= w.joints.len() {
         return 0.0f32
     }
     let j = w.joints[joint_idx]
-    let n_links = w.links.len()
-    if j.link_b >= n_links || j.link_a == j.link_b {
+    let n_capsules = w.capsules.len()
+    if j.body_b >= n_capsules || j.body_a == j.body_b {
         return 0.0f32
     }
-    let lb = w.links[j.link_b]
+    let lb = w.capsules[j.body_b]
     let (rbx, rby) = r2_rot_local(lb.angle, j.anchor_bx, j.anchor_by)
     let pbx = lb.cx + rbx
     let pby = lb.cy + rby
     let pax = j.anchor_ax
     let pay = j.anchor_ay
-    if j.link_a != INVALID_LINK_IDX {
-        if j.link_a >= n_links {
+    if j.body_a != INVALID_BODY_IDX {
+        if j.body_a >= n_capsules {
             return 0.0f32
         }
-        let la = w.links[j.link_a]
+        let la = w.capsules[j.body_a]
         let (rax, ray) = r2_rot_local(la.angle, j.anchor_ax, j.anchor_ay)
         pax = la.cx + rax
         pay = la.cy + ray
@@ -558,7 +558,7 @@ priv fn r2_clamp_cell(v: f64, max_idx: u32) -> u32 {
     }
 }
 
-priv fn r2_rebuild_grid(mut g: CoinGrid2D, xs: [f32], ys: [f32], radii: [f32]) {
+priv fn r2_rebuild_grid(mut g: UniformGrid2D, xs: [f32], ys: [f32], radii: [f32]) {
     let n = xs.len()
     if n < 2u64 {
         g.cols = 0u32
@@ -661,9 +661,9 @@ priv fn r2_rebuild_grid(mut g: CoinGrid2D, xs: [f32], ys: [f32], radii: [f32]) {
     }
 }
 
-/// Applies a rotational disk-vs-kinematic-surface impulse to coin `i` using the
+/// Applies a rotational disk-vs-kinematic-surface impulse to disk `i` using the
 /// pre-separation contact lever arm `rc = cp - (cx, cy)`.
-priv fn r2_resolve_coin_vs_kinematic(
+priv fn r2_resolve_disk_vs_kinematic(
     mut cx: f32,
     mut cy: f32,
     mut cvx: f32,
@@ -684,7 +684,7 @@ priv fn r2_resolve_coin_vs_kinematic(
     if inv_mass <= 0.0f32 || pen <= 0.0f32 {
         return false
     }
-    // Compute lever arm from pre-separation coin center so |rc| matches exact contact geometry.
+    // Compute lever arm from pre-separation disk center so |rc| matches exact contact geometry.
     let rcx = cpx - cx
     let rcy = cpy - cy
     let sep = if pen > ROT2D_SLOP { (pen - ROT2D_SLOP) * 0.85f32 } else { 0.0f32 }
@@ -735,7 +735,7 @@ priv fn r2_resolve_coin_vs_kinematic(
     true
 }
 
-priv fn r2_resolve_coin_pair(
+priv fn r2_resolve_disk_pair(
     mut ax: f32,
     mut ay: f32,
     mut avx: f32,
@@ -902,13 +902,13 @@ priv fn r2_test_gear_tooth(
     let cpy = tcy + clx * s + cly * c
     let svx = -g.motor_omega * (cpy - g.cy)
     let svy = g.motor_omega * (cpx - g.cx)
-    r2_resolve_coin_vs_kinematic(
+    r2_resolve_disk_vs_kinematic(
         mut cx, mut cy, mut cvx, mut cvy, mut comega, cim, cii,
         nx, ny, pen, cpx, cpy, svx, svy, rest, mu,
     )
 }
 
-priv fn r2_solve_coin_vs_gear(
+priv fn r2_solve_disk_vs_gear(
     mut cx: f32,
     mut cy: f32,
     mut cvx: f32,
@@ -942,7 +942,7 @@ priv fn r2_solve_coin_vs_gear(
         let cpy = g.cy + ny * g.root_radius
         let svx = -g.motor_omega * (cpy - g.cy)
         let svy = g.motor_omega * (cpx - g.cx)
-        if r2_resolve_coin_vs_kinematic(
+        if r2_resolve_disk_vs_kinematic(
             mut cx, mut cy, mut cvx, mut cvy, mut comega, cim, cii,
             nx, ny, hub_r - dist, cpx, cpy, svx, svy, rest, mu,
         ) {
@@ -986,7 +986,7 @@ priv fn r2_solve_coin_vs_gear(
     hit
 }
 
-priv fn r2_solve_coin_vs_wall(
+priv fn r2_solve_disk_vs_segment(
     mut cx: f32,
     mut cy: f32,
     mut cvx: f32,
@@ -997,21 +997,21 @@ priv fn r2_solve_coin_vs_wall(
     cii: f32,
     crest: f32,
     cmu: f32,
-    wall: WallSeg2D,
+    seg: SegmentCollider2D,
 ) -> bool {
-    let sx = wall.bx - wall.ax
-    let sy = wall.by - wall.ay
+    let sx = seg.bx - seg.ax
+    let sy = seg.by - seg.ay
     let len_sq = sx * sx + sy * sy
     let t = if len_sq > ROT2D_EPS {
-        std.f32.clamp(((cx - wall.ax) * sx + (cy - wall.ay) * sy) / len_sq, 0.0f32, 1.0f32)
+        std.f32.clamp(((cx - seg.ax) * sx + (cy - seg.ay) * sy) / len_sq, 0.0f32, 1.0f32)
     } else {
         0.0f32
     }
-    let qx = wall.ax + sx * t
-    let qy = wall.ay + sy * t
+    let qx = seg.ax + sx * t
+    let qy = seg.ay + sy * t
     let dx = cx - qx
     let dy = cy - qy
-    let rsum = cr + wall.half_thickness
+    let rsum = cr + seg.half_thickness
     let d2 = dx * dx + dy * dy
     if d2 >= rsum * rsum {
         return false
@@ -1027,17 +1027,17 @@ priv fn r2_solve_coin_vs_wall(
         nx = -sy / len
         ny = sx / len
     }
-    let cpx = qx + nx * wall.half_thickness
-    let cpy = qy + ny * wall.half_thickness
-    let rest = std.f32.min(crest, wall.restitution)
-    let mu = std.f32.sqrt(cmu * wall.friction)
-    r2_resolve_coin_vs_kinematic(
+    let cpx = qx + nx * seg.half_thickness
+    let cpy = qy + ny * seg.half_thickness
+    let rest = std.f32.min(crest, seg.restitution)
+    let mu = std.f32.sqrt(cmu * seg.friction)
+    r2_resolve_disk_vs_kinematic(
         mut cx, mut cy, mut cvx, mut cvy, mut comega, cim, cii,
         nx, ny, rsum - dist, cpx, cpy, 0.0f32, 0.0f32, rest, mu,
     )
 }
 
-priv fn r2_solve_coin_vs_link(
+priv fn r2_solve_disk_vs_capsule(
     mut cx: f32,
     mut cy: f32,
     mut cvx: f32,
@@ -1048,17 +1048,17 @@ priv fn r2_solve_coin_vs_link(
     cii: f32,
     crest: f32,
     cmu: f32,
-    mut link: LinkBody2D,
+    mut capsule: CapsuleBody2D,
 ) -> bool {
-    let im_sum = cim + link.inv_mass
+    let im_sum = cim + capsule.inv_mass
     if im_sum <= 0.0f32 || !std.f32.is_finite(im_sum) {
         return false
     }
-    let (s, c) = std.f32.sin_cos(link.angle)
-    let ex = c * link.half_length
-    let ey = s * link.half_length
-    let ax = link.cx - ex
-    let ay = link.cy - ey
+    let (s, c) = std.f32.sin_cos(capsule.angle)
+    let ex = c * capsule.half_length
+    let ey = s * capsule.half_length
+    let ax = capsule.cx - ex
+    let ay = capsule.cy - ey
     let sx = 2.0f32 * ex
     let sy = 2.0f32 * ey
     let len_sq = sx * sx + sy * sy
@@ -1071,7 +1071,7 @@ priv fn r2_solve_coin_vs_link(
     let qy = ay + sy * t
     let dx = cx - qx
     let dy = cy - qy
-    let rsum = cr + link.radius
+    let rsum = cr + capsule.radius
     let d2 = dx * dx + dy * dy
     if !std.f32.is_finite(d2) || d2 >= rsum * rsum {
         return false
@@ -1082,36 +1082,36 @@ priv fn r2_solve_coin_vs_link(
     let pen = rsum - dist
 
     // Compute contact point and lever arms from pre-separation centers.
-    let cpx = qx + nx * link.radius
-    let cpy = qy + ny * link.radius
+    let cpx = qx + nx * capsule.radius
+    let cpy = qy + ny * capsule.radius
     let rcx = cpx - cx
     let rcy = cpy - cy
-    let rlx = cpx - link.cx
-    let rly = cpy - link.cy
+    let rlx = cpx - capsule.cx
+    let rly = cpy - capsule.cy
 
     if pen > ROT2D_SLOP {
         let corr = ((pen - ROT2D_SLOP) * ROT2D_POS_PCT) / im_sum
         let ncx = cx + nx * corr * cim
         let ncy = cy + ny * corr * cim
-        let nlx = link.cx - nx * corr * link.inv_mass
-        let nly = link.cy - ny * corr * link.inv_mass
+        let nlx = capsule.cx - nx * corr * capsule.inv_mass
+        let nly = capsule.cy - ny * corr * capsule.inv_mass
         if std.f32.is_finite(ncx) && std.f32.is_finite(ncy) && std.f32.is_finite(nlx) && std.f32.is_finite(nly) {
             cx = ncx
             cy = ncy
-            link.cx = nlx
-            link.cy = nly
+            capsule.cx = nlx
+            capsule.cy = nly
         }
     }
 
-    let rvx = (cvx - comega * rcy) - (link.vx - link.omega * rly)
-    let rvy = (cvy + comega * rcx) - (link.vy + link.omega * rlx)
+    let rvx = (cvx - comega * rcy) - (capsule.vx - capsule.omega * rly)
+    let rvy = (cvy + comega * rcx) - (capsule.vy + capsule.omega * rlx)
     let vn = rvx * nx + rvy * ny
     if vn < 0.0f32 {
         let rnc = r2_cross_vv(rcx, rcy, nx, ny)
         let rnl = r2_cross_vv(rlx, rly, nx, ny)
-        let denom_n = im_sum + rnc * rnc * cii + rnl * rnl * link.inv_inertia
+        let denom_n = im_sum + rnc * rnc * cii + rnl * rnl * capsule.inv_inertia
         if denom_n > ROT2D_EPS && std.f32.is_finite(denom_n) {
-            let e = if vn < -ROT2D_BOUNCE_THRESH { std.f32.min(crest, link.restitution) } else { 0.0f32 }
+            let e = if vn < -ROT2D_BOUNCE_THRESH { std.f32.min(crest, capsule.restitution) } else { 0.0f32 }
             let jn = (-(1.0f32 + e) * vn) / denom_n
             if jn > 0.0f32 && std.f32.is_finite(jn) {
                 let tx = -ny
@@ -1119,8 +1119,8 @@ priv fn r2_solve_coin_vs_link(
                 let vt = rvx * tx + rvy * ty
                 let rtc = r2_cross_vv(rcx, rcy, tx, ty)
                 let rtl = r2_cross_vv(rlx, rly, tx, ty)
-                let denom_t = im_sum + rtc * rtc * cii + rtl * rtl * link.inv_inertia
-                let mu = std.f32.sqrt(cmu * link.friction)
+                let denom_t = im_sum + rtc * rtc * cii + rtl * rtl * capsule.inv_inertia
+                let mu = std.f32.sqrt(cmu * capsule.friction)
                 let jt = 0.0f32
                 if denom_t > ROT2D_EPS && std.f32.is_finite(denom_t) {
                     let max_f = mu * jn
@@ -1133,9 +1133,9 @@ priv fn r2_solve_coin_vs_link(
                 let ncvx = cvx + jx * cim
                 let ncvy = cvy + jy * cim
                 let ncw = comega + r2_cross_vv(rcx, rcy, jx, jy) * cii
-                let nlvx = link.vx - jx * link.inv_mass
-                let nlvy = link.vy - jy * link.inv_mass
-                let nlw = link.omega - r2_cross_vv(rlx, rly, jx, jy) * link.inv_inertia
+                let nlvx = capsule.vx - jx * capsule.inv_mass
+                let nlvy = capsule.vy - jy * capsule.inv_mass
+                let nlw = capsule.omega - r2_cross_vv(rlx, rly, jx, jy) * capsule.inv_inertia
                 if std.f32.is_finite(ncvx)
                     && std.f32.is_finite(ncvy)
                     && std.f32.is_finite(ncw)
@@ -1146,9 +1146,9 @@ priv fn r2_solve_coin_vs_link(
                     cvx = ncvx
                     cvy = ncvy
                     comega = ncw
-                    link.vx = nlvx
-                    link.vy = nlvy
-                    link.omega = nlw
+                    capsule.vx = nlvx
+                    capsule.vy = nlvy
+                    capsule.omega = nlw
                 }
             }
         }
@@ -1157,21 +1157,21 @@ priv fn r2_solve_coin_vs_link(
 }
 
 /// Applies joint angular damping ONCE per substep (outside `joint_iters`).
-priv fn r2_apply_joint_damping(mut links: Vec<LinkBody2D>, j: RevoluteJoint2D, dt: f32) {
+priv fn r2_apply_joint_damping(mut capsules: Vec<CapsuleBody2D>, j: RevoluteJoint2D, dt: f32) {
     if j.angular_damping <= 0.0f32 {
         return
     }
-    let n_links = links.len()
-    if j.link_b >= n_links || j.link_a == j.link_b {
+    let n_capsules = capsules.len()
+    if j.body_b >= n_capsules || j.body_a == j.body_b {
         return
     }
-    let has_a = j.link_a != INVALID_LINK_IDX
-    if has_a && j.link_a >= n_links {
+    let has_a = j.body_a != INVALID_BODY_IDX
+    if has_a && j.body_a >= n_capsules {
         return
     }
-    let lb = links[j.link_b]
-    let wa = if has_a { links[j.link_a].omega } else { 0.0f32 }
-    let ii_a = if has_a { links[j.link_a].inv_inertia } else { 0.0f32 }
+    let lb = capsules[j.body_b]
+    let wa = if has_a { capsules[j.body_a].omega } else { 0.0f32 }
+    let ii_a = if has_a { capsules[j.body_a].inv_inertia } else { 0.0f32 }
     let ii_sum = ii_a + lb.inv_inertia
     if ii_sum <= ROT2D_EPS || !std.f32.is_finite(ii_sum) {
         return
@@ -1186,24 +1186,24 @@ priv fn r2_apply_joint_damping(mut links: Vec<LinkBody2D>, j: RevoluteJoint2D, d
     if has_a {
         let nwa = wa - j_ang * ii_a
         if std.f32.is_finite(nwa) && std.f32.is_finite(nwb) {
-            links[j.link_a].omega = nwa
-            links[j.link_b].omega = nwb
+            capsules[j.body_a].omega = nwa
+            capsules[j.body_b].omega = nwb
         }
     } else if std.f32.is_finite(nwb) {
-        links[j.link_b].omega = nwb
+        capsules[j.body_b].omega = nwb
     }
 }
 
-priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2D) {
-    let n_links = links.len()
-    if j.link_b >= n_links || j.link_a == j.link_b {
+priv fn r2_solve_revolute_velocity(mut capsules: Vec<CapsuleBody2D>, j: RevoluteJoint2D) {
+    let n_capsules = capsules.len()
+    if j.body_b >= n_capsules || j.body_a == j.body_b {
         return
     }
-    let lb = links[j.link_b]
+    let lb = capsules[j.body_b]
     let (rbx, rby) = r2_rot_local(lb.angle, j.anchor_bx, j.anchor_by)
 
-    let has_a = j.link_a != INVALID_LINK_IDX
-    if has_a && j.link_a >= n_links {
+    let has_a = j.body_a != INVALID_BODY_IDX
+    if has_a && j.body_a >= n_capsules {
         return
     }
     let im_a = 0.0f32
@@ -1214,7 +1214,7 @@ priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
     let vay = 0.0f32
     let ang_a = 0.0f32
     if has_a {
-        let la = links[j.link_a]
+        let la = capsules[j.body_a]
         let (rx, ry) = r2_rot_local(la.angle, j.anchor_ax, j.anchor_ay)
         im_a = la.inv_mass
         ii_a = la.inv_inertia
@@ -1245,7 +1245,7 @@ priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
             let nbvy = lb.vy + jy * im_b
             let nbw = lb.omega + r2_cross_vv(rbx, rby, jx, jy) * ii_b
             if has_a {
-                let la_cur = links[j.link_a]
+                let la_cur = capsules[j.body_a]
                 let navx = la_cur.vx - jx * im_a
                 let navy = la_cur.vy - jy * im_a
                 let naw = la_cur.omega - r2_cross_vv(rax, ray, jx, jy) * ii_a
@@ -1256,9 +1256,9 @@ priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
                     && std.f32.is_finite(nbvy)
                     && std.f32.is_finite(nbw)
                 {
-                    links[j.link_a].vx = navx
-                    links[j.link_a].vy = navy
-                    links[j.link_a].omega = naw
+                    capsules[j.body_a].vx = navx
+                    capsules[j.body_a].vy = navy
+                    capsules[j.body_a].omega = naw
                     lb.vx = nbvx
                     lb.vy = nbvy
                     lb.omega = nbw
@@ -1276,7 +1276,7 @@ priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
         let rel_ang = r2_angle_diff(lb.angle, ang_a)
         let ii_sum = ii_a + ii_b
         if ii_sum > ROT2D_EPS && std.f32.is_finite(ii_sum) {
-            let wa_now = if has_a { links[j.link_a].omega } else { 0.0f32 }
+            let wa_now = if has_a { capsules[j.body_a].omega } else { 0.0f32 }
             let cur_rw = lb.omega - wa_now
             if (rel_ang < j.min_rel_angle && cur_rw < 0.0f32)
                 || (rel_ang > j.max_rel_angle && cur_rw > 0.0f32)
@@ -1287,7 +1287,7 @@ priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
                     if has_a {
                         let nwa = wa_now - j_ang * ii_a
                         if std.f32.is_finite(nwa) && std.f32.is_finite(nwb) {
-                            links[j.link_a].omega = nwa
+                            capsules[j.body_a].omega = nwa
                             lb.omega = nwb
                         }
                     } else if std.f32.is_finite(nwb) {
@@ -1297,21 +1297,21 @@ priv fn r2_solve_revolute_velocity(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
             }
         }
     }
-    links[j.link_b] = lb
+    capsules[j.body_b] = lb
 }
 
-priv fn r2_solve_revolute_position(mut links: Vec<LinkBody2D>, j: RevoluteJoint2D) {
-    let n_links = links.len()
-    if j.link_b >= n_links || j.link_a == j.link_b {
+priv fn r2_solve_revolute_position(mut capsules: Vec<CapsuleBody2D>, j: RevoluteJoint2D) {
+    let n_capsules = capsules.len()
+    if j.body_b >= n_capsules || j.body_a == j.body_b {
         return
     }
-    let lb = links[j.link_b]
+    let lb = capsules[j.body_b]
     let (rbx, rby) = r2_rot_local(lb.angle, j.anchor_bx, j.anchor_by)
     let pbx = lb.cx + rbx
     let pby = lb.cy + rby
 
-    let has_a = j.link_a != INVALID_LINK_IDX
-    if has_a && j.link_a >= n_links {
+    let has_a = j.body_a != INVALID_BODY_IDX
+    if has_a && j.body_a >= n_capsules {
         return
     }
     let im_a = 0.0f32
@@ -1322,7 +1322,7 @@ priv fn r2_solve_revolute_position(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
     let pay = j.anchor_ay
     let ang_a = 0.0f32
     if has_a {
-        let la = links[j.link_a]
+        let la = capsules[j.body_a]
         let (rx, ry) = r2_rot_local(la.angle, j.anchor_ax, j.anchor_ay)
         im_a = la.inv_mass
         ii_a = la.inv_inertia
@@ -1350,7 +1350,7 @@ priv fn r2_solve_revolute_position(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
             let nby = lb.cy + py * im_b
             let nba = r2_wrap_angle(lb.angle + r2_cross_vv(rbx, rby, px, py) * ii_b)
             if has_a {
-                let la_cur = links[j.link_a]
+                let la_cur = capsules[j.body_a]
                 let nax = la_cur.cx - px * im_a
                 let nay = la_cur.cy - py * im_a
                 let naa = r2_wrap_angle(la_cur.angle - r2_cross_vv(rax, ray, px, py) * ii_a)
@@ -1361,9 +1361,9 @@ priv fn r2_solve_revolute_position(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
                     && std.f32.is_finite(nby)
                     && std.f32.is_finite(nba)
                 {
-                    links[j.link_a].cx = nax
-                    links[j.link_a].cy = nay
-                    links[j.link_a].angle = naa
+                    capsules[j.body_a].cx = nax
+                    capsules[j.body_a].cy = nay
+                    capsules[j.body_a].angle = naa
                     ang_a = naa
                     lb.cx = nbx
                     lb.cy = nby
@@ -1391,32 +1391,32 @@ priv fn r2_solve_revolute_position(mut links: Vec<LinkBody2D>, j: RevoluteJoint2
             let d_b = ang_err * (ii_b / ii_sum)
             let d_a = -ang_err * (ii_a / ii_sum)
             if has_a {
-                links[j.link_a].angle = r2_wrap_angle(links[j.link_a].angle + d_a)
+                capsules[j.body_a].angle = r2_wrap_angle(capsules[j.body_a].angle + d_a)
             }
             lb.angle = r2_wrap_angle(lb.angle + d_b)
         }
     }
-    links[j.link_b] = lb
+    capsules[j.body_b] = lb
 }
 
-/// Advances gears, coins, articulated links, revolute joints, and walls over `dt` seconds.
-pub fn CoinCascadeWorld2D.step(
-    mut w: CoinCascadeWorld2D,
+/// Advances gears, disks, articulated links, revolute joints, and walls over `dt` seconds.
+pub fn PhysicsWorld2DRot.step(
+    mut w: PhysicsWorld2DRot,
     dt: f32,
-    cfg: CoinStepConfig,
-) -> CoinStepStats {
-    let coin_count = w.coins.len()
+    cfg: RotStepConfig2D,
+) -> RotStepStats2D {
+    let disk_count = w.disks.len()
     let gear_count = w.gears.len()
-    let link_count = w.links.len()
+    let capsule_count = w.capsules.len()
     let joint_count = w.joints.len()
-    let wall_count = w.walls.len()
+    let segment_count = w.segments.len()
     if !std.f32.is_finite(dt) || dt <= 0.0f32 {
-        return CoinStepStats {
-            coin_count,
-            active_coin_pairs: 0u64,
+        return RotStepStats2D {
+            disk_count,
+            active_disk_pairs: 0u64,
             gear_hits: 0u64,
-            link_hits: 0u64,
-            wall_hits: 0u64,
+            capsule_hits: 0u64,
+            segment_hits: 0u64,
             max_joint_error: 0.0f32,
             max_speed: 0.0f32,
         }
@@ -1427,13 +1427,13 @@ pub fn CoinCascadeWorld2D.step(
     let gy = r2_finite(cfg.gravity_y)
     let lin_damp = 1.0f32 / (1.0f32 + r2_nonneg(cfg.linear_damping) * h)
     let ang_damp = 1.0f32 / (1.0f32 + r2_nonneg(cfg.angular_damping) * h)
-    let coin_iters = if cfg.coin_iterations > 0u32 { cfg.coin_iterations } else { 1u32 }
+    let disk_iters = if cfg.disk_iterations > 0u32 { cfg.disk_iterations } else { 1u32 }
     let joint_iters = if cfg.joint_iterations > 0u32 { cfg.joint_iterations } else { 1u32 }
 
     let active_pairs = 0u64
     let gear_hits = 0u64
-    let link_hits = 0u64
-    let wall_hits = 0u64
+    let capsule_hits = 0u64
+    let segment_hits = 0u64
 
     for sub in 0u32..substeps {
         let is_last_sub = sub + 1u32 == substeps
@@ -1442,9 +1442,9 @@ pub fn CoinCascadeWorld2D.step(
             w.gears[gi].step(h)
         }
 
-        // 2. Integrate dynamic coins and links.
-        let cc = w.coins.view_of_mut()
-        for i in 0u64..coin_count {
+        // 2. Integrate dynamic disks and links.
+        let cc = w.disks.view_of_mut()
+        for i in 0u64..disk_count {
             if cc.inv_mass[i] <= 0.0f32 {
                 continue
             }
@@ -1469,8 +1469,8 @@ pub fn CoinCascadeWorld2D.step(
                 cc.angle[i] = na
             }
         }
-        for li in 0u64..link_count {
-            let l = w.links[li]
+        for li in 0u64..capsule_count {
+            let l = w.capsules[li]
             if l.inv_mass <= 0.0f32 {
                 continue
             }
@@ -1493,19 +1493,19 @@ pub fn CoinCascadeWorld2D.step(
                 l.cx = nx
                 l.cy = ny
                 l.angle = na
-                w.links[li] = l
+                w.capsules[li] = l
             }
         }
 
-        // 3. Rebuild flat CSR coin grid once per substep.
+        // 3. Rebuild flat CSR disk grid once per substep.
         r2_rebuild_grid(mut w.grid, cc.x, cc.y, cc.radius)
 
-        // 4. Solve coin-coin collisions via 5-cell forward half-stencil.
+        // 4. Solve disk-disk collisions via 5-cell forward half-stencil.
         if w.grid.cols > 0u32 && w.grid.rows > 0u32 {
             let cols = w.grid.cols
             let rows = w.grid.rows
             let cols64 = cols.to_u64()
-            for ci in 0u32..coin_iters {
+            for ci in 0u32..disk_iters {
                 let count_pairs = is_last_sub && ci == 0u32
                 for cy in 0u32..rows {
                     for cx in 0u32..cols {
@@ -1529,7 +1529,7 @@ pub fn CoinCascadeWorld2D.step(
                                 let bvx = cc.vx[ib]
                                 let bvy = cc.vy[ib]
                                 let bw = cc.omega[ib]
-                                if r2_resolve_coin_pair(
+                                if r2_resolve_disk_pair(
                                     mut ax, mut ay, mut avx, mut avy, mut aw,
                                     cc.radius[ia], cc.inv_mass[ia], cc.inv_inertia[ia], cc.restitution[ia], cc.friction[ia],
                                     mut bx, mut by, mut bvx, mut bvy, mut bw,
@@ -1589,7 +1589,7 @@ pub fn CoinCascadeWorld2D.step(
                                     let bvx = cc.vx[ib]
                                     let bvy = cc.vy[ib]
                                     let bw = cc.omega[ib]
-                                    if r2_resolve_coin_pair(
+                                    if r2_resolve_disk_pair(
                                         mut ax, mut ay, mut avx, mut avy, mut aw,
                                         cc.radius[ia], cc.inv_mass[ia], cc.inv_inertia[ia], cc.restitution[ia], cc.friction[ia],
                                         mut bx, mut by, mut bvx, mut bvy, mut bw,
@@ -1617,8 +1617,8 @@ pub fn CoinCascadeWorld2D.step(
             }
         }
 
-        // 5. Solve coin-vs-gear, coin-vs-link, coin-vs-wall, and physical floor/side boundaries.
-        for i in 0u64..coin_count {
+        // 5. Solve disk-vs-gear, disk-vs-link, disk-vs-wall, and physical floor/side boundaries.
+        for i in 0u64..disk_count {
             let cim = cc.inv_mass[i]
             if cim <= 0.0f32 {
                 continue
@@ -1637,7 +1637,7 @@ pub fn CoinCascadeWorld2D.step(
             let cmu = cc.friction[i]
 
             for gi in 0u64..gear_count {
-                if r2_solve_coin_vs_gear(
+                if r2_solve_disk_vs_gear(
                     mut cx, mut cy, mut cvx, mut cvy, mut comega,
                     cr, cim, cii, crest, cmu,
                     w.gears[gi],
@@ -1645,30 +1645,30 @@ pub fn CoinCascadeWorld2D.step(
                     gear_hits = gear_hits + 1u64
                 }
             }
-            for li in 0u64..link_count {
-                let l_cur = w.links[li]
-                if r2_solve_coin_vs_link(
+            for li in 0u64..capsule_count {
+                let l_cur = w.capsules[li]
+                if r2_solve_disk_vs_capsule(
                     mut cx, mut cy, mut cvx, mut cvy, mut comega,
                     cr, cim, cii, crest, cmu,
                     mut l_cur,
                 ) {
-                    w.links[li] = l_cur
-                    link_hits = link_hits + 1u64
+                    w.capsules[li] = l_cur
+                    capsule_hits = capsule_hits + 1u64
                 }
             }
-            for wi in 0u64..wall_count {
-                if r2_solve_coin_vs_wall(
+            for wi in 0u64..segment_count {
+                if r2_solve_disk_vs_segment(
                     mut cx, mut cy, mut cvx, mut cvy, mut comega,
                     cr, cim, cii, crest, cmu,
-                    w.walls[wi],
+                    w.segments[wi],
                 ) {
-                    wall_hits = wall_hits + 1u64
+                    segment_hits = segment_hits + 1u64
                 }
             }
             // Floor via physical Coulomb impulse (respects cmu == 0 frictionless sliding).
             let floor_pen = (cfg.floor_y + cr) - cy
             if floor_pen > 0.0f32 {
-                let _ = r2_resolve_coin_vs_kinematic(
+                let _ = r2_resolve_disk_vs_kinematic(
                     mut cx, mut cy, mut cvx, mut cvy, mut comega, cim, cii,
                     0.0f32, 1.0f32, floor_pen, cx, cfg.floor_y, 0.0f32, 0.0f32, crest, cmu,
                 )
@@ -1680,7 +1680,7 @@ pub fn CoinCascadeWorld2D.step(
             if cfg.bounds_half_x > cr {
                 let left_pen = (-cfg.bounds_half_x + cr) - cx
                 if left_pen > 0.0f32 {
-                    let _ = r2_resolve_coin_vs_kinematic(
+                    let _ = r2_resolve_disk_vs_kinematic(
                         mut cx, mut cy, mut cvx, mut cvy, mut comega, cim, cii,
                         1.0f32, 0.0f32, left_pen, -cfg.bounds_half_x, cy, 0.0f32, 0.0f32, crest, cmu,
                     )
@@ -1690,7 +1690,7 @@ pub fn CoinCascadeWorld2D.step(
                 } else {
                     let right_pen = cx - (cfg.bounds_half_x - cr)
                     if right_pen > 0.0f32 {
-                        let _ = r2_resolve_coin_vs_kinematic(
+                        let _ = r2_resolve_disk_vs_kinematic(
                             mut cx, mut cy, mut cvx, mut cvy, mut comega, cim, cii,
                             -1.0f32, 0.0f32, right_pen, cfg.bounds_half_x, cy, 0.0f32, 0.0f32, crest, cmu,
                         )
@@ -1709,17 +1709,17 @@ pub fn CoinCascadeWorld2D.step(
 
         // 6. Apply joint angular damping ONCE per substep (iteration-count invariant).
         for ji in 0u64..joint_count {
-            r2_apply_joint_damping(mut w.links, w.joints[ji], h)
+            r2_apply_joint_damping(mut w.capsules, w.joints[ji], h)
         }
         // 7. Iterated 2D revolute pin joints (velocity then position projection).
         for _ in 0u32..joint_iters {
             for ji in 0u64..joint_count {
-                r2_solve_revolute_velocity(mut w.links, w.joints[ji])
+                r2_solve_revolute_velocity(mut w.capsules, w.joints[ji])
             }
         }
         for _ in 0u32..joint_iters {
             for ji in 0u64..joint_count {
-                r2_solve_revolute_position(mut w.links, w.joints[ji])
+                r2_solve_revolute_position(mut w.capsules, w.joints[ji])
             }
         }
     }
@@ -1732,20 +1732,20 @@ pub fn CoinCascadeWorld2D.step(
         }
     }
     let max_speed_sq = 0.0f32
-    let cv = w.coins.view_of()
-    for i in 0u64..coin_count {
+    let cv = w.disks.view_of()
+    for i in 0u64..disk_count {
         let sp2 = cv.vx[i] * cv.vx[i] + cv.vy[i] * cv.vy[i]
         if std.f32.is_finite(sp2) && sp2 > max_speed_sq {
             max_speed_sq = sp2
         }
     }
 
-    CoinStepStats {
-        coin_count,
-        active_coin_pairs: active_pairs,
+    RotStepStats2D {
+        disk_count,
+        active_disk_pairs: active_pairs,
         gear_hits,
-        link_hits,
-        wall_hits,
+        capsule_hits,
+        segment_hits,
         max_joint_error,
         max_speed: std.f32.sqrt(max_speed_sq),
     }

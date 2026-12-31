@@ -1,91 +1,91 @@
 namespace vein_physics
 
-test "coin spins on oblique motorized gear tooth hit with expected sign" {
-    let w = CoinCascadeWorld2D.new()
-    // CCW rotating gear (+motor_omega) hits the right side of a falling coin -> lifts & spins CW (negative omega).
+test "disk spins on oblique motorized gear tooth hit with expected sign" {
+    let w = PhysicsWorld2DRot.new()
+    // CCW rotating gear (+motor_omega) hits the right side of a falling disk -> lifts & spins CW (negative omega).
     let _ = w.add_gear(Gear2D.new(0.0f32, 0.0f32, 1.0f32, 0.55f32, 0.16f32, 12u32, 4.0f32))
-    let _ = w.add_coin(CoinBody2D.dynamic(1.35f32, 1.75f32, 0.25f32, 1.0f32, 0.35f32, 0.6f32, 1u32))
+    let _ = w.add_disk(DiskBody2D.dynamic(1.35f32, 1.75f32, 0.25f32, 1.0f32, 0.35f32, 0.6f32, 1u32))
 
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     let total_gear_hits = 0u64
     let first_nonzero_omega = 0.0f32
     for _ in 0..60 {
         let stats = w.step(1.0f32 / 60.0f32, cfg)
         total_gear_hits = total_gear_hits + stats.gear_hits
-        let om = w.coins.view_of().omega[0]
+        let om = w.disks.view_of().omega[0]
         if first_nonzero_omega == 0.0f32 && std.f32.abs(om) > 1.0e-3f32 {
             first_nonzero_omega = om
         }
     }
-    let cv = w.coins.view_of()
+    let cv = w.disks.view_of()
     assert total_gear_hits > 0u64
     assert first_nonzero_omega != 0.0f32
     assert std.f32.is_finite(cv.x[0]) && std.f32.is_finite(cv.y[0])
     assert std.f32.is_finite(cv.angle[0]) && std.f32.is_finite(cv.omega[0])
 }
 
-test "frictionless floor lets coin slide without snapping spin" {
-    let w = CoinCascadeWorld2D.new()
-    let c = CoinBody2D.dynamic(0.0f32, 0.2f32, 0.2f32, 1.0f32, 0.0f32, 0.0f32, 0u32)
+test "frictionless floor lets disk slide without snapping spin" {
+    let w = PhysicsWorld2DRot.new()
+    let c = DiskBody2D.dynamic(0.0f32, 0.2f32, 0.2f32, 1.0f32, 0.0f32, 0.0f32, 0u32)
     c.vx = 5.0f32
-    let _ = w.add_coin(c)
+    let _ = w.add_disk(c)
 
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     cfg.floor_y = 0.0f32
     cfg.linear_damping = 0.0f32
     cfg.angular_damping = 0.0f32
     for _ in 0..15 {
         let _ = w.step(1.0f32 / 60.0f32, cfg)
     }
-    let cv = w.coins.view_of()
+    let cv = w.disks.view_of()
     assert cv.omega[0] == 0.0f32
     assert cv.vx[0] > 4.9f32
 }
 
 test "revolute joint with_limits clamps relative angle and ignores self-joint" {
-    let w = CoinCascadeWorld2D.new()
-    let l0 = w.add_link(LinkBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.8f32, 0.12f32, 1.0f32, 0.1f32, 0.3f32))
+    let w = PhysicsWorld2DRot.new()
+    let l0 = w.add_capsule(CapsuleBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.8f32, 0.12f32, 1.0f32, 0.1f32, 0.3f32))
     let limited = RevoluteJoint2D.world_pin(0.0f32, 0.8f32, l0, -0.8f32, 0.0f32, 0.2f32)
         .with_limits(-0.5f32, 0.5f32)
     let _ = w.add_joint(limited)
     // Self-joint must be safely ignored.
-    let _ = w.add_joint(RevoluteJoint2D.between_links(l0, 0.0f32, 0.0f32, l0, 0.1f32, 0.0f32, 0.5f32))
-    w.links[0].omega = 12.0f32
+    let _ = w.add_joint(RevoluteJoint2D.between_bodies(l0, 0.0f32, 0.0f32, l0, 0.1f32, 0.0f32, 0.5f32))
+    w.capsules[0].omega = 12.0f32
 
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     cfg.gravity_y = 0.0f32
     for _ in 0..40 {
         let _ = w.step(1.0f32 / 60.0f32, cfg)
     }
-    let rel = r2_angle_diff(w.links[0].angle, 0.0f32)
+    let rel = r2_angle_diff(w.capsules[0].angle, 0.0f32)
     assert rel >= -0.52f32 && rel <= 0.52f32
     assert w.joint_anchor_error(1u64) == 0.0f32
 }
 
-test "coin-coin oblique rotational collision conserves linear momentum and induces spin" {
-    let w = CoinCascadeWorld2D.new()
-    let a = CoinBody2D.dynamic(0.0f32, 0.0f32, 0.5f32, 2.0f32, 0.5f32, 0.6f32, 0u32)
+test "disk-disk oblique rotational collision conserves linear momentum and induces spin" {
+    let w = PhysicsWorld2DRot.new()
+    let a = DiskBody2D.dynamic(0.0f32, 0.0f32, 0.5f32, 2.0f32, 0.5f32, 0.6f32, 0u32)
     a.vx = 4.0f32
     a.vy = 2.0f32
-    let b = CoinBody2D.dynamic(0.9f32, 0.0f32, 0.5f32, 1.0f32, 0.5f32, 0.6f32, 1u32)
+    let b = DiskBody2D.dynamic(0.9f32, 0.0f32, 0.5f32, 1.0f32, 0.5f32, 0.6f32, 1u32)
     b.vx = -2.0f32
     b.vy = -1.0f32
-    let _ = w.add_coin(a)
-    let _ = w.add_coin(b)
+    let _ = w.add_disk(a)
+    let _ = w.add_disk(b)
 
     let px0 = 2.0f32 * 4.0f32 + 1.0f32 * (-2.0f32)
     let py0 = 2.0f32 * 2.0f32 + 1.0f32 * (-1.0f32)
 
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     cfg.gravity_y = 0.0f32
     cfg.linear_damping = 0.0f32
     cfg.angular_damping = 0.0f32
     cfg.substeps = 1u32
-    cfg.coin_iterations = 1u32
+    cfg.disk_iterations = 1u32
     let stats = w.step(1.0f32 / 60.0f32, cfg)
-    assert stats.active_coin_pairs == 1u64
+    assert stats.active_disk_pairs == 1u64
 
-    let cv = w.coins.view_of()
+    let cv = w.disks.view_of()
     let px1 = 2.0f32 * cv.vx[0] + 1.0f32 * cv.vx[1]
     let py1 = 2.0f32 * cv.vy[0] + 1.0f32 * cv.vy[1]
     assert std.f32.abs(px1 - px0) < 1.0e-4f32
@@ -94,63 +94,63 @@ test "coin-coin oblique rotational collision conserves linear momentum and induc
     assert std.f32.abs(cv.omega[1]) > 0.1f32
 }
 
-test "3-link articulated chain keeps pin-joint error below 1e-2 under heavy coin impact" {
-    let w = CoinCascadeWorld2D.new()
+test "3-link articulated chain keeps pin-joint error below 1e-2 under heavy disk impact" {
+    let w = PhysicsWorld2DRot.new()
     let hl = 0.8f32
     let r = 0.14f32
-    let l0 = w.add_link(LinkBody2D.dynamic(0.0f32, 2.0f32, -1.57079633f32, hl, r, 1.2f32, 0.2f32, 0.4f32))
-    let l1 = w.add_link(LinkBody2D.dynamic(0.0f32, 0.4f32, -1.57079633f32, hl, r, 1.0f32, 0.2f32, 0.4f32))
-    let l2 = w.add_link(LinkBody2D.dynamic(0.0f32, -1.2f32, -1.57079633f32, hl, r, 0.8f32, 0.2f32, 0.4f32))
+    let l0 = w.add_capsule(CapsuleBody2D.dynamic(0.0f32, 2.0f32, -1.57079633f32, hl, r, 1.2f32, 0.2f32, 0.4f32))
+    let l1 = w.add_capsule(CapsuleBody2D.dynamic(0.0f32, 0.4f32, -1.57079633f32, hl, r, 1.0f32, 0.2f32, 0.4f32))
+    let l2 = w.add_capsule(CapsuleBody2D.dynamic(0.0f32, -1.2f32, -1.57079633f32, hl, r, 0.8f32, 0.2f32, 0.4f32))
 
     let _ = w.add_joint(RevoluteJoint2D.world_pin(0.0f32, 2.8f32, l0, -hl, 0.0f32, 0.35f32))
-    let _ = w.add_joint(RevoluteJoint2D.between_links(l0, hl, 0.0f32, l1, -hl, 0.0f32, 0.25f32))
-    let _ = w.add_joint(RevoluteJoint2D.between_links(l1, hl, 0.0f32, l2, -hl, 0.0f32, 0.2f32))
+    let _ = w.add_joint(RevoluteJoint2D.between_bodies(l0, hl, 0.0f32, l1, -hl, 0.0f32, 0.25f32))
+    let _ = w.add_joint(RevoluteJoint2D.between_bodies(l1, hl, 0.0f32, l2, -hl, 0.0f32, 0.2f32))
 
     for i in 0..24 {
         let row = (i / 4).to_f32()
         let col = (i % 4).to_f32()
-        let c = CoinBody2D.dynamic(-1.6f32 + col * 0.42f32, 1.2f32 + row * 0.55f32, 0.2f32, 2.5f32, 0.3f32, 0.4f32, 2u32)
+        let c = DiskBody2D.dynamic(-1.6f32 + col * 0.42f32, 1.2f32 + row * 0.55f32, 0.2f32, 2.5f32, 0.3f32, 0.4f32, 2u32)
         c.vx = 4.5f32
-        let _ = w.add_coin(c)
+        let _ = w.add_disk(c)
     }
 
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     cfg.joint_iterations = 18u32
-    let total_link_hits = 0u64
+    let total_capsule_hits = 0u64
     let worst_joint_err = 0.0f32
     for _ in 0..90 {
         let stats = w.step(1.0f32 / 60.0f32, cfg)
-        total_link_hits = total_link_hits + stats.link_hits
+        total_capsule_hits = total_capsule_hits + stats.capsule_hits
         if stats.max_joint_error > worst_joint_err {
             worst_joint_err = stats.max_joint_error
         }
     }
 
-    assert total_link_hits > 0u64
+    assert total_capsule_hits > 0u64
     assert worst_joint_err < 1.0e-2f32
-    assert std.f32.abs(w.links[2].cx) > 0.05f32
+    assert std.f32.abs(w.capsules[2].cx) > 0.05f32
     for li in 0u64..3u64 {
-        assert std.f32.is_finite(w.links[li].cx) && std.f32.is_finite(w.links[li].cy)
-        assert std.f32.is_finite(w.links[li].angle) && std.f32.is_finite(w.links[li].omega)
+        assert std.f32.is_finite(w.capsules[li].cx) && std.f32.is_finite(w.capsules[li].cy)
+        assert std.f32.is_finite(w.capsules[li].angle) && std.f32.is_finite(w.capsules[li].omega)
     }
 }
 
-test "coins stack stably inside walled bin and handle NaN coin 0 and static disk" {
-    let w = CoinCascadeWorld2D.new()
-    let _ = w.add_wall(WallSeg2D.new(-2.2f32, 2.0f32, -2.0f32, -2.0f32, 0.15f32, 0.15f32, 0.4f32))
-    let _ = w.add_wall(WallSeg2D.new(2.2f32, 2.0f32, 2.0f32, -2.0f32, 0.15f32, 0.15f32, 0.4f32))
-    let _ = w.add_wall(WallSeg2D.new(-2.0f32, -2.0f32, 2.0f32, -2.0f32, 0.15f32, 0.1f32, 0.5f32))
+test "disks stack stably inside walled bin and handle NaN disk 0 and static disk" {
+    let w = PhysicsWorld2DRot.new()
+    let _ = w.add_segment(SegmentCollider2D.new(-2.2f32, 2.0f32, -2.0f32, -2.0f32, 0.15f32, 0.15f32, 0.4f32))
+    let _ = w.add_segment(SegmentCollider2D.new(2.2f32, 2.0f32, 2.0f32, -2.0f32, 0.15f32, 0.15f32, 0.4f32))
+    let _ = w.add_segment(SegmentCollider2D.new(-2.0f32, -2.0f32, 2.0f32, -2.0f32, 0.15f32, 0.1f32, 0.5f32))
 
-    // Seed coin 0 with NaN x to verify grid bounding-box skips non-finite coins.
-    let bad = CoinBody2D.dynamic(0.0f32, 0.0f32, 0.18f32, 1.0f32, 0.15f32, 0.45f32, 0u32)
+    // Seed disk 0 with NaN x to verify grid bounding-box skips non-finite disks.
+    let bad = DiskBody2D.dynamic(0.0f32, 0.0f32, 0.18f32, 1.0f32, 0.15f32, 0.45f32, 0u32)
     bad.x = std.f32.NAN
-    let _ = w.add_coin(bad)
-    let _ = w.add_coin(CoinBody2D.static_disk(0.0f32, -0.5f32, 0.35f32, 0.3f32, 0.4f32, 9u32))
+    let _ = w.add_disk(bad)
+    let _ = w.add_disk(DiskBody2D.static_disk(0.0f32, -0.5f32, 0.35f32, 0.3f32, 0.4f32, 9u32))
 
     for i in 0..80 {
         let col = (i % 8).to_f32()
         let row = (i / 8).to_f32()
-        let _ = w.add_coin(CoinBody2D.dynamic(
+        let _ = w.add_disk(DiskBody2D.dynamic(
             -1.4f32 + col * 0.40f32,
             -1.5f32 + row * 0.42f32,
             0.18f32,
@@ -161,14 +161,14 @@ test "coins stack stably inside walled bin and handle NaN coin 0 and static disk
         ))
     }
 
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     cfg.floor_y = -4.0f32
     for _ in 0..90 {
         let stats = w.step(1.0f32 / 60.0f32, cfg)
         assert std.f32.is_finite(stats.max_speed)
     }
 
-    let cv = w.coins.view_of()
+    let cv = w.disks.view_of()
     // Static bumper must never move.
     assert cv.x[1] == 0.0f32 && cv.y[1] == -0.5f32
     for i in 2u64..82u64 {
@@ -179,17 +179,17 @@ test "coins stack stably inside walled bin and handle NaN coin 0 and static disk
     }
 }
 
-test "property: rigid2d_rot step keeps coins finite inside bounds and guards invalid dt" (seed: u64, mut random: std.Tape) {
+test "property: rigid2d_rot step keeps disks finite inside bounds and guards invalid dt" (seed: u64, mut random: std.Tape) {
     let count = random.uint_span(4, 24)
-    let w = CoinCascadeWorld2D.new()
+    let w = PhysicsWorld2DRot.new()
     let _ = w.add_gear(Gear2D.new(0.0f32, 0.0f32, 0.8f32, 0.35f32, 0.12f32, 6u32, 3.0f32))
     for i in 0u64..count {
         let x = random.int_span(-40, 40).to_f32() * 0.1f32
         let y = random.int_span(10, 60).to_f32() * 0.1f32
         let r = random.uint_span(12, 24).to_f32() * 0.01f32
-        let _ = w.add_coin(CoinBody2D.dynamic(x, y, r, 1.0f32, 0.25f32, 0.4f32, (i % 4u64).to_u32()))
+        let _ = w.add_disk(DiskBody2D.dynamic(x, y, r, 1.0f32, 0.25f32, 0.4f32, (i % 4u64).to_u32()))
     }
-    let cfg = CoinStepConfig.default_config()
+    let cfg = RotStepConfig2D.default_config()
     cfg.floor_y = -4.0f32
     cfg.bounds_half_x = 6.0f32
     assert w.step(0.0f32, cfg).max_speed == 0.0f32
@@ -199,7 +199,7 @@ test "property: rigid2d_rot step keeps coins finite inside bounds and guards inv
         let stats = w.step(1.0f32 / 60.0f32, cfg)
         assert std.f32.is_finite(stats.max_speed)
     }
-    let cv = w.coins.view_of()
+    let cv = w.disks.view_of()
     for i in 0u64..count {
         assert std.f32.is_finite(cv.x[i]) && std.f32.is_finite(cv.y[i])
         assert std.f32.is_finite(cv.angle[i]) && std.f32.is_finite(cv.omega[i])

@@ -9,9 +9,9 @@ priv const SPHERE_ADDED_MASS_COEFF: f32 = 0.5f32
 /// Epsilon guarding degenerate distances and divisions.
 priv const OCEAN_PHYS_EPS: f32 = 1.0e-9f32
 
-/// Canonical physical ball materials spanning hollow plastic through iron.
+/// Canonical buoyant spherical body materials spanning hollow plastic through iron.
 @derive(Copy, Eq, Show)
-pub enum OceanBallMaterial {
+pub enum FluidMaterial {
     HollowPlastic,
     Cork,
     Pine,
@@ -24,9 +24,9 @@ pub enum OceanBallMaterial {
     Iron,
 }
 
-/// Physical parameters associated with an `OceanBallMaterial`.
+/// Physical parameters associated with an `FluidMaterial`.
 @derive(Copy, Show)
-pub struct OceanMaterialProps {
+pub struct FluidMaterialProps {
     pub density: f32,
     pub restitution: f32,
     pub friction: f32,
@@ -34,9 +34,9 @@ pub struct OceanMaterialProps {
     pub mat_id: u32,
 }
 
-/// Hot dynamic kinematic state per ball stored in Structure-of-Arrays layout.
+/// Hot dynamic kinematic state per body stored in Structure-of-Arrays layout.
 @derive(Copy, std.SoA, Show)
-pub struct OceanBallHot {
+pub struct BuoyantBodyHot {
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -48,9 +48,9 @@ pub struct OceanBallHot {
     pub submerged_frac: f32,
 }
 
-/// Cold read-only static material/geometry state per ball stored in Structure-of-Arrays layout.
+/// Cold read-only static material/geometry state per body stored in Structure-of-Arrays layout.
 @derive(Copy, std.SoA, Show)
-pub struct OceanBallCold {
+pub struct BuoyantBodyCold {
     pub radius: f32,
     pub v_full: f32,
     pub m_dry: f32,
@@ -62,9 +62,9 @@ pub struct OceanBallCold {
     pub mat_id: u32,
 }
 
-/// Tuning parameters for the ocean buoyancy and ball-ball collision simulation.
+/// Tuning parameters for the ocean buoyancy and body-body collision simulation.
 @derive(Copy, Show)
-pub struct OceanBallConfig {
+pub struct BuoyancyConfig {
     pub arena_half_extent: f32,
     pub seabed_y: f32,
     pub seawater_density: f32,
@@ -78,10 +78,10 @@ pub struct OceanBallConfig {
     pub restitution_thresh: f32,
 }
 
-/// Diagnostics returned by each `OceanBallWorld.step` call.
+/// Diagnostics returned by each `BuoyancyWorld3D.step` call.
 @derive(Copy, Show)
-pub struct OceanStepStats {
-    pub ball_count: u64,
+pub struct BuoyancyStepStats {
+    pub body_count: u64,
     pub substeps: u32,
     pub active_contacts: u64,
     pub peak_accel_g: f32,
@@ -90,38 +90,38 @@ pub struct OceanStepStats {
     pub grid_rows: u32,
 }
 
-/// High-count multi-material floating-ball simulation backed by hot/cold `SoA` tables,
+/// High-count multi-material buoyant-body simulation backed by hot/cold `SoA` tables,
 /// reusable `XzCsrGrid` broadphase, and lock-free `std.tasks` parallel wave/buoyancy stepping.
-pub struct OceanBallWorld {
-    pub hot: OceanBallHot.SoA,
-    pub cold: OceanBallCold.SoA,
+pub struct BuoyancyWorld3D {
+    pub hot: BuoyantBodyHot.SoA,
+    pub cold: BuoyantBodyCold.SoA,
     pub sim_time: f32,
     priv grid: XzCsrGrid,
     priv pairs: Vec<(u64, u64)>,
-    priv hot_pack: Vec<OceanBallHot>,
+    priv hot_pack: Vec<BuoyantBodyHot>,
     priv max_radius: f32,
     priv min_radius: f32,
     priv min_density: f32,
 }
 
 /// Returns the canonical physical properties for `mat`.
-pub fn ocean_material_props(mat: OceanBallMaterial) -> OceanMaterialProps {
+pub fn fluid_material_props(mat: FluidMaterial) -> FluidMaterialProps {
     match mat {
-        .HollowPlastic => OceanMaterialProps { density: 50.0f32, restitution: 0.72f32, friction: 0.35f32, drag_cd: 0.47f32, mat_id: 0u32 },
-        .Cork => OceanMaterialProps { density: 240.0f32, restitution: 0.45f32, friction: 0.60f32, drag_cd: 0.50f32, mat_id: 1u32 },
-        .Pine => OceanMaterialProps { density: 520.0f32, restitution: 0.35f32, friction: 0.55f32, drag_cd: 0.50f32, mat_id: 2u32 },
-        .Oak => OceanMaterialProps { density: 750.0f32, restitution: 0.30f32, friction: 0.55f32, drag_cd: 0.50f32, mat_id: 3u32 },
-        .Ice => OceanMaterialProps { density: 917.0f32, restitution: 0.25f32, friction: 0.08f32, drag_cd: 0.47f32, mat_id: 4u32 },
-        .Rubber => OceanMaterialProps { density: 1150.0f32, restitution: 0.82f32, friction: 0.85f32, drag_cd: 0.48f32, mat_id: 5u32 },
-        .Glass => OceanMaterialProps { density: 2500.0f32, restitution: 0.55f32, friction: 0.25f32, drag_cd: 0.45f32, mat_id: 6u32 },
-        .Aluminum => OceanMaterialProps { density: 2700.0f32, restitution: 0.50f32, friction: 0.35f32, drag_cd: 0.47f32, mat_id: 7u32 },
-        .Steel => OceanMaterialProps { density: 7850.0f32, restitution: 0.42f32, friction: 0.30f32, drag_cd: 0.47f32, mat_id: 8u32 },
-        .Iron => OceanMaterialProps { density: 7870.0f32, restitution: 0.35f32, friction: 0.40f32, drag_cd: 0.47f32, mat_id: 9u32 },
+        .HollowPlastic => FluidMaterialProps { density: 50.0f32, restitution: 0.72f32, friction: 0.35f32, drag_cd: 0.47f32, mat_id: 0u32 },
+        .Cork => FluidMaterialProps { density: 240.0f32, restitution: 0.45f32, friction: 0.60f32, drag_cd: 0.50f32, mat_id: 1u32 },
+        .Pine => FluidMaterialProps { density: 520.0f32, restitution: 0.35f32, friction: 0.55f32, drag_cd: 0.50f32, mat_id: 2u32 },
+        .Oak => FluidMaterialProps { density: 750.0f32, restitution: 0.30f32, friction: 0.55f32, drag_cd: 0.50f32, mat_id: 3u32 },
+        .Ice => FluidMaterialProps { density: 917.0f32, restitution: 0.25f32, friction: 0.08f32, drag_cd: 0.47f32, mat_id: 4u32 },
+        .Rubber => FluidMaterialProps { density: 1150.0f32, restitution: 0.82f32, friction: 0.85f32, drag_cd: 0.48f32, mat_id: 5u32 },
+        .Glass => FluidMaterialProps { density: 2500.0f32, restitution: 0.55f32, friction: 0.25f32, drag_cd: 0.45f32, mat_id: 6u32 },
+        .Aluminum => FluidMaterialProps { density: 2700.0f32, restitution: 0.50f32, friction: 0.35f32, drag_cd: 0.47f32, mat_id: 7u32 },
+        .Steel => FluidMaterialProps { density: 7850.0f32, restitution: 0.42f32, friction: 0.30f32, drag_cd: 0.47f32, mat_id: 8u32 },
+        .Iron => FluidMaterialProps { density: 7870.0f32, restitution: 0.35f32, friction: 0.40f32, drag_cd: 0.47f32, mat_id: 9u32 },
     }
 }
 
-/// Maps a material ID (`0..=9`) back to `OceanBallMaterial` (defaults to `.Cork` out of range).
-pub fn ocean_material_from_id(mat_id: u32) -> OceanBallMaterial {
+/// Maps a material ID (`0..=9`) back to `FluidMaterial` (defaults to `.Cork` out of range).
+pub fn fluid_material_from_id(mat_id: u32) -> FluidMaterial {
     match mat_id {
         0u32 => .HollowPlastic,
         1u32 => .Cork,
@@ -138,8 +138,8 @@ pub fn ocean_material_from_id(mat_id: u32) -> OceanBallMaterial {
 }
 
 /// Returns default simulation parameters suitable for mixed-material surface & seabed scenes.
-pub fn OceanBallConfig.default_config() -> OceanBallConfig {
-    OceanBallConfig {
+pub fn BuoyancyConfig.default_config() -> BuoyancyConfig {
+    BuoyancyConfig {
         arena_half_extent: 20.0f32,
         seabed_y: -8.0f32,
         seawater_density: RHO_SEAWATER,
@@ -191,50 +191,50 @@ pub fn spherical_cap_area(r: f32, depth_h: f32) -> f32 {
     }
 }
 
-/// Creates an empty `OceanBallWorld`.
-pub fn OceanBallWorld.new() -> OceanBallWorld {
-    OceanBallWorld {
-        hot: OceanBallHot.SoA.new(),
-        cold: OceanBallCold.SoA.new(),
+/// Creates an empty `BuoyancyWorld3D`.
+pub fn BuoyancyWorld3D.new() -> BuoyancyWorld3D {
+    BuoyancyWorld3D {
+        hot: BuoyantBodyHot.SoA.new(),
+        cold: BuoyantBodyCold.SoA.new(),
         sim_time: 0.0f32,
         grid: XzCsrGrid.new(),
         pairs: Vec.new<(u64, u64)>(),
-        hot_pack: Vec.new<OceanBallHot>(),
+        hot_pack: Vec.new<BuoyantBodyHot>(),
         max_radius: 0.0f32,
         min_radius: 0.0f32,
         min_density: 0.0f32,
     }
 }
 
-/// Creates an empty `OceanBallWorld` preallocated for `capacity` balls.
-pub fn OceanBallWorld.with_capacity(capacity: u64) -> OceanBallWorld {
-    OceanBallWorld {
-        hot: OceanBallHot.SoA.with_capacity(capacity),
-        cold: OceanBallCold.SoA.with_capacity(capacity),
+/// Creates an empty `BuoyancyWorld3D` preallocated for `capacity` bodies.
+pub fn BuoyancyWorld3D.with_capacity(capacity: u64) -> BuoyancyWorld3D {
+    BuoyancyWorld3D {
+        hot: BuoyantBodyHot.SoA.with_capacity(capacity),
+        cold: BuoyantBodyCold.SoA.with_capacity(capacity),
         sim_time: 0.0f32,
         grid: XzCsrGrid.with_capacity(capacity, 4096u64),
         pairs: Vec.with_capacity<(u64, u64)>(capacity * 2u64),
-        hot_pack: Vec.with_capacity<OceanBallHot>(capacity),
+        hot_pack: Vec.with_capacity<BuoyantBodyHot>(capacity),
         max_radius: 0.0f32,
         min_radius: 0.0f32,
         min_density: 0.0f32,
     }
 }
 
-/// Returns the number of simulated balls.
-pub fn OceanBallWorld.ball_count(world: OceanBallWorld) -> u64 {
+/// Returns the number of simulated buoyant bodies.
+pub fn BuoyancyWorld3D.body_count(world: BuoyancyWorld3D) -> u64 {
     world.hot.len()
 }
 
-/// Adds a ball with explicit `OceanMaterialProps` and returns its stable dense index.
+/// Adds a buoyant spherical body with explicit `FluidMaterialProps` and returns its stable dense index.
 ///
 /// Sanitizes `radius <= 1e-3` (or non-finite) to `0.1` and `density < 1.0` (or non-finite) to `1.0`.
-pub fn OceanBallWorld.add_ball_props(
-    mut world: OceanBallWorld,
+pub fn BuoyancyWorld3D.add_body_props(
+    mut world: BuoyancyWorld3D,
     pos: vein_math.Vec3,
     vel: vein_math.Vec3,
     radius: f32,
-    props: OceanMaterialProps,
+    props: FluidMaterialProps,
 ) -> u64 {
     let r = if std.f32.is_finite(radius) && radius > 1.0e-3f32 { radius } else { 0.1f32 }
     let rho = if std.f32.is_finite(props.density) && props.density > 1.0f32 { props.density } else { 1.0f32 }
@@ -246,7 +246,7 @@ pub fn OceanBallWorld.add_ball_props(
     let pz = ob_clean(pos.z)
     let idx = world.hot.len()
 
-    world.hot.push(OceanBallHot {
+    world.hot.push(BuoyantBodyHot {
         x: px,
         y: py,
         z: pz,
@@ -257,7 +257,7 @@ pub fn OceanBallWorld.add_ball_props(
         hint_z0: pz,
         submerged_frac: 0.0f32,
     })
-    world.cold.push(OceanBallCold {
+    world.cold.push(BuoyantBodyCold {
         radius: r,
         v_full: vol,
         m_dry,
@@ -281,15 +281,15 @@ pub fn OceanBallWorld.add_ball_props(
     idx
 }
 
-/// Adds a ball using a canonical `OceanBallMaterial` preset and returns its dense index.
-pub fn OceanBallWorld.add_ball(
-    mut world: OceanBallWorld,
+/// Adds a buoyant spherical body using a canonical `FluidMaterial` preset and returns its dense index.
+pub fn BuoyancyWorld3D.add_body(
+    mut world: BuoyancyWorld3D,
     pos: vein_math.Vec3,
     vel: vein_math.Vec3,
     radius: f32,
-    mat: OceanBallMaterial,
+    mat: FluidMaterial,
 ) -> u64 {
-    world.add_ball_props(pos, vel, radius, ocean_material_props(mat))
+    world.add_body_props(pos, vel, radius, fluid_material_props(mat))
 }
 
 priv fn ob_effective_workers(worker_count: u32) -> u32 needs { std.tasks.Tasks } {
@@ -308,7 +308,7 @@ priv fn ob_effective_workers(worker_count: u32) -> u32 needs { std.tasks.Tasks }
 }
 
 priv fn ob_step_one_ball(
-    h_in: OceanBallHot,
+    h_in: BuoyantBodyHot,
     r: f32,
     m_dry: f32,
     drag_cd: f32,
@@ -325,7 +325,7 @@ priv fn ob_step_one_ball(
     seabed_y: f32,
     arena_half: f32,
     rest_thresh: f32,
-) -> (OceanBallHot, f32) {
+) -> (BuoyantBodyHot, f32) {
     let x = h_in.x
     let y = h_in.y
     let z = h_in.z
@@ -496,7 +496,7 @@ priv fn ob_step_one_ball(
     }
 
     (
-        OceanBallHot {
+        BuoyantBodyHot {
             x,
             y,
             z,
@@ -518,11 +518,11 @@ priv fn ob_step_one_ball(
 /// retained `hot_pack`) and direct `SoA` column mutation when `effective_workers == 1`. Deep balls
 /// (`y + r <= -max_amplitude`) skip Newton wave sampling and `exp()` with zero orbital current.
 /// Bit-exact deterministic across worker counts.
-pub fn OceanBallWorld.step_buoyancy_stage(
-    mut world: OceanBallWorld,
+pub fn BuoyancyWorld3D.step_buoyancy_stage(
+    mut world: BuoyancyWorld3D,
     waves: vein_math.OceanWaveField,
     dt: f32,
-    cfg: OceanBallConfig,
+    cfg: BuoyancyConfig,
 ) -> (f32, f32) needs { std.tasks.Tasks } {
     let n = world.hot.len()
     if n == 0u64 || !std.f32.is_finite(dt) || dt <= 0.0f32 {
@@ -551,7 +551,7 @@ pub fn OceanBallWorld.step_buoyancy_stage(
         let hv = world.hot.view_of_mut()
         let cv = world.cold.view_of()
         for i in 0u64..n {
-            let cur = OceanBallHot {
+            let cur = BuoyantBodyHot {
                 x: hv.x[i],
                 y: hv.y[i],
                 z: hv.z[i],
@@ -599,7 +599,7 @@ pub fn OceanBallWorld.step_buoyancy_stage(
             let extra = n - world.hot_pack.len()
             world.hot_pack.reserve(extra)
             for _ in 0u64..extra {
-                world.hot_pack.push(OceanBallHot {
+                world.hot_pack.push(BuoyantBodyHot {
                     x: 0.0f32, y: 0.0f32, z: 0.0f32,
                     vx: 0.0f32, vy: 0.0f32, vz: 0.0f32,
                     hint_x0: 0.0f32, hint_z0: 0.0f32, submerged_frac: 0.0f32,
@@ -613,7 +613,7 @@ pub fn OceanBallWorld.step_buoyancy_stage(
             let hr = world.hot.view_of()
             let pv = world.hot_pack.view_of_mut()
             for i in 0u64..n {
-                pv[i] = OceanBallHot {
+                pv[i] = BuoyantBodyHot {
                     x: hr.x[i], y: hr.y[i], z: hr.z[i],
                     vx: hr.vx[i], vy: hr.vy[i], vz: hr.vz[i],
                     hint_x0: hr.hint_x0[i], hint_z0: hr.hint_z0[i], submerged_frac: hr.submerged_frac[i],
@@ -629,7 +629,7 @@ pub fn OceanBallWorld.step_buoyancy_stage(
         {
             let cv = world.cold.view_of()
             let slice_mut = world.hot_pack.view_of_mut()
-            std.tasks.par_for_chunks_mut<OceanBallHot>(mut slice_mut, chunk_len, { chunk_idx, mut chunk =>
+            std.tasks.par_for_chunks_mut<BuoyantBodyHot>(mut slice_mut, chunk_len, { chunk_idx, mut chunk =>
                 let base = chunk_idx * chunk_len
                 let local_peak = 0.0f32
                 for j in 0u64..chunk.len() {
@@ -687,9 +687,9 @@ pub fn OceanBallWorld.step_buoyancy_stage(
 
 /// Executes Stage 2 (`XzCsrGrid` rebuild + half-stencil pair query) and Stage 3 (deterministic
 /// sphere-sphere positional separation, normal impulse using underwater `m_eff`, and Coulomb friction).
-pub fn OceanBallWorld.step_contacts_stage(
-    mut world: OceanBallWorld,
-    cfg: OceanBallConfig,
+pub fn BuoyancyWorld3D.step_contacts_stage(
+    mut world: BuoyancyWorld3D,
+    cfg: BuoyancyConfig,
 ) -> (u64, u32, u32) {
     let n = world.hot.len()
     if n < 2u64 {
@@ -865,20 +865,20 @@ pub fn OceanBallWorld.step_contacts_stage(
     (active, world.grid.cols(), world.grid.rows())
 }
 
-/// Advances the ocean ball simulation by `dt` seconds using sub-stepping.
+/// Advances the buoyant body simulation by `dt` seconds using sub-stepping.
 ///
-/// Automatically enforces `substeps >= 2` when small light balls (`min_radius < 0.15` and
+/// Automatically enforces `substeps >= 2` when small light bodies (`min_radius < 0.15` and
 /// `min_density < 100`) are present so waterline oscillation stays unconditionally stable.
-pub fn OceanBallWorld.step(
-    mut world: OceanBallWorld,
+pub fn BuoyancyWorld3D.step(
+    mut world: BuoyancyWorld3D,
     waves: vein_math.OceanWaveField,
     dt: f32,
-    cfg: OceanBallConfig,
-) -> OceanStepStats needs { std.tasks.Tasks } {
+    cfg: BuoyancyConfig,
+) -> BuoyancyStepStats needs { std.tasks.Tasks } {
     let n = world.hot.len()
     if n == 0u64 || !std.f32.is_finite(dt) || dt <= 0.0f32 {
-        return OceanStepStats {
-            ball_count: n,
+        return BuoyancyStepStats {
+            body_count: n,
             substeps: 0u32,
             active_contacts: 0u64,
             peak_accel_g: 0.0f32,
@@ -910,8 +910,8 @@ pub fn OceanBallWorld.step(
         rows = gr
     }
 
-    OceanStepStats {
-        ball_count: n,
+    BuoyancyStepStats {
+        body_count: n,
         substeps,
         active_contacts: last_contacts,
         peak_accel_g: peak_g,
