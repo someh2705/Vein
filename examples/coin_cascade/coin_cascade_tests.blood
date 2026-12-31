@@ -1,0 +1,51 @@
+namespace coin_cascade
+
+test "coin_cascade ECS schedule compiles cleanly and simulates spinning coins with tight pin joints" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        let (plan, _, _, _, _) = build_cascade_plan()?
+        assert plan.system_count() == 4u64
+        assert plan.stage_count() == 3u64
+
+        let spec = CascadeSpec {
+            seed: 42u64,
+            total_coins: 24u64,
+            coins_per_tick: 4u64,
+            total_ticks: 24u64,
+            dt: 1.0f32 / 60.0f32,
+            width: 48u32,
+            height: 27u32,
+            world_height: 18.0f32,
+            workers: 1u32,
+        }
+        let st = run_cascade_sim(spec, .HeroPpm)
+        assert st.coins.len() == 24u64
+        assert st.world.disk_count() == 24u64
+        assert st.world.gear_count() == 5u64
+        assert st.world.capsule_count() == 6u64
+        assert st.world.joint_count() == 6u64
+
+        // All articulated 3-link pin joints stay tightly coupled under coin cascade.
+        for ji in 0u64..st.world.joint_count() {
+            assert st.world.joint_anchor_error(ji) < 0.01f32
+        }
+
+        // Verify coins stayed finite inside containment bin bounds with non-zero spin.
+        let dv = st.world.disks.view_of()
+        let spinning = 0u64
+        for i in 0u64..st.world.disk_count() {
+            assert std.f32.is_finite(dv.x[i]) && std.f32.is_finite(dv.y[i])
+            assert std.f32.is_finite(dv.omega[i])
+            assert dv.y[i] >= -8.5f32
+            assert dv.x[i] >= -13.5f32 && dv.x[i] <= 13.5f32
+            if std.f32.abs(dv.omega[i]) > 0.05f32 || std.f32.abs(dv.angle[i]) > 0.05f32 {
+                spinning = spinning + 1u64
+            }
+        }
+        assert spinning > 5u64
+
+        // Verify valid P6 PPM frame output.
+        let ppm = vein_render.encode_raster2d_ppm_p6(spec.width, spec.height, st.render_bufs.rgb.view_of())
+        let header = "P6\n48 27\n255\n"
+        assert ppm.len() == header.len() + (48u64 * 27u64 * 3u64)
+    }
+}

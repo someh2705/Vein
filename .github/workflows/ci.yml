@@ -94,6 +94,9 @@ jobs:
       - name: Run ocean_balls physics & ocean showcase
         run: blood run --release ocean_balls.main
 
+      - name: Run coin_cascade 2D rotational physics showcase
+        run: blood run --release coin_cascade.main
+
       - name: Check site JavaScript syntax
         run: node --check site/app.js
 

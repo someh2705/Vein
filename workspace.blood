@@ -27,6 +27,7 @@ Workspace {
         "pkg/vein_console",
         "examples/glass_room",
         "examples/ocean_balls",
+        "examples/coin_cascade",
     ]
     toolchain: "0.0.28"
 }

@@ -1,0 +1,15 @@
+/// coin_cascade: 2,000+ spinning metallic coins pouring through counter-rotating gears
+/// and two 3-link articulated arms into a containment bin (Vein ECS + rigid2d_rot + raster2d).
+Package {
+    name: "coin_cascade"
+    version: "4.14.0"
+    src: "."
+    entry: "coin_cascade.main"
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_physics" }
+        Dep { name: "vein_render" }
+    ]
+}
