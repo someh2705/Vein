@@ -1,830 +1,241 @@
 namespace ocean_balls
 
-/// Default output path for the rendered Sunlit Ocean binary P6 PPM framebuffer.
+/// Default output path for the raw sunlit ocean P6 PPM frame.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_ocean_balls.ppm"
 
-/// Number of canonical ball materials (`0..=9`).
-pub const MATERIAL_COUNT: u64 = 10u64
+/// ECS access-set component bits for the Ocean simulation & render schedule.
+pub const COMP_PHYSICS: u32 = 0u32
+pub const COMP_BROADPHASE_BENCH: u32 = 1u32
+pub const COMP_FRAME: u32 = 2u32
 
-priv const OB_SM64_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15u64
-priv const OB_SM64_MUL1: u64 = 0xBF58_476D_1CE4_E5B9u64
-priv const OB_SM64_MUL2: u64 = 0x94D0_49BB_1331_11EBu64
-priv const OB_INV_2POW24: f32 = 1.0f32 / 16777216.0f32
-
-/// Declarative physics simulation parameters (`56 B`, `Copy`).
-@derive(Copy, Show)
-pub struct OceanSimSpec {
-    pub seed: u64,
-    pub ball_count: u64,
-    pub ticks: u32,
-    pub substeps: u32,
-    pub workers: u32,
-    pub broadphase_bench_iters: u32,
-    pub dt: f32,
-    pub arena_half_extent: f32,
-    pub seabed_y: f32,
-    pub min_radius: f32,
-    pub max_radius: f32,
-    pub cell_size: f32,
-}
-
-/// Declarative coastal camera parameters (`48 B`, `Copy`).
-@derive(Copy, Show)
-pub struct OceanCameraSpec {
-    pub eye: vein_math.Vec3,
-    pub target: vein_math.Vec3,
-    pub up: vein_math.Vec3,
-    pub fov_y_rad: f32,
-    pub near: f32,
-    pub far: f32,
-}
-
-/// Declarative sunlit ocean rendering parameters (`64 B`, `Copy`).
-@derive(Copy, Show)
-pub struct OceanRenderSpec {
-    pub seed: u64,
-    pub width: u32,
-    pub height: u32,
-    pub spp: u32,
-    pub workers: u32,
-    pub exposure: f32,
-    pub max_dist: f32,
-    pub seabed_y: f32,
-    pub sun_dir: vein_math.Vec3,
-    pub sun_radiance: vein_math.Vec3,
-}
-
-/// Complete data-driven preset for the Sunlit Ocean & Multi-Material Balls demo.
+/// Complete data-driven preset for the flagship `v4.11.0` Ocean showcase.
 pub struct OceanDemoSpec {
     pub sim: OceanSimSpec,
-    pub camera: OceanCameraSpec,
     pub render: OceanRenderSpec,
     pub waves: vein_math.OceanWaveField,
     pub materials: Vec<vein_render3d.RtMaterial>,
     pub output_ppm_path: str,
 }
 
-/// Per-material floating vs sunken population summary (`32 B`, `Copy`).
-@derive(Copy, Show)
-pub struct MaterialDistribution {
-    pub mat_id: u32,
-    pub total: u32,
-    pub floating: u32,
-    pub sunken: u32,
-    pub mean_y: f32,
-    pub avg_submerged: f32,
+/// Returns the default flagship preset (`4,096` balls, `180` ticks, `640x360 @ 8 SPP` full mode).
+pub fn OceanDemoSpec.flagship() -> OceanDemoSpec {
+    OceanDemoSpec.flagship_with(
+        OceanSimSpec {
+            seed: 2026_0450u64,
+            ball_count: 4096u64,
+            ticks: 180u32,
+            substeps: 2u32,
+            workers: 0u32,
+            broadphase_bench_iters: 8u32,
+            dt: 1.0f32 / 60.0f32,
+            arena_half_extent: 34.0f32,
+            seabed_y: -8.0f32,
+            min_radius: 0.24f32,
+            max_radius: 0.54f32,
+            cell_size: 1.25f32,
+        },
+        OceanRenderSpec {
+            seed: 2026_0450u64,
+            width: 640u32,
+            height: 360u32,
+            spp: 8u32,
+            workers: 0u32,
+            fast_mode: false,
+            exposure: 0.78f32,
+            max_dist: 240.0f32,
+            seabed_y: -8.0f32,
+            sun_dir: vein_math.Vec3.new(0.25f32, 0.185f32, -0.950f32).normalize_or_zero(),
+            sun_radiance: vein_math.Vec3.new(11.0f32, 9.0f32, 6.4f32),
+        },
+    )
 }
 
-/// Head-to-head `XzCsrGrid` vs `Bvh3D` broadphase benchmark metrics (`40 B`, `Copy`).
-@derive(Copy, Show)
-pub struct BroadphaseComparison {
-    pub ball_count: u64,
-    pub xz_pairs: u64,
-    pub bvh_pairs: u64,
-    pub xz_ns_per_step: u64,
-    pub bvh_ns_per_step: u64,
-    pub parity_exact: bool,
-}
-
-/// End-to-end physics and rendering benchmark report data.
-@derive(Show)
-pub struct OceanDemoMetrics {
-    pub ball_count: u64,
-    pub ticks: u32,
-    pub substeps_per_tick: u32,
-    pub total_substeps: u64,
-    pub workers: u32,
-    pub wave_octaves: u32,
-    pub wave_buoyancy_ns: u64,
-    pub contacts_stage_ns: u64,
-    pub broadphase_est_ns: u64,
-    pub solve_est_ns: u64,
-    pub total_sim_ns: u64,
-    pub active_contacts: u64,
-    pub peak_accel_g: f32,
-    pub sim_time_s: f32,
-    pub bp_cmp: BroadphaseComparison,
-    pub render_width: u32,
-    pub render_height: u32,
-    pub render_spp: u32,
-    pub bvh_prim_count: u64,
-    pub bvh_node_count: u64,
-    pub render_primary_rays: u64,
-    pub render_bounce_rays: u64,
-    pub render_total_rays: u64,
-    pub render_ns: u64,
-    pub ppm_bytes: u64,
-    pub material_stats: Vec<MaterialDistribution>,
-}
-
-/// Minimal deterministic SplitMix64 generator for reproducible ball placement.
-@derive(Copy, Show)
-priv struct DemoRng {
-    state: u64,
-}
-
-priv fn rng_new(seed: u64) -> DemoRng {
-    DemoRng { state: seed }
-}
-
-priv fn rng_next_u64(mut r: DemoRng) -> u64 {
-    r.state = std.u64.wrapping_add(r.state, OB_SM64_GAMMA)
-    let z1 = std.u64.wrapping_mul(r.state ^ (r.state >> 30u64), OB_SM64_MUL1)
-    let z2 = std.u64.wrapping_mul(z1 ^ (z1 >> 27u64), OB_SM64_MUL2)
-    z2 ^ (z2 >> 31u64)
-}
-
-priv fn rng_next_f32(mut r: DemoRng) -> f32 {
-    let bits = rng_next_u64(mut r) >> 40u64
-    bits.to_f32() * OB_INV_2POW24
-}
-
-/// Builds a vivid coastal 10-material PBR palette indexed `0..=9` matching `FluidMaterial`:
-/// rich lifebuoy crimson plastic, golden amber cork, sunlit yellow pine buoy, deep mahogany oak,
-/// glacier crystal ice, electric cobalt rubber, emerald optical glass, silver aluminum, chrome steel,
-/// and forged cast iron.
-pub fn build_flagship_ocean_materials() -> Vec<vein_render3d.RtMaterial> {
-    let mats = Vec.with_capacity<vein_render3d.RtMaterial>(MATERIAL_COUNT)
-    // 0: HollowPlastic (50 kg/m3) - vibrant crimson-coral buoy
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.88f32, 0.11f32, 0.06f32)))
-    // 1: Cork (240 kg/m3) - rich warm golden-amber cork
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.76f32, 0.44f32, 0.11f32)))
-    // 2: Pine (520 kg/m3) - vivid sunlit yellow-gold painted pine
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.94f32, 0.72f32, 0.08f32)))
-    // 3: Oak (750 kg/m3) - deep roasted mahogany oak
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.32f32, 0.14f32, 0.06f32)))
-    // 4: Ice (917 kg/m3) - sparkling translucent glacier crystal
-    mats.push(vein_render3d.RtMaterial.dielectric(1.31f32, vein_math.Vec3.new(0.70f32, 0.94f32, 1.00f32), 0.18f32))
-    // 5: Rubber (1150 kg/m3) - deep electric cobalt-sapphire
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.05f32, 0.24f32, 0.86f32)))
-    // 6: Glass (2500 kg/m3) - emerald-aqua optical glass
-    mats.push(vein_render3d.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.78f32, 0.99f32, 0.94f32), 0.14f32))
-    // 7: Aluminum (2700 kg/m3) - bright brushed silver aluminum
-    mats.push(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.92f32, 0.94f32, 0.97f32), 0.12f32))
-    // 8: Steel (7850 kg/m3) - mirror-polished chrome steel
-    mats.push(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.96f32, 0.97f32, 0.99f32), 0.03f32))
-    // 9: Iron (7870 kg/m3) - dark forged cast iron
-    mats.push(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.30f32, 0.32f32, 0.36f32), 0.34f32))
-    mats
-}
-
-/// Builds the flagship `OceanDemoSpec` with custom simulation and render blocks.
+/// Builds a preset with custom `sim` and `render` specifications.
 pub fn OceanDemoSpec.flagship_with(sim: OceanSimSpec, render: OceanRenderSpec) -> OceanDemoSpec {
     OceanDemoSpec {
         sim,
-        camera: OceanCameraSpec {
-            eye: vein_math.Vec3.new(0.0f32, 4.1f32, 23.0f32),
-            target: vein_math.Vec3.new(0.0f32, 1.05f32, -10.0f32),
-            up: vein_math.Vec3.unit_y(),
-            fov_y_rad: 0.785398f32,
-            near: 0.1f32,
-            far: 400.0f32,
-        },
         render,
         waves: vein_math.OceanWaveField.sunlit_swell(),
-        materials: build_flagship_ocean_materials(),
+        materials: build_coastal_palette(),
         output_ppm_path: OUTPUT_PPM_PATH,
     }
 }
 
-/// Builds the default flagship `v4.10.0` preset (`4,096` balls, `180` ticks, `640x360 @ 8 SPP` sunlit render).
-pub fn OceanDemoSpec.flagship() -> OceanDemoSpec {
-    let sim = OceanSimSpec {
-        seed: 2026_0450u64,
-        ball_count: 4096u64,
-        ticks: 180u32,
-        substeps: 2u32,
-        workers: 0u32,
-        broadphase_bench_iters: 8u32,
-        dt: 1.0f32 / 60.0f32,
-        arena_half_extent: 34.0f32,
-        seabed_y: -8.0f32,
-        min_radius: 0.24f32,
-        max_radius: 0.54f32,
-        cell_size: 1.25f32,
-    }
-    let render = OceanRenderSpec {
-        seed: 2026_0450u64,
-        width: 640u32,
-        height: 360u32,
-        spp: 8u32,
-        workers: 0u32,
-        exposure: 0.74f32,
-        max_dist: 240.0f32,
-        seabed_y: -8.0f32,
-        sun_dir: vein_math.Vec3.new(0.25f32, 0.185f32, -0.950f32).normalize_or_zero(),
-        sun_radiance: vein_math.Vec3.new(10.8f32, 8.8f32, 6.2f32),
-    }
-    OceanDemoSpec.flagship_with(sim, render)
+/// ECS simulation state carried cleanly across the 3-stage pipeline.
+/// Real SoA components (`BuoyantBodyHot`, `BuoyantBodyCold`) live inside `BuoyancyWorld3D`.
+pub struct OceanEcsState {
+    pub sim: OceanSimSpec,
+    pub render: OceanRenderSpec,
+    pub waves: vein_math.OceanWaveField,
+    pub cfg: vein_physics3d.BuoyancyConfig,
+    pub world: vein_physics3d.BuoyancyWorld3D,
+    pub materials: Vec<vein_render3d.RtMaterial>,
+    pub effective_substeps: u32,
+    pub wb_ns: u64,
+    pub contacts_ns: u64,
+    pub active_contacts: u64,
+    pub peak_accel_g: f32,
+    pub bp_cmp: Option<BroadphaseComparison>,
+    pub image: Option<vein_render3d.RtImage>,
+    pub bvh_nodes: u64,
+    pub render_ns: u64,
+    pub eff_workers: u32,
+    pub schedule_err: str,
 }
 
-/// Builds a `vein_physics3d.BuoyancyConfig` from `sim`.
-pub fn sim_spec_to_config(sim: OceanSimSpec) -> vein_physics3d.BuoyancyConfig {
-    let base = vein_physics3d.BuoyancyConfig.default_config()
-    vein_physics3d.BuoyancyConfig {
-        arena_half_extent: sim.arena_half_extent,
-        seabed_y: sim.seabed_y,
-        seawater_density: base.seawater_density,
-        gravity: base.gravity,
-        slope_coupling: base.slope_coupling,
-        linear_drag: base.linear_drag,
-        radiation_zeta: base.radiation_zeta,
-        cell_size: sim.cell_size,
-        substeps: sim.substeps,
-        workers: sim.workers,
-        restitution_thresh: base.restitution_thresh,
-    }
+/// Builds the 3-stage `vein_ecs.Schedule` and compiles its flat CSR `ParallelStagePlan`.
+pub fn build_ocean_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64) fails { vein_ecs.ScheduleError } {
+    let sched = vein_ecs.Schedule.for_label(.Update)
+    let b_phys = vein_ecs.AccessSet.bit(COMP_PHYSICS)
+    let b_bench = vein_ecs.AccessSet.bit(COMP_BROADPHASE_BENCH)
+    let b_frame = vein_ecs.AccessSet.bit(COMP_FRAME)
+    let s_phys = sched.add_system("ocean_physics_system", vein_ecs.AccessSet.write(b_phys))
+    let s_bench = sched.add_system("broadphase_bench_system", vein_ecs.AccessSet.read_write(b_phys, b_bench))
+    let s_ren = sched.add_system("ocean_render_system", vein_ecs.AccessSet.read_write(b_bench, b_frame))
+    sched.before(s_phys, s_bench)
+    sched.before(s_bench, s_ren)
+    (vein_ecs.ParallelStagePlan.compile(sched)?, s_phys, s_bench, s_ren)
 }
 
-/// Builds a `vein_render3d.Camera3D` from `cam` and output dimensions `(width, height)`.
-pub fn camera_spec_to_camera3d(
-    cam: OceanCameraSpec,
-    width: u32,
-    height: u32,
-) -> vein_render3d.Camera3D {
-    vein_render3d.Camera3D {
-        eye: cam.eye,
-        target: cam.target,
-        up: cam.up,
-        fov_y_rad: cam.fov_y_rad,
-        viewport_w: width.to_f32(),
-        viewport_h: height.to_f32(),
-        near: cam.near,
-        far: cam.far,
-    }
-}
-
-/// Builds a `vein_render3d.OceanRenderConfig` from `r` at simulation time `sim_time`.
-pub fn render_spec_to_ocean_config(
-    r: OceanRenderSpec,
-    sim_time: f32,
-) -> vein_render3d.OceanRenderConfig {
-    let base = vein_render3d.OceanRenderConfig.sunlit(r.width, r.height, r.spp, sim_time, r.seed)
-        .with_sun(r.sun_dir, r.sun_radiance)
-        .with_exposure(r.exposure)
-        .with_seabed(r.seabed_y)
-    let max_d = if std.f32.is_finite(r.max_dist) && r.max_dist > 1.0f32 { r.max_dist } else { base.max_dist }
-    vein_render3d.OceanRenderConfig {
-        max_dist: max_d,
-        ..base
-    }
-}
-
-/// Weighted material picker spanning all 10 canonical materials (65% buoyant surface materials,
-/// 35% submerged/sinking materials so both the wave crests and seabed showcase rich physics).
-priv fn pick_material(slot: u64) -> vein_physics3d.FluidMaterial {
-    let m = slot % 20u64
-    match m {
-        0u64 => .HollowPlastic,
-        1u64 => .HollowPlastic,
-        2u64 => .HollowPlastic,
-        3u64 => .Cork,
-        4u64 => .Cork,
-        5u64 => .Cork,
-        6u64 => .Pine,
-        7u64 => .Pine,
-        8u64 => .Pine,
-        9u64 => .Oak,
-        10u64 => .Oak,
-        11u64 => .Ice,
-        12u64 => .Ice,
-        13u64 => .Rubber,
-        14u64 => .Rubber,
-        15u64 => .Glass,
-        16u64 => .Glass,
-        17u64 => .Aluminum,
-        18u64 => .Steel,
-        _ => .Iron,
-    }
-}
-
-/// Populates an `BuoyancyWorld3D` deterministically from `spec`:
-/// - First places a curated foreground hero showcase band across all buoyant & optical materials
-///   (still 100% physically simulated through all ticks).
-/// - Fills the remaining `ball_count` balls across the full `[-arena, +arena]` ocean expanse.
-pub fn spawn_ocean_world(spec: OceanDemoSpec) -> vein_physics3d.BuoyancyWorld3D {
-    let sim = spec.sim
-    let n = sim.ball_count
-    let world = vein_physics3d.BuoyancyWorld3D.with_capacity(n)
-    if n == 0u64 {
-        return world
-    }
-
-    let rng = rng_new(sim.seed)
-    let span = sim.arena_half_extent - sim.max_radius - 0.5f32
-    let safe_span = if span > 1.0f32 { span } else { 1.0f32 }
-    let r_span = std.f32.max(0.0f32, sim.max_radius - sim.min_radius)
-
-    // Curated foreground swell showcase (only when arena & ball_count are large enough).
-    let hero_target = if n >= 64u64 && safe_span >= 18.0f32 { 24u64 } else { 0u64 }
-    let spawned = 0u64
-    for h_idx in 0u64..hero_target {
-        let row = h_idx / 6u64
-        let col = h_idx % 6u64
-        let jitter_x = (rng_next_f32(mut rng) - 0.5f32) * 1.4f32
-        let jitter_z = (rng_next_f32(mut rng) - 0.5f32) * 1.6f32
-        let x = -7.5f32 + col.to_f32() * 3.0f32 + jitter_x
-        let z = 15.5f32 - row.to_f32() * 3.2f32 + jitter_z
-        let mat: vein_physics3d.FluidMaterial = match (h_idx % 10u64) {
-            0u64 => .HollowPlastic,
-            1u64 => .Ice,
-            2u64 => .Cork,
-            3u64 => .Pine,
-            4u64 => .Oak,
-            5u64 => .HollowPlastic,
-            6u64 => .Ice,
-            7u64 => .Rubber,
-            8u64 => .Glass,
-            _ => .Steel,
-        }
-        let radius = sim.max_radius - (h_idx % 3u64).to_f32() * 0.04f32
-        let wave_h = vein_math.sample_ocean_height_fast(spec.waves, x, z, 0.0f32)
-        // Drop dense hero balls slightly higher so they splash cleanly into the foreground swell.
-        let drop_y = match mat {
-            .Glass => wave_h + 39.0f32,
-            .Steel => wave_h + 43.0f32,
-            .Rubber => wave_h + 2.8f32,
-            _ => wave_h + 0.6f32 + rng_next_f32(mut rng) * 1.0f32,
-        }
-        let _ = world.add_body(
-            vein_math.Vec3.new(x, drop_y, z),
-            vein_math.Vec3.new(
-                (rng_next_f32(mut rng) - 0.5f32) * 0.8f32,
-                0.0f32,
-                (rng_next_f32(mut rng) - 0.5f32) * 0.8f32,
-            ),
-            radius,
-            mat,
-        )
-        spawned = spawned + 1u64
-    }
-
-    // Scatter remaining balls across the full sunlit ocean arena with varied radii and drop heights.
-    for i in spawned..n {
-        let u_x = rng_next_f32(mut rng) * 2.0f32 - 1.0f32
-        let u_z = rng_next_f32(mut rng) * 2.0f32 - 1.0f32
-        let x = u_x * safe_span
-        let z = u_z * safe_span
-        let radius = sim.min_radius + rng_next_f32(mut rng) * r_span
-        let mat = pick_material(i)
-        let wave_h = vein_math.sample_ocean_height_fast(spec.waves, x, z, 0.0f32)
-        let y = wave_h + 0.3f32 + rng_next_f32(mut rng) * 2.2f32
-        let vx = (rng_next_f32(mut rng) - 0.5f32) * 1.2f32
-        let vy = -rng_next_f32(mut rng) * 0.5f32
-        let vz = (rng_next_f32(mut rng) - 0.5f32) * 1.2f32
-        let _ = world.add_body(
-            vein_math.Vec3.new(x, y, z),
-            vein_math.Vec3.new(vx, vy, vz),
-            radius,
-            mat,
-        )
-    }
-
-    world
-}
-
-/// Runs a deterministic head-to-head `XzCsrGrid` vs `Bvh3D` sphere-overlap broadphase benchmark
-/// on the current `world` state, verifying exact pair-count parity between both structures.
-pub fn benchmark_broadphase_comparison(
-    world: vein_physics3d.BuoyancyWorld3D,
-    sim: OceanSimSpec,
-) -> BroadphaseComparison needs { std.sys.Clock } {
-    let n = world.body_count()
-    let iters = if sim.broadphase_bench_iters > 0u32 { sim.broadphase_bench_iters } else { 1u32 }
-    if n < 2u64 {
-        return BroadphaseComparison {
-            ball_count: n,
-            xz_pairs: 0u64,
-            bvh_pairs: 0u64,
-            xz_ns_per_step: 0u64,
-            bvh_ns_per_step: 0u64,
-            parity_exact: true,
-        }
-    }
-
-    let hr = world.hot.view_of()
-    let cr = world.cold.view_of()
-
-    // 1. Warm up and time zero-alloc XzCsrGrid (rebuild + half-stencil exact sphere query).
-    let grid = vein_physics3d.XzCsrGrid.with_capacity(n, 4096u64)
-    let xz_pairs_buf = Vec.with_capacity<(u64, u64)>(n)
-    grid.rebuild(hr.x, hr.z, cr.radius, sim.arena_half_extent, sim.cell_size)
-    grid.query_pairs_into(hr.x, hr.y, hr.z, cr.radius, mut xz_pairs_buf)
-
-    let t_xz0 = std.sys.Clock.now()
-    for _ in 0u32..iters {
-        grid.rebuild(hr.x, hr.z, cr.radius, sim.arena_half_extent, sim.cell_size)
-        grid.query_pairs_into(hr.x, hr.y, hr.z, cr.radius, mut xz_pairs_buf)
-    }
-    let t_xz1 = std.sys.Clock.now()
-    let xz_total_ns = if t_xz1 >= t_xz0 { t_xz1 - t_xz0 } else { 0u64 }
-    let xz_ns_per_step = xz_total_ns / iters.to_u64()
-    let xz_pairs = xz_pairs_buf.len()
-
-    // 2. Time dynamic Bvh3D (full insert + AABB query_pairs + exact f64 sphere overlap filter).
-    let bvh_iters = if iters > 3u32 { 3u32 } else { iters }
-    let bvh_pairs = 0u64
-    let t_bvh0 = std.sys.Clock.now()
-    for _ in 0u32..bvh_iters {
-        let bvh = vein_physics3d.Bvh3D.with_margin(0.05f32)
-        for i in 0u64..n {
-            let x = hr.x[i]
-            let y = hr.y[i]
-            let z = hr.z[i]
-            let r = cr.radius[i]
-            let aabb = vein_math.Aabb3 {
-                min: vein_math.Vec3.new(x - r, y - r, z - r),
-                max: vein_math.Vec3.new(x + r, y + r, z + r),
-            }
-            let _ = bvh.insert(aabb, i)
-        }
-        let raw_pairs = bvh.query_pairs()
-        let rv = raw_pairs.view_of()
-        let sphere_hits = 0u64
-        for k in 0u64..rv.len() {
-            let pair = rv[k]
-            let a = pair.0
-            let b = pair.1
-            let dx = hr.x[b].to_f64() - hr.x[a].to_f64()
-            let dy = hr.y[b].to_f64() - hr.y[a].to_f64()
-            let dz = hr.z[b].to_f64() - hr.z[a].to_f64()
-            let rsum = cr.radius[a].to_f64() + cr.radius[b].to_f64()
-            if dx * dx + dy * dy + dz * dz <= rsum * rsum {
-                sphere_hits = sphere_hits + 1u64
-            }
-        }
-        bvh_pairs = sphere_hits
-    }
-    let t_bvh1 = std.sys.Clock.now()
-    let bvh_total_ns = if t_bvh1 >= t_bvh0 { t_bvh1 - t_bvh0 } else { 0u64 }
-    let bvh_ns_per_step = bvh_total_ns / bvh_iters.to_u64()
-
-    BroadphaseComparison {
-        ball_count: n,
-        xz_pairs,
-        bvh_pairs,
-        xz_ns_per_step,
-        bvh_ns_per_step,
-        parity_exact: xz_pairs == bvh_pairs,
-    }
-}
-
-/// Computes per-material floating vs sunken statistics over `world` at its current `sim_time`.
-pub fn summarize_materials(
-    world: vein_physics3d.BuoyancyWorld3D,
-    waves: vein_math.OceanWaveField,
-) -> Vec<MaterialDistribution> {
-    let totals = [0u32; 10]
-    let floating = [0u32; 10]
-    let sunken = [0u32; 10]
-    let sum_y = [0.0f64; 10]
-    let sum_sub = [0.0f64; 10]
-
-    let n = world.body_count()
-    let hr = world.hot.view_of()
-    let cr = world.cold.view_of()
-    let t = world.sim_time
-    for i in 0u64..n {
-        let mid = cr.mat_id[i].to_u64()
-        let idx = if mid < MATERIAL_COUNT { mid } else { 1u64 }
-        let y = hr.y[i]
-        let r = cr.radius[i]
-        let wh = vein_math.sample_ocean_height_fast(waves, hr.x[i], hr.z[i], t)
-        totals[idx] = totals[idx] + 1u32
-        sum_y[idx] = sum_y[idx] + y.to_f64()
-        sum_sub[idx] = sum_sub[idx] + hr.submerged_frac[i].to_f64()
-        if y + r * 1.5f32 >= wh - 0.8f32 {
-            floating[idx] = floating[idx] + 1u32
-        } else {
-            sunken[idx] = sunken[idx] + 1u32
-        }
-    }
-
-    let out = Vec.with_capacity<MaterialDistribution>(MATERIAL_COUNT)
-    for m in 0u64..MATERIAL_COUNT {
-        let cnt = totals[m]
-        let mean_y = if cnt > 0u32 { (sum_y[m] / cnt.to_f64()).to_f32() } else { 0.0f32 }
-        let avg_sub = if cnt > 0u32 { (sum_sub[m] / cnt.to_f64()).to_f32() } else { 0.0f32 }
-        out.push(MaterialDistribution {
-            mat_id: m.to_u32(),
-            total: cnt,
-            floating: floating[m],
-            sunken: sunken[m],
-            mean_y,
-            avg_submerged: avg_sub,
-        })
-    }
-    out
-}
-
-/// Builds a binned-SAH `RtBvh` over every simulated ball in `world`.
-pub fn build_spheres_bvh(world: vein_physics3d.BuoyancyWorld3D) -> vein_render3d.RtBvh {
-    let n = world.body_count()
-    let spheres = Vec.with_capacity<vein_render3d.RtSphere>(n)
-    let hr = world.hot.view_of()
-    let cr = world.cold.view_of()
-    for i in 0u64..n {
-        spheres.push(vein_render3d.RtSphere.new(
-            vein_math.Vec3.new(hr.x[i], hr.y[i], hr.z[i]),
-            cr.radius[i],
-            cr.mat_id[i],
-        ))
-    }
-    let empty_boxes = Vec.with_capacity<vein_render3d.RtBox>(0u64)
-    vein_render3d.RtBvh.build(spheres.view_of(), empty_boxes.view_of())
-}
-
-/// Executes the pure simulation + sunlit ocean render pipeline without host filesystem/stdout I/O.
-///
-/// Times every physics phase and the parallel raytrace pass using `std.sys.Clock`.
-pub fn run_ocean_demo(
-    spec: OceanDemoSpec,
-) -> (OceanDemoMetrics, vein_render3d.RtImage) needs { std.sys.Clock, std.tasks.Tasks } {
-    let sim = spec.sim
-    let cfg = sim_spec_to_config(sim)
-    let world = spawn_ocean_world(spec)
-
-    let substeps = if cfg.substeps < 1u32 { 1u32 } else { cfg.substeps }
-    if sim.min_radius < 0.15f32 && substeps < 2u32 {
-        substeps = 2u32
-    }
-    let h = sim.dt / substeps.to_f32()
-    let wave_buoyancy_ns = 0u64
-    let contacts_stage_ns = 0u64
-    let peak_accel_g = 0.0f32
-    let last_contacts = 0u64
-    let total_substeps = sim.ticks.to_u64() * substeps.to_u64()
-
-    for _ in 0u32..sim.ticks {
-        for _ in 0u32..substeps {
-            world.sim_time = world.sim_time + h
-
+/// System 1: advances Gerstner wave sampling, Archimedes buoyancy, added mass, drag,
+/// `XzCsrGrid` broadphase, and deterministic sphere-sphere contact resolution.
+pub fn ocean_physics_system(mut st: OceanEcsState) needs { std.sys.Clock, std.tasks.Tasks } {
+    let subs = if st.cfg.substeps < 1u32 { 1u32 } else { st.cfg.substeps }
+    if st.sim.min_radius < 0.15f32 && subs < 2u32 { subs = 2u32 }
+    st.effective_substeps = subs
+    let h = st.sim.dt / subs.to_f32()
+    for _ in 0u32..st.sim.ticks {
+        for _ in 0u32..subs {
+            st.world.sim_time = st.world.sim_time + h
             let t0 = std.sys.Clock.now()
-            let (ag, _) = world.step_buoyancy_stage(spec.waves, h, cfg)
+            let (ag, _) = st.world.step_buoyancy_stage(st.waves, h, st.cfg)
             let t1 = std.sys.Clock.now()
-            if ag > peak_accel_g { peak_accel_g = ag }
-            if t1 >= t0 { wave_buoyancy_ns = wave_buoyancy_ns + (t1 - t0) }
-
-            let (ac, _, _) = world.step_contacts_stage(cfg)
-            let t2 = std.sys.Clock.now()
-            last_contacts = ac
-            if t2 >= t1 { contacts_stage_ns = contacts_stage_ns + (t2 - t1) }
+            if ag > st.peak_accel_g { st.peak_accel_g = ag }
+            if t1 >= t0 { st.wb_ns = st.wb_ns + (t1 - t0) }
+            let tc0 = std.sys.Clock.now()
+            let (ac, _, _) = st.world.step_contacts_stage(st.cfg)
+            let tc1 = std.sys.Clock.now()
+            st.active_contacts = ac
+            if tc1 >= tc0 { st.contacts_ns = st.contacts_ns + (tc1 - tc0) }
         }
     }
+}
 
-    let bp_cmp = benchmark_broadphase_comparison(world, sim)
-    let raw_bp_ns = bp_cmp.xz_ns_per_step * total_substeps
-    let broadphase_est_ns = if raw_bp_ns < contacts_stage_ns { raw_bp_ns } else { contacts_stage_ns }
-    let solve_est_ns = contacts_stage_ns - broadphase_est_ns
-    let total_sim_ns = wave_buoyancy_ns + contacts_stage_ns
-    let material_stats = summarize_materials(world, spec.waves)
+/// System 2: runs the head-to-head `XzCsrGrid` vs cold `Bvh3D` parity benchmark.
+pub fn broadphase_bench_system(mut st: OceanEcsState) needs { std.sys.Clock } {
+    st.bp_cmp = .Some(benchmark_broadphase(st.world, st.sim))
+}
 
-    // Build RtBvh over all simulated balls and render the sunlit ocean scene in parallel.
-    let bvh = build_spheres_bvh(world)
-    let cam = camera_spec_to_camera3d(spec.camera, spec.render.width, spec.render.height)
-    let rcfg = render_spec_to_ocean_config(spec.render, world.sim_time)
-    let eff_workers = vein_render3d.rt_effective_workers(spec.render.workers)
-
-    let tr0 = std.sys.Clock.now()
-    let img = vein_render3d.render_ocean_scene_parallel(
+/// System 3: builds `RtBvh` over all simulated spheres and renders the sunlit ocean frame.
+pub fn ocean_render_system(mut st: OceanEcsState) needs { std.sys.Clock, std.tasks.Tasks } {
+    let bvh = build_spheres_bvh(st.world)
+    let nodes = bvh.node_count()
+    let cam = build_ocean_camera(st.render.width, st.render.height)
+    let rcfg = to_ocean_render_config(st.render, st.world.sim_time)
+    st.eff_workers = vein_render3d.rt_effective_workers(st.render.workers)
+    let rgb = Vec.with_capacity<u8>(st.render.width.to_u64() * st.render.height.to_u64() * 3u64)
+    let t0 = std.sys.Clock.now()
+    let stats = vein_render3d.render_ocean_rgb24_into(
         bvh,
-        spec.materials.view_of(),
-        spec.waves,
+        st.materials.view_of(),
+        st.waves,
         cam,
         rcfg,
-        spec.render.workers,
+        st.render.fast_mode,
+        st.render.workers,
+        mut rgb,
     )
-    let tr1 = std.sys.Clock.now()
-    let render_ns = if tr1 >= tr0 { tr1 - tr0 } else { 0u64 }
-    let ppm_est = 16u64 + img.width.to_u64() * img.height.to_u64() * 3u64
-
-    let metrics = OceanDemoMetrics {
-        ball_count: world.body_count(),
-        ticks: sim.ticks,
-        substeps_per_tick: substeps,
-        total_substeps,
-        workers: eff_workers,
-        wave_octaves: spec.waves.wave_count,
-        wave_buoyancy_ns,
-        contacts_stage_ns,
-        broadphase_est_ns,
-        solve_est_ns,
-        total_sim_ns,
-        active_contacts: last_contacts,
-        peak_accel_g,
-        sim_time_s: world.sim_time,
-        bp_cmp,
-        render_width: img.width,
-        render_height: img.height,
-        render_spp: img.stats.spp,
-        bvh_prim_count: bvh.prim_count(),
-        bvh_node_count: bvh.node_count(),
-        render_primary_rays: img.stats.primary_rays,
-        render_bounce_rays: img.stats.bounce_rays,
-        render_total_rays: img.stats.total_rays,
-        render_ns,
-        ppm_bytes: ppm_est,
-        material_stats,
-    }
-    (metrics, img)
+    let t1 = std.sys.Clock.now()
+    st.render_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
+    st.bvh_nodes = nodes
+    st.image = .Some(vein_render3d.RtImage { width: st.render.width, height: st.render.height, rgb: move rgb, stats })
 }
 
-priv fn material_label(mat_id: u32) -> str {
-    match mat_id {
-        0u32 => "HollowPlastic (  50 kg/m3)",
-        1u32 => "Cork          ( 240 kg/m3)",
-        2u32 => "Pine          ( 520 kg/m3)",
-        3u32 => "Oak           ( 750 kg/m3)",
-        4u32 => "Ice           ( 917 kg/m3)",
-        5u32 => "Rubber        (1150 kg/m3)",
-        6u32 => "Glass         (2500 kg/m3)",
-        7u32 => "Aluminum      (2700 kg/m3)",
-        8u32 => "Steel         (7850 kg/m3)",
-        _ => "Iron          (7870 kg/m3)",
+/// Executes the 3-stage ECS-scheduled ocean physics, broadphase benchmark, and render pipeline.
+///
+/// Dispatches sequential owned-state stages directly over `plan.stage_systems(...)` to avoid
+/// `std.sync.Mutex` wrapping around `BuoyancyWorld3D` and the framebuffer while buoyancy and
+/// rendering execute across all OS cores via `std.tasks`.
+pub fn run_ocean_ecs(move spec: OceanDemoSpec) -> OceanEcsState needs { std.sys.Clock, std.tasks.Tasks } {
+    let world = spawn_ocean_bodies(spec.sim, spec.waves)
+    let init = OceanEcsState {
+        sim: spec.sim,
+        render: spec.render,
+        waves: spec.waves,
+        cfg: to_buoyancy_config(spec.sim),
+        world,
+        materials: spec.materials,
+        effective_substeps: if spec.sim.substeps < 1u32 { 1u32 } else { spec.sim.substeps },
+        wb_ns: 0u64,
+        contacts_ns: 0u64,
+        active_contacts: 0u64,
+        peak_accel_g: 0.0f32,
+        bp_cmp: .None,
+        image: .None,
+        bvh_nodes: 0u64,
+        render_ns: 0u64,
+        eff_workers: 1u32,
+        schedule_err: "",
     }
+    let plan_opt: Option<(vein_ecs.ParallelStagePlan, u64, u64, u64)> = try {
+        .Some(build_ocean_plan()?)
+    } catch {
+        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } => .None,
+    }
+    let (plan, s_phys, s_bench, s_ren) = match plan_opt {
+        .Some(p) => p,
+        .None => {
+            init.schedule_err = "ERROR: failed to compile ocean ECS schedule\n"
+            return init
+        },
+    }
+    let st = init
+    for stage_idx in 0u64..plan.stage_count() {
+        let sys_ids = plan.stage_systems(stage_idx)
+        for k in 0u64..sys_ids.len() {
+            let sid = sys_ids[k]
+            if sid == s_phys {
+                ocean_physics_system(mut st)
+            } else if sid == s_bench {
+                broadphase_bench_system(mut st)
+            } else if sid == s_ren {
+                ocean_render_system(mut st)
+            }
+        }
+    }
+    st
 }
 
-priv fn push_u64_dec(mut out: std.bytes.Bytes, v: u64) {
-    if v == 0u64 {
-        out.push_byte(48u8)
-        return
-    }
-    let digits = [0u8; 20]
-    let len = 0u64
-    let n = v
-    while n > 0u64 {
-        let d = (n % 10u64).to_u8()
-        digits[len] = 48u8 + d
-        len = len + 1u64
-        n = n / 10u64
-    }
-    let i = len
-    while i > 0u64 {
-        i = i - 1u64
-        out.push_byte(digits[i])
-    }
-}
-
-priv fn push_f64_2dp(mut out: std.bytes.Bytes, v: f64) {
-    let val = if !std.f64.is_finite(v) { 0.0f64 } else { v }
-    let neg = val < 0.0f64
-    let abs_v = if neg { -val } else { val }
-    if neg {
-        out.push_byte(45u8)
-    }
-    let scaled = std.f64.floor(abs_v * 100.0f64 + 0.5f64).to_u64()
-    let whole = scaled / 100u64
-    let frac = scaled % 100u64
-    push_u64_dec(mut out, whole)
-    out.push_byte(46u8)
-    out.push_byte(48u8 + (frac / 10u64).to_u8())
-    out.push_byte(48u8 + (frac % 10u64).to_u8())
-}
-
-/// Formats the complete multi-phase physics, broadphase comparison, material separation,
-/// and sunlit ocean raytracing benchmark report.
-pub fn format_demo_report(m: OceanDemoMetrics, ppm_path: str, actual_ppm_bytes: u64) -> str {
-    let wb_ms = m.wave_buoyancy_ns.to_f64() / 1_000_000.0f64
-    let bp_ms = m.broadphase_est_ns.to_f64() / 1_000_000.0f64
-    let solve_ms = m.solve_est_ns.to_f64() / 1_000_000.0f64
-    let contacts_ms = m.contacts_stage_ns.to_f64() / 1_000_000.0f64
-    let total_sim_ms = m.total_sim_ns.to_f64() / 1_000_000.0f64
-    let total_sim_s = m.total_sim_ns.to_f64() / 1_000_000_000.0f64
-    let ball_steps = m.ball_count.to_f64() * m.total_substeps.to_f64()
-    let ball_steps_per_sec = if total_sim_s > 0.0f64 { ball_steps / total_sim_s } else { 0.0f64 }
-
-    let xz_step_ms = m.bp_cmp.xz_ns_per_step.to_f64() / 1_000_000.0f64
-    let bvh_step_ms = m.bp_cmp.bvh_ns_per_step.to_f64() / 1_000_000.0f64
-    let bp_speedup = if xz_step_ms > 0.0f64 { bvh_step_ms / xz_step_ms } else { 0.0f64 }
-
-    let render_ms = m.render_ns.to_f64() / 1_000_000.0f64
-    let render_s = m.render_ns.to_f64() / 1_000_000_000.0f64
-    let mrays_per_sec = if render_s > 0.0f64 {
-        (m.render_total_rays.to_f64() / 1_000_000.0f64) / render_s
-    } else {
-        0.0f64
-    }
-
-    let out = std.bytes.Bytes.with_capacity(2048u64)
-    out.push_str("=== Vein v4.5.0 Sunlit Ocean & Multi-Material Balls Showcase ===\n")
-    out.push_str("Physics: ")
-    push_u64_dec(mut out, m.ball_count)
-    out.push_str(" balls | ")
-    push_u64_dec(mut out, m.ticks.to_u64())
-    out.push_str(" ticks x ")
-    push_u64_dec(mut out, m.substeps_per_tick.to_u64())
-    out.push_str(" substeps (")
-    push_f64_2dp(mut out, m.sim_time_s.to_f64())
-    out.push_str(" s) | ")
-    push_u64_dec(mut out, m.wave_octaves.to_u64())
-    out.push_str(" Gerstner octaves | Workers: ")
-    push_u64_dec(mut out, m.workers.to_u64())
-    out.push_str("\nPhase Timing: wave_buoyancy=")
-    push_f64_2dp(mut out, wb_ms)
-    out.push_str(" ms | contacts_stage=")
-    push_f64_2dp(mut out, contacts_ms)
-    out.push_str(" ms (broadphase_est=")
-    push_f64_2dp(mut out, bp_ms)
-    out.push_str(" ms, solve_est=")
-    push_f64_2dp(mut out, solve_ms)
-    out.push_str(" ms) | total=")
-    push_f64_2dp(mut out, total_sim_ms)
-    out.push_str(" ms\nThroughput: ")
-    push_f64_2dp(mut out, ball_steps_per_sec / 1_000_000.0f64)
-    out.push_str(" M ball-substeps/sec | active_contacts=")
-    push_u64_dec(mut out, m.active_contacts)
-    out.push_str(" | peak_accel=")
-    push_f64_2dp(mut out, m.peak_accel_g.to_f64())
-    out.push_str(" g\nBroadphase Bench (")
-    push_u64_dec(mut out, m.bp_cmp.ball_count)
-    out.push_str(" balls): XzCsrGrid=")
-    push_f64_2dp(mut out, xz_step_ms)
-    out.push_str(" ms/step vs Bvh3D(cold rebuild)=")
-    push_f64_2dp(mut out, bvh_step_ms)
-    out.push_str(" ms/step (")
-    push_f64_2dp(mut out, bp_speedup)
-    out.push_str("x faster) | pairs: xz=")
-    push_u64_dec(mut out, m.bp_cmp.xz_pairs)
-    out.push_str(" bvh=")
-    push_u64_dec(mut out, m.bp_cmp.bvh_pairs)
-    out.push_str(" parity=")
-    out.push_str(if m.bp_cmp.parity_exact { "EXACT" } else { "MISMATCH" })
-    out.push_str("\nMaterials (floating vs sunken at t=")
-    push_f64_2dp(mut out, m.sim_time_s.to_f64())
-    out.push_str(" s):\n")
-    let ms = m.material_stats.view_of()
-    for i in 0u64..ms.len() {
-        let s = ms[i]
-        out.push_str("  ")
-        out.push_str(material_label(s.mat_id))
-        out.push_str(": total=")
-        push_u64_dec(mut out, s.total.to_u64())
-        out.push_str(" floating=")
-        push_u64_dec(mut out, s.floating.to_u64())
-        out.push_str(" sunken=")
-        push_u64_dec(mut out, s.sunken.to_u64())
-        out.push_str(" mean_y=")
-        push_f64_2dp(mut out, s.mean_y.to_f64())
-        out.push_str(" m\n")
-    }
-    out.push_str("Render: ")
-    push_u64_dec(mut out, m.render_width.to_u64())
-    out.push_str("x")
-    push_u64_dec(mut out, m.render_height.to_u64())
-    out.push_str(" | SPP: ")
-    push_u64_dec(mut out, m.render_spp.to_u64())
-    out.push_str(" | Workers: ")
-    push_u64_dec(mut out, m.workers.to_u64())
-    out.push_str(" | RtBvh: ")
-    push_u64_dec(mut out, m.bvh_prim_count)
-    out.push_str(" spheres / ")
-    push_u64_dec(mut out, m.bvh_node_count)
-    out.push_str(" nodes\nRender Rays: ")
-    push_u64_dec(mut out, m.render_total_rays)
-    out.push_str(" total (")
-    push_u64_dec(mut out, m.render_primary_rays)
-    out.push_str(" primary + ")
-    push_u64_dec(mut out, m.render_bounce_rays)
-    out.push_str(" secondary) | ")
-    push_f64_2dp(mut out, render_ms)
-    out.push_str(" ms | ")
-    push_f64_2dp(mut out, mrays_per_sec)
-    out.push_str(" Mrays/sec\nOutput: ")
-    out.push_str(ppm_path)
-    out.push_str(" (")
-    push_u64_dec(mut out, actual_ppm_bytes)
-    out.push_str(" bytes, P6 binary PPM)\n")
-    out.into_str_lossy()
-}
-
-/// Entry point: runs the flagship 4,096-ball sunlit ocean physics + raytrace showcase on real
-/// multi-core OS threads (`std.tasks.PoolTasks`), writes `/tmp/vein_ocean_balls.ppm`, and
-/// prints the complete benchmark report.
+/// Entry point: runs the ECS flagship showcase, writes `/tmp/vein_ocean_balls.ppm`, and reports metrics.
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
         let spec = OceanDemoSpec.flagship()
-        let (metrics, img) = run_ocean_demo(spec)
-
-        let ppm_bytes = vein_render3d.encode_ppm_p6_bytes(
-            img.width,
-            img.height,
-            img.rgb.view_of(),
-        )
-        let write_ok = try {
-            std.sys.Fs.write_atomic(spec.output_ppm_path, ppm_bytes.view_of())?
+        let out_path = OUTPUT_PPM_PATH
+        let st = run_ocean_ecs(move spec)
+        if st.schedule_err.len() > 0u64 {
+            std.sys.Stdio.eprintln(st.schedule_err)
+            return
+        }
+        let img = match st.image { .Some(v) => v, .None => return }
+        let bp = match st.bp_cmp { .Some(v) => v, .None => return }
+        let ppm = vein_render3d.encode_ppm_p6_image(img)
+        let _ = try {
+            std.sys.Fs.write_atomic(out_path, ppm.view_of())?
             true
         } catch {
             std.sys.IoError { .. } => false,
         }
-
-        let report = format_demo_report(metrics, spec.output_ppm_path, ppm_bytes.len())
-        let out = std.bytes.Bytes.with_capacity(report.len() + 64u64)
-        out.push_str(report)
-        if !write_ok {
-            out.push_str("WARNING: failed to write PPM output file\n")
-        }
+        let mat_stats = summarize_materials(st.world, st.waves)
+        let rep = fmt_ocean_report(
+            st.world.body_count(), st.sim.ticks, st.effective_substeps, st.world.sim_time, st.waves.wave_count,
+            st.eff_workers, st.wb_ns, st.contacts_ns, st.active_contacts, st.peak_accel_g,
+            bp, mat_stats.view_of(), img.width, img.height, img.stats.spp, st.render.fast_mode,
+            st.world.body_count(), st.bvh_nodes, img.stats.primary_rays, img.stats.bounce_rays,
+            st.render_ns, ppm.len(), out_path,
+        )
+        let rep_buf = std.bytes.of_str(rep)
         let _ = try {
-            std.sys.Stdio.write_out(out.view_of())?
+            std.sys.Stdio.write_out(rep_buf.view_of())?
             true
         } catch {
             std.sys.IoError { .. } => false,

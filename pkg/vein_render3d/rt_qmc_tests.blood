@@ -225,3 +225,69 @@ test "prop rt_qmc parallel matches single-threaded bit-exact across random dims 
     }
     let _ = seed
 }
+
+test "rt_qmc specular chain evaluates all lights through solid glass pane with unbiased parity" {
+    let mats = Vec.new<RtMaterial>()
+    // 0: matte gray wall
+    mats.push(RtMaterial.diffuse(vein_math.vec3(0.70f32, 0.70f32, 0.70f32)))
+    // 1: solid clear glass pane
+    mats.push(RtMaterial.dielectric(1.50f32, vein_math.vec3(0.96f32, 0.99f32, 0.98f32), 0.02f32))
+    // 2: warm left light
+    mats.push(RtMaterial.emissive(vein_math.vec3(5.0f32, 2.5f32, 1.0f32)))
+    // 3: cool right light
+    mats.push(RtMaterial.emissive(vein_math.vec3(1.0f32, 2.8f32, 5.5f32)))
+
+    let spheres = Vec.new<RtSphere>()
+    let boxes = Vec.new<RtBox>()
+    // Glass pane right in front of the diffuse wall (entry depth 0 -> exit depth 1 -> wall depth 2).
+    boxes.push(RtBox.new(vein_math.vec3(-3.0f32, -2.0f32, -2.2f32), vein_math.vec3(3.0f32, 3.0f32, -2.0f32), 1u32))
+    // Diffuse wall behind the glass pane (prim_id = 1).
+    boxes.push(RtBox.new(vein_math.vec3(-4.0f32, -2.0f32, -4.0f32), vein_math.vec3(4.0f32, 4.0f32, -3.8f32), 0u32))
+    // Two ceiling area lights (prim_id = 2, 3).
+    let l1_min = vein_math.vec3(-2.5f32, 2.8f32, -3.6f32)
+    let l1_max = vein_math.vec3(-0.5f32, 2.9f32, -2.3f32)
+    let l2_min = vein_math.vec3(0.5f32, 2.8f32, -3.6f32)
+    let l2_max = vein_math.vec3(2.5f32, 2.9f32, -2.3f32)
+    boxes.push(RtBox.new(l1_min, l1_max, 2u32))
+    boxes.push(RtBox.new(l2_min, l2_max, 3u32))
+
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+    let lights = Vec.new<RtAreaLight>()
+    lights.push(RtAreaLight.new(l1_min, l1_max, vein_math.vec3(0.0f32, -1.0f32, 0.0f32), vein_math.vec3(5.0f32, 2.5f32, 1.0f32), 2u32))
+    lights.push(RtAreaLight.new(l2_min, l2_max, vein_math.vec3(0.0f32, -1.0f32, 0.0f32), vein_math.vec3(1.0f32, 2.8f32, 5.5f32), 3u32))
+
+    let cfg = RtConfig.new(4u32, 4u32, 1u32, 6u32, 808u64)
+        .with_sky(vein_math.Vec3.zero(), vein_math.Vec3.zero())
+    let ray = RtRay.new(vein_math.vec3(0.0f32, 0.8f32, 0.0f32), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 100.0f32)
+
+    let n = 1024u32
+    let nf = n.to_f64()
+    let nee_r = 0.0f64
+    let nee_b = 0.0f64
+    let qmc_r = 0.0f64
+    let qmc_b = 0.0f64
+    let qmc_bounces = 0u64
+
+    for s in 0u32..n {
+        let r1 = RtRng.from_pixel(404u64, 2u32, 2u32, s)
+        let (cn, _) = trace_path_sample_nee_unit(bvh, mats.view_of(), lights.view_of(), ray, cfg, 0.0f32, mut r1)
+        nee_r = nee_r + cn.x.to_f64()
+        nee_b = nee_b + cn.z.to_f64()
+
+        let r2 = RtRng.from_pixel(404u64, 2u32, 2u32, s)
+        let (cq, bq) = trace_path_sample_qmc_nee_unit(bvh, mats.view_of(), lights.view_of(), ray, cfg, 0.0f32, 2u32, 2u32, s, mut r2)
+        qmc_r = qmc_r + cq.x.to_f64()
+        qmc_b = qmc_b + cq.z.to_f64()
+        qmc_bounces = qmc_bounces + bq
+    }
+
+    let mnr = nee_r / nf
+    let mnb = nee_b / nf
+    let mqr = qmc_r / nf
+    let mqb = qmc_b / nf
+    // Must see non-zero wall radiance behind glass and match rt_nee unbiasedly!
+    assert qmc_bounces > n.to_u64() * 2u64
+    assert mqr > 0.05f64 && mqb > 0.05f64
+    assert std.f64.abs(mqr - mnr) <= mnr * 0.15f64
+    assert std.f64.abs(mqb - mnb) <= mnb * 0.15f64
+}

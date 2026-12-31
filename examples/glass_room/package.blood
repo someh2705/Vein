@@ -1,12 +1,13 @@
-/// glass_room: Flagship multi-threaded NEE+MIS ray-traced glass room showcase and BVH benchmark.
+/// glass_room: Clean ECS-driven raw unbiased QMC + All-Light NEE ray-traced glass room showcase.
 Package {
     name: "glass_room"
-    version: "4.0.0"
+    version: "4.11.0"
     src: "."
     entry: "glass_room.main"
     caps: [.Clock, .Fs, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
         Dep { name: "vein_render" }
         Dep { name: "vein_render3d" }
     ]

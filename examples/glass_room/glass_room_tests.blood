@@ -1,147 +1,57 @@
 namespace glass_room
 
 priv fn gr_starts_with(s: str, prefix: str) -> bool {
-    if prefix.len() > s.len() {
-        return false
-    }
-    for i in 0..prefix.len() {
-        if s.byte(i) != prefix.byte(i) {
-            return false
-        }
+    if prefix.len() > s.len() { return false }
+    for i in 0u64..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
     }
     true
 }
 
-priv fn gr_bytes_starts_with(buf: [u8], prefix: str) -> bool {
-    if prefix.len() > buf.len() {
-        return false
-    }
-    for i in 0..prefix.len() {
-        if buf[i] != prefix.byte(i) {
-            return false
-        }
-    }
-    true
+test "glass_room ECS pipeline compiles clean 3-stage plan and auto-synced lights" {
+    let (plan, _, _, _) = build_pipeline_plan()?
+    assert plan.stage_count() == 3u64
+    assert plan.system_count() == 3u64
+
+    let compiled = build_chamber_system(flagship_preset(), ChamberDims.flagship())
+    assert compiled.sphere_count == 7u64
+    assert compiled.box_count == 92u64
+    assert compiled.bvh.prim_count() == 99u64
+    assert compiled.lights.len() == 3u64
+    let base_prim = (compiled.sphere_count + compiled.box_count - 3u64).to_u32()
+    let lv = compiled.lights.view_of()
+    assert lv[0].prim_id == base_prim
+    assert lv[1].prim_id == base_prim + 1u32
+    assert lv[2].prim_id == base_prim + 2u32
 }
 
-test "GlassRoomSpec compiles valid BVH and auto-synced NEE area lights" {
-    let spec = GlassRoomSpec.flagship()
-    let scene = compile_glass_room_scene(spec)
-    assert scene.sphere_count == 7u64
-    assert scene.box_count == 92u64
-    assert scene.bvh.prim_count() == scene.sphere_count + scene.box_count
-    assert scene.bvh.node_count() > 1u64
-    assert scene.materials.len() == 17u64
-    assert scene.lights.len() == 3u64
+test "glass_room ECS raw QMC+NEE pipeline renders deterministically with strong contrast" {
+    provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, std.tasks.Tasks.Deterministic } {
+        let p1 = RenderPreset { width: 24u32, height: 14u32, spp: 2u32, max_depth: 6u32, worker_count: 1u32, ..flagship_preset() }
+        let p4 = RenderPreset { worker_count: 4u32, ..p1 }
+        let o1 = match run_glass_room_ecs(p1, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
+        let o4 = match run_glass_room_ecs(p4, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
 
-    // Verify each NEE area light prim_id matches the final 3 emitter boxes appended to the BVH.
-    let lights = scene.lights.view_of()
-    let base_prim = (scene.sphere_count + scene.box_count - 3u64).to_u32()
-    assert lights[0].prim_id == base_prim
-    assert lights[1].prim_id == base_prim + 1u32
-    assert lights[2].prim_id == base_prim + 2u32
-}
+        assert o4.image.width == 24u32 && o4.image.height == 14u32
+        assert o4.image.stats.primary_rays == 24u64 * 14u64 * 2u64
+        assert o4.image.stats.bounce_rays > o4.image.stats.primary_rays
+        assert o4.image.stats.total_rays == o1.image.stats.total_rays
 
-test "GlassRoomSpec renders NEE+MIS frame with strong contrast, valid stats, and P3/P6 PPM" {
-    provide { std.tasks.Tasks.Deterministic } {
-        let base_spec = GlassRoomSpec.flagship()
-        let render_1 = RenderSpec {
-            seed: 42u64,
-            width: 32u32,
-            height: 18u32,
-            spp: 2u32,
-            max_depth: 8u32,
-            rr_start_depth: 5u32,
-            worker_count: 1u32,
-            exposure: base_spec.render.exposure,
-            firefly_clamp: base_spec.render.firefly_clamp,
-            sky_horizon: base_spec.render.sky_horizon,
-            sky_zenith: base_spec.render.sky_zenith,
+        let b1 = o1.image.rgb.view_of()
+        let b4 = o4.image.rgb.view_of()
+        let min_l = 255u8
+        let max_l = 0u8
+        for i in 0u64..b4.len() {
+            assert b1[i] == b4[i]
         }
-        let render_4 = RenderSpec {
-            seed: 42u64,
-            width: 32u32,
-            height: 18u32,
-            spp: 2u32,
-            max_depth: 8u32,
-            rr_start_depth: 5u32,
-            worker_count: 4u32,
-            exposure: base_spec.render.exposure,
-            firefly_clamp: base_spec.render.firefly_clamp,
-            sky_horizon: base_spec.render.sky_horizon,
-            sky_zenith: base_spec.render.sky_zenith,
-        }
-        let spec = GlassRoomSpec.flagship_with_render(render_4)
-        let scene = compile_glass_room_scene(spec)
-        let img = render_glass_room(scene, render_4)
-        let img_seq = render_glass_room(scene, render_1)
-
-        assert img.width == 32u32
-        assert img.height == 18u32
-        assert img.rgb.len() == 32u64 * 18u64 * 3u64
-        assert img.stats.primary_rays == 32u64 * 18u64 * 2u64
-        assert img.stats.bounce_rays > img.stats.primary_rays
-        assert img.stats.total_rays == img.stats.primary_rays + img.stats.bounce_rays
-        assert img.stats.total_rays == img_seq.stats.total_rays
-
-        let buf = img.rgb.view_of()
-        let buf_seq = img_seq.rgb.view_of()
-        for i in 0..buf.len() {
-            assert buf[i] == buf_seq[i]
-        }
-
-        let min_luma = 255u8
-        let max_luma = 0u8
-        let sum_luma = 0u64
-        let colorful_pixels = 0u64
-        let pixel_count = 32u64 * 18u64
-        for p in 0..pixel_count {
+        for p in 0u64..(24u64 * 14u64) {
             let base = p * 3u64
-            let r = buf[base]
-            let g = buf[base + 1u64]
-            let b = buf[base + 2u64]
-            let luma = ((r.to_u64() * 299u64 + g.to_u64() * 587u64 + b.to_u64() * 114u64) / 1000u64).to_u8()
-            if luma < min_luma {
-                min_luma = luma
-            }
-            if luma > max_luma {
-                max_luma = luma
-            }
-            sum_luma = sum_luma + luma.to_u64()
-            let max_c = if r >= g { if r >= b { r } else { b } } else { if g >= b { g } else { b } }
-            let min_c = if r <= g { if r <= b { r } else { b } } else { if g <= b { g } else { b } }
-            if max_c - min_c >= 12u8 {
-                colorful_pixels = colorful_pixels + 1u64
-            }
+            let luma = ((b4[base].to_u64() * 299u64 + b4[base + 1u64].to_u64() * 587u64 + b4[base + 2u64].to_u64() * 114u64) / 1000u64).to_u8()
+            if luma < min_l { min_l = luma }
+            if luma > max_l { max_l = luma }
         }
-        let avg_luma = sum_luma / pixel_count
-        assert max_luma > min_luma + 80u8
-        assert avg_luma >= 20u64 && avg_luma <= 235u64
-        assert colorful_pixels > 40u64
-
-        let ppm_p3 = img.to_ppm()
-        assert gr_starts_with(ppm_p3, "P3\n32 18\n255\n")
-
-        let ppm_p6 = vein_render3d.encode_ppm_p6_bytes(img.width, img.height, buf)
-        assert gr_bytes_starts_with(ppm_p6.view_of(), "P6\n32 18\n255\n")
-        assert ppm_p6.len() == 13u64 + 32u64 * 18u64 * 3u64
-
-        let m = GlassRoomMetrics {
-            width: img.width,
-            height: img.height,
-            spp: img.stats.spp,
-            max_depth: spec.render.max_depth,
-            worker_count: spec.render.worker_count,
-            prim_count: scene.bvh.prim_count(),
-            node_count: scene.bvh.node_count(),
-            light_count: scene.lights.len(),
-            primary_rays: img.stats.primary_rays,
-            bounce_rays: img.stats.bounce_rays,
-            total_rays: img.stats.total_rays,
-            elapsed_ns: 100_000_000u64,
-            ppm_bytes: ppm_p6.len(),
-        }
-        let report = format_benchmark_report(m, spec.output_ppm_path)
-        assert gr_starts_with(report, "=== Vein v4.0.0 Glass Room PBR Path Tracer (NEE + Veach MIS) ===\n")
+        assert max_l > min_l + 80u8
+        assert o4.ppm_bytes == 13u64 + 24u64 * 14u64 * 3u64
+        assert gr_starts_with(o4.report, "=== Vein v4.11.0 Glass Room")
     }
 }

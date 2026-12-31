@@ -42,12 +42,8 @@ pub fn qmc_pixel_shift(seed: u64, px: u32, py: u32, stream_id: u32) -> (f32, f32
     (sx, sy)
 }
 
-/// Evaluates direct lighting against **ALL** visible facing area lights (`p_select = 1.0` per light)
-/// using per-light Cranley-Patterson R2 stratification and exact Veach power-heuristic MIS.
-///
-/// Intended for `depth == 0` where evaluating every area light eliminates `N`-way direct-light
-/// selection variance on walls and floors while remaining 100% physically unbiased.
-pub fn eval_direct_lighting_all_lights_qmc(
+/// Internal depth-keyed all-light direct lighting helper (`stream_id` decorrelated per depth).
+priv fn qmc_eval_direct_all_lights_depth(
     bvh: RtBvh,
     hit: RtHit,
     wo: vein_math.Vec3,
@@ -57,6 +53,7 @@ pub fn eval_direct_lighting_all_lights_qmc(
     px: u32,
     py: u32,
     sample_idx: u32,
+    depth: u32,
 ) -> (vein_math.Vec3, u64) {
     let n_lights = lights.len()
     if n_lights == 0u64 {
@@ -85,6 +82,7 @@ pub fn eval_direct_lighting_all_lights_qmc(
     let acc_b = 0.0f32
     let shadow_rays = 0u64
     let origin = rt_offset_origin(hit.point, n, true)
+    let stream_base = 2u32 + depth * 16u32
 
     for li in 0u64..n_lights {
         let light = lights[li]
@@ -92,7 +90,7 @@ pub fn eval_direct_lighting_all_lights_qmc(
         if rad.x <= 0.0f32 && rad.y <= 0.0f32 && rad.z <= 0.0f32 {
             continue
         }
-        let (sx, sy) = qmc_pixel_shift(seed, px, py, 2u32 + li.to_u32())
+        let (sx, sy) = qmc_pixel_shift(seed, px, py, stream_base + li.to_u32())
         let (u1, u2) = qmc_r2_2d(sample_idx, sx, sy)
         let (l_pt, area_pdf, face_n) = nee_sample_light_detail(light, u1, u2)
         if area_pdf <= QMC_EPS {
@@ -154,6 +152,26 @@ pub fn eval_direct_lighting_all_lights_qmc(
     (vein_math.Vec3.new(acc_r, acc_g, acc_b), shadow_rays)
 }
 
+/// Evaluates direct lighting against **ALL** visible facing area lights (`p_select = 1.0` per light)
+/// using per-light Cranley-Patterson R2 stratification and exact Veach power-heuristic MIS.
+///
+/// Intended for `depth == 0` (and the first diffuse/rough surface seen through a specular chain)
+/// where evaluating every area light eliminates `N`-way direct-light selection variance while
+/// remaining 100% physically unbiased.
+pub fn eval_direct_lighting_all_lights_qmc(
+    bvh: RtBvh,
+    hit: RtHit,
+    wo: vein_math.Vec3,
+    mat: RtMaterial,
+    lights: [RtAreaLight],
+    seed: u64,
+    px: u32,
+    py: u32,
+    sample_idx: u32,
+) -> (vein_math.Vec3, u64) {
+    qmc_eval_direct_all_lights_depth(bvh, hit, wo, mat, lights, seed, px, py, sample_idx, 0u32)
+}
+
 /// Computes exact BSDF-hit MIS weight against an emitter when `prev_all_lights` is `true`
 /// (`p_select = 1.0` matching `depth == 0` all-light NEE) or `false` (`p_select = 1 / active_count`
 /// matching `depth >= 1` single-light NEE). Guarantees `w_nee + w_bsdf == 1.0` with zero double-counting.
@@ -197,11 +215,13 @@ priv fn qmc_emissive_mis_weight(
     power_heuristic(prev_bsdf_pdf, matched_pdf_sum)
 }
 
-/// Unbiased QMC + All-Light depth-0 NEE + Veach MIS path sample integrator (zero per-ray heap allocs).
+/// Unbiased QMC + All-Light Specular-Chain NEE + Veach MIS path sample integrator (zero per-ray heap allocs).
 ///
-/// - At `depth == 0`: evaluates ALL visible area lights (`p_select = 1.0`, per-light R2 stratified)
-///   and uses R2 stratified `(u1, u2)` for the primary diffuse/metal BSDF bounce.
-/// - At `depth >= 1`: uses single-light NEE + exact Veach MIS matching `trace_path_sample_nee_unit`.
+/// - Tracks `is_specular_chain` through `.Dielectric` and glossy/mirror `.Metal` (`roughness <= 0.15`)
+///   bounces up to `depth <= 2` so both `depth == 0` AND the first diffuse/rough surface seen through
+///   glass panes or mirrors evaluate ALL visible area lights (`p_select = 1.0`, per-light R2 stratified)
+///   with exact complementary MIS (`prev_all_lights = true`).
+/// - Beyond the specular chain: uses single-light NEE + exact Veach MIS matching `trace_path_sample_nee_unit`.
 /// - Symmetric indirect-only `firefly_clamp` (`depth > 0` for NEE, `depth > 1` for BSDF emitter/sky)
 ///   keeps 1-bounce direct lighting and glossy specular highlights 100% unbiased.
 priv fn trace_path_sample_qmc_nee_unit(
@@ -228,6 +248,7 @@ priv fn trace_path_sample_qmc_nee_unit(
     let prev_specular = true
     let prev_all_lights = false
     let prev_bsdf_pdf = 0.0f32
+    let is_specular_chain = true
 
     let sky_h = rt_sanitize_finite_nonneg_vec3(cfg.sky_horizon)
     let sky_z = rt_sanitize_finite_nonneg_vec3(cfg.sky_zenith)
@@ -288,9 +309,10 @@ priv fn trace_path_sample_qmc_nee_unit(
                         if depth + 1u32 >= cfg.max_depth {
                             break
                         }
+                        let use_all_lights = is_specular_chain && depth <= 2u32
                         if lights.len() > 0u64 {
-                            let (direct, s_rays) = if depth == 0u32 {
-                                eval_direct_lighting_all_lights_qmc(
+                            let (direct, s_rays) = if use_all_lights {
+                                qmc_eval_direct_all_lights_depth(
                                     bvh,
                                     hit,
                                     wo,
@@ -300,6 +322,7 @@ priv fn trace_path_sample_qmc_nee_unit(
                                     px,
                                     py,
                                     sample_idx,
+                                    depth,
                                 )
                             } else {
                                 eval_direct_lighting_unit(bvh, hit, wo, mat, lights, mut rng)
@@ -339,9 +362,9 @@ priv fn trace_path_sample_qmc_nee_unit(
                             tp_b = tp_b * inv_s
                         }
 
-                        // R2-stratified bounce at depth == 0; independent RNG at depth >= 1.
-                        let (u1, u2) = if depth == 0u32 {
-                            let (bsx, bsy) = qmc_pixel_shift(cfg.seed, px, py, 1u32)
+                        // R2-stratified bounce on specular-chain vertices; independent RNG beyond.
+                        let (u1, u2) = if use_all_lights {
+                            let (bsx, bsy) = qmc_pixel_shift(cfg.seed, px, py, 1u32 + depth * 16u32)
                             qmc_r2_2d(sample_idx, bsx, bsy)
                         } else {
                             (rng.next_f32(), rng.next_f32())
@@ -350,7 +373,8 @@ priv fn trace_path_sample_qmc_nee_unit(
                         let cos_i = hit.normal.dot(new_dir)
                         let new_origin = rt_offset_origin(hit.point, hit.normal, true)
                         prev_specular = false
-                        prev_all_lights = depth == 0u32
+                        prev_all_lights = use_all_lights
+                        is_specular_chain = false
                         prev_bsdf_pdf = if cos_i > 0.0f32 { cos_i / 3.14159265358979323846f32 } else { 0.0f32 }
                         cur_ray = RtRay.new(new_origin, new_dir, RT_BOUNCE_T_MIN, RT_RAY_T_MAX)
                         bounce_rays = bounce_rays + 1u64
@@ -361,9 +385,10 @@ priv fn trace_path_sample_qmc_nee_unit(
                         }
                         let r = rt_clamp_f32(roughness, 0.0f32, 1.0f32)
                         let is_mirror = r * r <= 1.0e-4f32
+                        let use_all_lights = is_specular_chain && depth <= 2u32
                         if !is_mirror && lights.len() > 0u64 {
-                            let (direct, s_rays) = if depth == 0u32 {
-                                eval_direct_lighting_all_lights_qmc(
+                            let (direct, s_rays) = if use_all_lights {
+                                qmc_eval_direct_all_lights_depth(
                                     bvh,
                                     hit,
                                     wo,
@@ -373,6 +398,7 @@ priv fn trace_path_sample_qmc_nee_unit(
                                     px,
                                     py,
                                     sample_idx,
+                                    depth,
                                 )
                             } else {
                                 eval_direct_lighting_unit(bvh, hit, wo, mat, lights, mut rng)
@@ -393,8 +419,8 @@ priv fn trace_path_sample_qmc_nee_unit(
                             rad_b = rad_b + d_clamped.z
                         }
 
-                        let (u1, u2) = if depth == 0u32 {
-                            let (bsx, bsy) = qmc_pixel_shift(cfg.seed, px, py, 1u32)
+                        let (u1, u2) = if use_all_lights {
+                            let (bsx, bsy) = qmc_pixel_shift(cfg.seed, px, py, 1u32 + depth * 16u32)
                             qmc_r2_2d(sample_idx, bsx, bsy)
                         } else {
                             (rng.next_f32(), rng.next_f32())
@@ -422,7 +448,9 @@ priv fn trace_path_sample_qmc_nee_unit(
                         }
                         let new_origin = rt_offset_origin(hit.point, hit.normal, true)
                         prev_specular = is_mirror
-                        prev_all_lights = depth == 0u32
+                        prev_all_lights = if is_mirror { false } else { use_all_lights }
+                        // Keep specular chain alive through glossy/mirror metals (roughness <= 0.15) up to depth 2.
+                        is_specular_chain = is_specular_chain && depth < 2u32 && r <= 0.15f32
                         prev_bsdf_pdf = if is_mirror {
                             0.0f32
                         } else {
@@ -460,6 +488,8 @@ priv fn trace_path_sample_qmc_nee_unit(
                         let new_origin = rt_offset_origin(hit.point, hit.normal, sc.reflected)
                         prev_specular = true
                         prev_all_lights = false
+                        // Preserve specular chain through dielectric entry/exit up to depth 2.
+                        is_specular_chain = is_specular_chain && depth < 2u32
                         prev_bsdf_pdf = 0.0f32
                         cur_ray = RtRay.new(new_origin, sc.dir, RT_BOUNCE_T_MIN, RT_RAY_T_MAX)
                         bounce_rays = bounce_rays + 1u64
