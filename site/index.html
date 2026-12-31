@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein v4.5.0 — Core Game Engine for Blood</title>
-  <meta name="description" content="24 core Blood packages (23 pure caps: [] simulation libraries plus vein_app) with flagship glass_room PBR path tracer and 4,096-ball sunlit ocean simulation." />
-  <meta name="theme-color" content="#0c0d10" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0d10'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <title>Vein — Raw Physics &amp; Path Tracing in Blood</title>
+  <meta name="description" content="100% raw engine output in pure Blood: 128 SPP path tracing, 4,096-ball sunlit ocean physics at 1440p60, and 2,048-coin 2D rigid-body cascade at 720p60." />
+  <meta name="theme-color" content="#090a0e" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090a0e'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -14,103 +14,110 @@
     <div class="container nav-inner">
       <a href="#top" class="brand" aria-label="Vein Home">
         <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-          <rect x="1" y="1" width="30" height="30" rx="7" fill="#13151a" stroke="#262a33" stroke-width="1.5"/>
+          <rect x="1" y="1" width="30" height="30" rx="7" fill="#13151b" stroke="#272b36" stroke-width="1.5"/>
           <path d="M8.5 9.5L16 23.5L23.5 9.5" stroke="#e11d48" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span>Vein</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <a href="#flagship">Flagships</a>
+        <a href="#showcases">Showcases</a>
         <a href="#code">Code</a>
-        <a href="#packages">Packages</a>
-        <a href="#quickstart">Quickstart</a>
+        <a href="#run">Run</a>
         <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main>
-    <section class="hero" id="flagship" aria-labelledby="hero-title">
+    <section class="hero" aria-labelledby="hero-title">
       <div class="container">
-        <div class="hero-top">
-          <h1 id="hero-title">Build 2D and 3D games in Blood.</h1>
-          <p class="hero-sub">
-            24 core Blood packages (23 pure <code>caps: []</code> simulation libraries plus <code>vein_app</code>) with effect-driven DI, a <code>Portable</code> ECS with parallel stages, BVH/SI/XPBD physics, Gerstner ocean buoyancy, and a PBR path tracer.
-          </p>
-          <div class="hero-ctas">
-            <a href="#quickstart" class="btn btn-primary">Create a Project</a>
-            <a href="#code" class="btn btn-secondary">Read Core Code</a>
+        <p class="hero-kicker">100% raw engine output — zero denoiser, zero upscaling</p>
+        <h1 id="hero-title">Raw physics and path tracing in pure Blood.</h1>
+        <div class="hero-ctas">
+          <a href="#showcases" class="btn btn-primary">Watch Showcases</a>
+          <a href="https://github.com/someh2705/Vein" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+
+        <dl class="stat-strip">
+          <div>
+            <dt>Glass Room (128 SPP raw)</dt>
+            <dd>6.83 Mrays/s</dd>
           </div>
-          <dl class="hero-facts">
-            <div>
-              <dt>1-line check</dt>
-              <dd>192 ms</dd>
-            </div>
-            <div>
-              <dt>Glass Room</dt>
-              <dd>7.41 Mrays/s</dd>
-            </div>
-            <div>
-              <dt>Ocean Physics</dt>
-              <dd>4.26M steps/s</dd>
-            </div>
-            <div>
-              <dt>XzCsrGrid vs Bvh3D</dt>
-              <dd>18.57x faster</dd>
-            </div>
-          </dl>
-        </div>
-
-        <div class="showcase-grid">
-          <figure class="render-panel">
-            <div class="render-head">
-              <span class="render-title">examples/glass_room · PBR path tracer</span>
-              <span class="render-meta">99 prims · 115 BVH nodes</span>
-            </div>
-            <img src="assets/glass_room_render.png" alt="Glass Room rendered by Vein's pure Blood PBR path tracer with chrome, gold, titanium spheres, crystal lens cube, and dielectric glass conservatory panes" class="render-img" />
-            <figcaption class="render-foot">
-              <code>blood run --release glass_room.main</code> · 640x360 @ 32 SPP · NEE + MIS · 4 OS threads · <strong>7.41 Mrays/sec</strong> (3.50x)
-            </figcaption>
-          </figure>
-
-          <figure class="render-panel">
-            <div class="render-head">
-              <span class="render-title">examples/ocean_balls · 4,096 balls</span>
-              <span class="render-meta">10 materials · 8 octaves</span>
-            </div>
-            <img src="assets/ocean_balls_render.png" alt="Sunlit ocean with 4,096 multi-material floating and sinking balls rendered in pure Blood" class="render-img" />
-            <figcaption class="render-foot">
-              <code>blood run --release ocean_balls.main</code> · 346.40 ms physics (<strong>4.26M</strong> ball-substeps/s) · render <strong>1.74 Mrays/sec</strong>
-            </figcaption>
-          </figure>
-        </div>
+          <div>
+            <dt>Ocean Physics (4,096 balls)</dt>
+            <dd>4.75M steps/s</dd>
+          </div>
+          <div>
+            <dt>XzCsrGrid vs cold Bvh3D</dt>
+            <dd>20.28x faster</dd>
+          </div>
+          <div>
+            <dt>1-line check (Blood 0.0.28)</dt>
+            <dd>192 ms</dd>
+          </div>
+        </dl>
       </div>
     </section>
 
-    <section class="section" id="highlights" aria-labelledby="highlights-title">
+    <section class="section" id="showcases" aria-labelledby="showcases-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="highlights-title">Core architecture</h2>
-          <p>Focused strictly on reusable simulation, physics, and rendering building blocks.</p>
+          <h2 id="showcases-title">Showcases</h2>
+          <p>Every frame and pixel rendered natively on 4 OS threads in Blood <code>0.0.28</code>.</p>
         </div>
-        <div class="highlights-grid">
-          <article class="highlight-card">
-            <h3>Effect-Driven DI</h3>
-            <p>Declare <code>needs { GameTime, AudioCue, Renderer }</code> and swap real I/O for <code>HeadlessRig</code> or <code>TestSpyRig</code> with one <code>provide</code> block.</p>
+
+        <div class="showcase-stack">
+          <article class="media-card">
+            <div class="media-head">
+              <div>
+                <h3>ocean_balls</h3>
+                <span class="media-sub">Native 2560x1440 @ 60 fps · 4,096 balls · 10 densities · 8 Gerstner octaves</span>
+              </div>
+              <span class="media-pill">1440p60 MP4</span>
+            </div>
+            <video class="media-frame" autoplay loop muted playsinline controls poster="assets/ocean_balls_render.png">
+              <source src="assets/ocean_balls_1440p60.mp4" type="video/mp4" />
+            </video>
+            <div class="media-foot">
+              <span>Physics: <strong>310.26 ms</strong> (4.75M ball-substeps/s, 1.74 g) · Broadphase: XzCsrGrid 0.23 ms vs cold Bvh3D 4.67 ms (<strong>20.28x</strong>, 256 == 256 pairs)</span>
+              <code>blood run --release ocean_balls.main</code>
+            </div>
           </article>
-          <article class="highlight-card">
-            <h3>Portable ECS &amp; Parallel Stages</h3>
-            <p><code>ArchetypeStore</code>, zero-alloc <code>ScratchArena</code>/<code>BitSet</code>, portable <code>handler_id</code> observers, and conflict-free <code>Schedule.parallel_stages()</code>.</p>
-          </article>
-          <article class="highlight-card">
-            <h3>Physics &amp; BVH</h3>
-            <p><code>Bvh2D</code>/<code>Bvh3D</code> dynamic trees, <code>IslandTracker</code> sleeping islands, warm-started <code>SiSolver2D</code>, and sub-stepped <code>XpbdSolver2D</code>.</p>
-          </article>
-          <article class="highlight-card">
-            <h3>Rendering &amp; Path Tracing</h3>
-            <p><code>RenderGraph</code> with dead-pass culling and CSR edges, <code>TiledLightGrid2D</code>, 64-bit <code>batch_sort</code>, <code>Frustum3D</code>, <code>RtBvh</code>, NEE + MIS, and <code>fork</code> strips.</p>
-          </article>
+
+          <div class="media-pair">
+            <article class="media-card">
+              <div class="media-head">
+                <div>
+                  <h3>coin_cascade</h3>
+                  <span class="media-sub">Native 1280x720 @ 60 fps · 2,048 coins · 5 gears · 2x 3-link arms</span>
+                </div>
+                <span class="media-pill">720p60 MP4</span>
+              </div>
+              <video class="media-frame" autoplay loop muted playsinline controls poster="assets/coin_cascade_render.png">
+                <source src="assets/coin_cascade_60fps.mp4" type="video/mp4" />
+              </video>
+              <div class="media-foot">
+                <span>Physics: <strong>946.48 ms</strong> (2.63 ms/tick, ramped 0-&gt;2,048, pin err 0.000263) · SDF render: <strong>12.72 ms</strong> (78.6 FPS)</span>
+                <code>blood run --release coin_cascade.main</code>
+              </div>
+            </article>
+
+            <article class="media-card">
+              <div class="media-head">
+                <div>
+                  <h3>glass_room</h3>
+                  <span class="media-sub">Raw 640x360 @ 128 SPP · 99 prims · 123 BVH nodes · 3 area lights</span>
+                </div>
+                <span class="media-pill">Raw Unfiltered</span>
+              </div>
+              <img class="media-frame" src="assets/glass_room_render.png" alt="Glass Room rendered raw at 128 SPP with zero denoiser in pure Blood" />
+              <div class="media-foot">
+                <span>240.97M rays in <strong>35.27 s</strong> · <strong>6.83 Mrays/sec</strong> · zero denoiser, unbiased 2D R2 QMC + NEE/MIS</span>
+                <code>blood run --release glass_room.main</code>
+              </div>
+            </article>
+          </div>
         </div>
       </div>
     </section>
@@ -118,12 +125,12 @@
     <section class="section" id="code" aria-labelledby="code-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="code-title">What Vein code looks like</h2>
-          <p>Real Blood snippets from <code>pkg/</code>.</p>
+          <h2 id="code-title">Real ECS code</h2>
+          <p><code>@derive(Copy, std.SoA)</code> components, conflict-free schedules, and Blood effect DI.</p>
         </div>
 
         <div class="code-viewer">
-          <div class="code-tabs" role="tablist" aria-label="Core code examples" id="codeTabs"></div>
+          <div class="code-tabs" role="tablist" aria-label="Example code" id="codeTabs"></div>
           <div class="code-panel" role="tabpanel">
             <div class="code-meta">
               <p id="codeDesc"></p>
@@ -136,141 +143,32 @@
       </div>
     </section>
 
-    <section class="section" id="packages" aria-labelledby="packages-title">
+    <section class="section" id="run" aria-labelledby="run-title">
       <div class="container">
-        <div class="section-head">
-          <h2 id="packages-title">Packages</h2>
-          <p>23 of 24 core library packages declare <code>caps: []</code> so simulation logic runs directly inside <code>blood test</code>. Only <code>vein_app</code> touches clock, files, or stdio.</p>
+        <div class="section-head compact">
+          <h2 id="run-title">Run locally</h2>
+          <p>Requires Blood <code>0.0.28</code>.</p>
         </div>
-
-        <div class="filter-bar" role="group" aria-label="Filter packages">
-          <button type="button" class="filter-btn active" data-filter="all">All (24)</button>
-          <button type="button" class="filter-btn" data-filter="core">Core &amp; App (5)</button>
-          <button type="button" class="filter-btn" data-filter="2d">2D (9)</button>
-          <button type="button" class="filter-btn" data-filter="3d">3D (3)</button>
-          <button type="button" class="filter-btn" data-filter="gameplay">AI, Net &amp; Tools (7)</button>
-        </div>
-
-        <div class="table-wrap">
-          <table class="pkg-table">
-            <thead>
-              <tr>
-                <th>Package</th>
-                <th>Caps</th>
-                <th>Purpose</th>
-              </tr>
-            </thead>
-            <tbody id="packagesBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="quickstart" aria-labelledby="quickstart-title">
-      <div class="container split-grid">
-        <div>
-          <div class="section-head compact">
-            <h2 id="quickstart-title">Create a project</h2>
-            <p>Requires Blood <code>0.0.28</code>. Add Vein's <code>pkg/</code> paths to <code>workspace.blood</code>.</p>
+        <div class="code-panel">
+          <div class="code-meta">
+            <span class="code-file">terminal</span>
+            <button type="button" class="copy-btn" data-copy-target="runCmds">Copy</button>
           </div>
-          <div class="code-panel">
-            <div class="code-meta">
-              <span class="code-file">workspace.blood &amp; my_game/package.blood</span>
-              <button type="button" class="copy-btn" data-copy-target="quickstartCmds">Copy</button>
-            </div>
-            <pre class="code-pre"><code id="quickstartCmds">// workspace.blood
-Workspace {
-    members: [
-        "my_game",
-        "Vein/pkg/vein_math",
-        "Vein/pkg/vein_ecs",
-        "Vein/pkg/vein_app",
-        "Vein/pkg/vein_render",
-        "Vein/pkg/vein_render3d",
-    ]
-    toolchain: "0.0.28"
-}
-
-// my_game/package.blood
-Package {
-    name: "my_game"
-    version: "0.1.0"
-    src: "."
-    entry: "my_game.main"
-    caps: [.Clock, .Fs, .Stdio]
-    deps: [
-        Dep { name: "vein_math" }
-        Dep { name: "vein_ecs" }
-        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "vein_render" }
-        Dep { name: "vein_render3d" }
-    ]
-}</code></pre>
-          </div>
-          <p class="bench-note">
-            Run both flagships: <code>git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein &amp;&amp; blood run --release glass_room.main &amp;&amp; blood run --release ocean_balls.main</code>.
-          </p>
+          <pre class="code-pre"><code id="runCmds">git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein
+blood run --release glass_room.main
+blood run --release ocean_balls.main
+blood run --release coin_cascade.main</code></pre>
         </div>
-
-        <!-- BENCH_DATA_START -->
-        <div id="benchSection"
-             data-cold-check-ms="1474"
-             data-inc-check-ms="192"
-             data-full-test-ms="20732"
-             data-inc-test-ms="2841"
-             data-tests-passed="436"
-             data-tests-cached="396"
-             data-tests-executed="40">
-          <div class="section-head compact">
-            <h2>Build speed</h2>
-            <p>Measured with <code>./scripts/bench_incremental.sh</code> (prior 32-member baseline).</p>
-          </div>
-          <div class="bench-box">
-            <div class="bench-row">
-              <span class="bench-label">Cold <code>blood check</code></span>
-              <div class="bar-track"><div class="bar-fill muted" style="width: 7.1%"></div></div>
-              <span class="bench-val">1.474s</span>
-            </div>
-            <div class="bench-row">
-              <span class="bench-label">1-line <code>blood check</code></span>
-              <div class="bar-track"><div class="bar-fill accent" style="width: 1.0%"></div></div>
-              <span class="bench-val accent">0.192s</span>
-            </div>
-            <div class="bench-sep"></div>
-            <div class="bench-row">
-              <span class="bench-label">Full <code>blood test</code></span>
-              <div class="bar-track"><div class="bar-fill muted" style="width: 100%"></div></div>
-              <span class="bench-val">20.732s</span>
-            </div>
-            <div class="bench-row">
-              <span class="bench-label">1-line <code>blood test</code></span>
-              <div class="bar-track"><div class="bar-fill ok" style="width: 13.7%"></div></div>
-              <span class="bench-val ok">2.841s</span>
-            </div>
-            <p class="bench-note">
-              1-line edit in <code>Vec4.truncate</code>: 7.7x faster check, 396/436 tests cached (40 executed).
-              Tested on <code>blood 0.0.28 (#de7e0ab5)</code>, Xeon Platinum 8581C.
-            </p>
-          </div>
-        </div>
-        <!-- BENCH_DATA_END -->
-        <p class="bench-note">
-          <code>glass_room</code> (4 OS threads, zero-merge <code>par_for_chunks_mut</code>): 640x360 @ 32 SPP, max depth 12, 99 prims / 115 BVH nodes, 48,178,297 rays in 6,499.75 ms (<strong>7.41 Mrays/sec</strong>, 3.50x vs 2.12 single-threaded baseline).
-        </p>
-        <p class="bench-note">
-          <code>ocean_balls</code> (4,096 balls, 10 materials, 180 ticks x 2 substeps = 3.00 s, 4 OS threads): <code>wave_buoyancy</code> 244.98 ms + <code>contacts_stage</code> 101.42 ms (<code>broadphase</code> 90.07 ms est, <code>solve</code> 11.35 ms est) = 346.40 ms (<strong>4.26M</strong> ball-substeps/sec, <code>peak_accel</code> 1.74 g); <code>XzCsrGrid</code> 0.25 ms/step vs cold <code>Bvh3D</code> rebuild 4.65 ms/step (<strong>18.57x</strong>, exact 256 == 256 pairs); render 640x360 @ 8 SPP, 4,209,983 rays in 2,418.72 ms (<strong>1.74 Mrays/sec</strong>).
-        </p>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Vein v4.5.0 · MIT License · Blood 0.0.28 (pre-alpha)</span>
+      <span>Vein · MIT License · Blood 0.0.28</span>
       <div class="footer-links">
-        <a href="#flagship">Flagships</a>
+        <a href="#showcases">Showcases</a>
         <a href="#code">Code</a>
-        <a href="#packages">Packages</a>
         <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>
