@@ -1,0 +1,184 @@
+namespace vein_physics3d
+
+priv fn si3_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+test "solver3d isotropic friction disk is rotationally invariant at 0 45 90 and 135 degrees" {
+    let angles = [0.0f32, 0.78539816f32, 1.57079633f32, 2.35619449f32]
+    let mu = 0.5f32
+    let speed = 10.0f32
+    let ref_mag = 0.0f32
+
+    for ai in 0u64..angles.len() {
+        let (sa, ca) = std.f32.sin_cos(angles[ai])
+        let bodies = RigidBody3D.SoA.new()
+        bodies.push(RigidBody3D.static_body(0.0f32, 0.0f32, 0.0f32, 0.0f32))
+        bodies.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, ca * speed, -4.0f32, sa * speed, 1.0f32, 0.0f32))
+
+        let contacts = Vec.new<SiContact3D>()
+        contacts.push(SiContact3D.new(0u64, 1u64, vein_math.Vec3.unit_y(), 0.0f32, mu, 0.0f32))
+        let solver = SiSolver3D.new()
+        let cfg = SiSolverConfig3D.default_config()
+        let solved = solver.solve_contacts_soa(mut bodies, mut contacts, 1.0f32 / 60.0f32, cfg)
+        assert solved == 1u64
+
+        let c = contacts[0]
+        assert std.f32.abs(c.normal_impulse - 4.0f32) < 1.0e-4f32
+        let jt_mag = std.f32.sqrt(c.tangent_impulse_1 * c.tangent_impulse_1 + c.tangent_impulse_2 * c.tangent_impulse_2)
+        // Must match the circular disk boundary mu * jn = 2.0 (NOT sqrt(2)*2.0 = 2.828 at 45 deg!).
+        assert std.f32.abs(jt_mag - (mu * c.normal_impulse)) < 1.0e-4f32
+        if ai == 0u64 {
+            ref_mag = jt_mag
+        } else {
+            assert std.f32.abs(jt_mag - ref_mag) < 1.0e-4f32
+        }
+        let cols = bodies.view_of()
+        assert std.f32.abs(cols.vy[1]) < 1.0e-4f32
+        let post_speed = std.f32.sqrt(cols.vx[1] * cols.vx[1] + cols.vz[1] * cols.vz[1])
+        assert std.f32.abs(post_speed - (speed - 2.0f32)) < 1.0e-4f32
+    }
+}
+
+priv fn si3_run_stack(warm: bool) -> f32 {
+    let bodies = RigidBody3D.SoA.new()
+    bodies.push(RigidBody3D.static_body(0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    for i in 1u64..5u64 {
+        bodies.push(RigidBody3D.dynamic(0.0f32, i.to_f32(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    }
+    let contacts = Vec.new<SiContact3D>()
+    for i in 0u64..4u64 {
+        contacts.push(SiContact3D.new(i, i + 1u64, vein_math.Vec3.unit_y(), 0.0f32, 0.6f32, 0.0f32))
+    }
+    let solver = SiSolver3D.new()
+    let cfg = SiSolverConfig3D.default_config()
+    cfg.iterations = 4u32
+    cfg.warm_start = warm
+    let dt = 1.0f32 / 60.0f32
+
+    for _ in 0..40 {
+        let cols = bodies.view_of_mut()
+        for i in 1u64..5u64 {
+            cols.vy[i] = cols.vy[i] - 9.81f32 * dt
+        }
+        let _ = solver.solve_contacts_soa(mut bodies, mut contacts, dt, cfg)
+    }
+
+    let cols = bodies.view_of()
+    assert cols.vx[0] == 0.0f32 && cols.vy[0] == 0.0f32 && cols.vz[0] == 0.0f32
+    let err = 0.0f32
+    for i in 1u64..5u64 {
+        err = err + std.f32.abs(cols.vy[i])
+        assert contacts[i - 1u64].normal_impulse >= 0.0f32
+    }
+    err
+}
+
+test "solver3d warm start stabilizes 4-box vertical stack" {
+    let cold_res = si3_run_stack(false)
+    let warm_res = si3_run_stack(true)
+    assert std.f32.is_finite(cold_res) && std.f32.is_finite(warm_res)
+    assert warm_res < cold_res
+    assert warm_res < 0.05f32
+}
+
+test "solver3d warm pullback resting threshold momentum conservation and guards" {
+    // Excessive pre-seeded warm-start impulses pull back cleanly to zero.
+    let bodies = RigidBody3D.SoA.new()
+    bodies.push(RigidBody3D.static_body(0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    bodies.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32))
+    let contacts = Vec.new<SiContact3D>()
+    let seeded = SiContact3D.new(0u64, 1u64, vein_math.Vec3.unit_y(), 0.0f32, 0.5f32, 0.0f32)
+    seeded.normal_impulse = 100.0f32
+    seeded.tangent_impulse_1 = 50.0f32
+    seeded.tangent_impulse_2 = 50.0f32
+    contacts.push(seeded)
+    let solver = SiSolver3D.new()
+    let cfg = SiSolverConfig3D.default_config()
+    assert solver.solve_contacts_soa(mut bodies, mut contacts, 1.0f32 / 60.0f32, cfg) == 1u64
+    assert std.f32.abs(contacts[0].normal_impulse) < 1.0e-4f32
+    assert std.f32.abs(contacts[0].tangent_impulse_1) < 1.0e-4f32
+    assert std.f32.abs(contacts[0].tangent_impulse_2) < 1.0e-4f32
+    assert std.f32.abs(bodies.view_of().vy[1]) < 1.0e-4f32
+
+    // Below bounce_vel_thresh produces zero micro-bounce even with high restitution.
+    let rest = RigidBody3D.SoA.new()
+    rest.push(RigidBody3D.static_body(0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    rest.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, 0.0f32, -0.5f32, 0.0f32, 1.0f32, 0.9f32))
+    let rc = Vec.new<SiContact3D>()
+    rc.push(SiContact3D.new(0u64, 1u64, vein_math.Vec3.unit_y(), 0.0f32, 0.5f32, 0.9f32))
+    assert solver.solve_contacts_soa(mut rest, mut rc, 1.0f32 / 60.0f32, cfg) == 1u64
+    assert std.f32.abs(rest.view_of().vy[1]) < 1.0e-5f32
+
+    // Momentum conservation between unequal dynamic bodies (m_a = 1, m_b = 3).
+    let pair = RigidBody3D.SoA.new()
+    pair.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, 3.0f32, 1.0f32, -2.0f32, 1.0f32, 0.8f32))
+    pair.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, -1.0f32, -2.0f32, 1.0f32, 3.0f32, 0.8f32))
+    let px0 = 1.0f32 * 3.0f32 + 3.0f32 * (-1.0f32)
+    let py0 = 1.0f32 * 1.0f32 + 3.0f32 * (-2.0f32)
+    let pz0 = 1.0f32 * (-2.0f32) + 3.0f32 * 1.0f32
+    let pc = Vec.new<SiContact3D>()
+    pc.push(SiContact3D.new(0u64, 1u64, vein_math.vec3(1.0f32, 1.0f32, 0.0f32), 0.0f32, 0.4f32, 0.8f32))
+    assert solver.solve_contacts_soa(mut pair, mut pc, 1.0f32 / 60.0f32, cfg) == 1u64
+    let pv = pair.view_of()
+    let px1 = 1.0f32 * pv.vx[0] + 3.0f32 * pv.vx[1]
+    let py1 = 1.0f32 * pv.vy[0] + 3.0f32 * pv.vy[1]
+    let pz1 = 1.0f32 * pv.vz[0] + 3.0f32 * pv.vz[1]
+    assert std.f32.abs(px1 - px0) < 1.0e-4f32
+    assert std.f32.abs(py1 - py0) < 1.0e-4f32
+    assert std.f32.abs(pz1 - pz0) < 1.0e-4f32
+
+    // Guards: invalid dt, zero iterations, degenerate normal, self/OOB.
+    assert solver.solve_contacts_soa(mut pair, mut pc, 0.0f32, cfg) == 0u64
+    assert solver.solve_contacts_soa(mut pair, mut pc, std.f32.NAN, cfg) == 0u64
+    let bad = Vec.new<SiContact3D>()
+    bad.push(SiContact3D.new(0u64, 0u64, vein_math.Vec3.unit_y(), 0.0f32, 0.5f32, 0.0f32))
+    bad.push(SiContact3D.new(0u64, 99u64, vein_math.Vec3.unit_y(), 0.0f32, 0.5f32, 0.0f32))
+    bad.push(SiContact3D.new(0u64, 1u64, vein_math.Vec3.zero(), 0.0f32, 0.5f32, 0.0f32))
+    assert solver.solve_contacts_soa(mut pair, mut bad, 1.0f32 / 60.0f32, cfg) == 0u64
+}
+
+test "property: solver3d obeys friction disk non-negative jn and momentum conservation" (seed: u64, mut random: std.Tape) {
+    let m_a = si3_draw_f32(mut random, 1, 10, 0.5f32)
+    let m_b = si3_draw_f32(mut random, 1, 10, 0.5f32)
+    let vax = si3_draw_f32(mut random, -20, 20, 0.5f32)
+    let vay = si3_draw_f32(mut random, -20, 20, 0.5f32)
+    let vaz = si3_draw_f32(mut random, -20, 20, 0.5f32)
+    let vbx = si3_draw_f32(mut random, -20, 20, 0.5f32)
+    let vby = si3_draw_f32(mut random, -20, 20, 0.5f32)
+    let vbz = si3_draw_f32(mut random, -20, 20, 0.5f32)
+    let nx = si3_draw_f32(mut random, -10, 10, 0.5f32)
+    let ny = si3_draw_f32(mut random, -10, 10, 0.5f32)
+    let nz = si3_draw_f32(mut random, -10, 10, 0.5f32)
+    let mu = si3_draw_f32(mut random, 0, 20, 0.1f32)
+    let rest = si3_draw_f32(mut random, 0, 10, 0.1f32)
+
+    let bodies = RigidBody3D.SoA.new()
+    bodies.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, vax, vay, vaz, m_a, rest))
+    bodies.push(RigidBody3D.dynamic(0.0f32, 0.0f32, 0.0f32, vbx, vby, vbz, m_b, rest))
+    let px0 = m_a * vax + m_b * vbx
+    let py0 = m_a * vay + m_b * vby
+    let pz0 = m_a * vaz + m_b * vbz
+
+    let contacts = Vec.new<SiContact3D>()
+    contacts.push(SiContact3D.new(0u64, 1u64, vein_math.vec3(nx, ny, nz), 0.02f32, mu, rest))
+    let solver = SiSolver3D.new()
+    let cfg = SiSolverConfig3D.default_config()
+    let solved = solver.solve_contacts_soa(mut bodies, mut contacts, 1.0f32 / 60.0f32, cfg)
+
+    let c = contacts[0]
+    assert c.normal_impulse >= 0.0f32
+    let jt_mag = std.f32.sqrt(c.tangent_impulse_1 * c.tangent_impulse_1 + c.tangent_impulse_2 * c.tangent_impulse_2)
+    assert jt_mag <= mu * c.normal_impulse + 1.0e-3f32
+
+    let cols = bodies.view_of()
+    assert std.f32.is_finite(cols.vx[0]) && std.f32.is_finite(cols.vy[0]) && std.f32.is_finite(cols.vz[0])
+    assert std.f32.is_finite(cols.vx[1]) && std.f32.is_finite(cols.vy[1]) && std.f32.is_finite(cols.vz[1])
+    let px1 = m_a * cols.vx[0] + m_b * cols.vx[1]
+    let py1 = m_a * cols.vy[0] + m_b * cols.vy[1]
+    let pz1 = m_a * cols.vz[0] + m_b * cols.vz[1]
+    assert std.f32.abs(px1 - px0) < 1.0e-3f32
+    assert std.f32.abs(py1 - py0) < 1.0e-3f32
+    assert std.f32.abs(pz1 - pz0) < 1.0e-3f32
+    assert solved <= 1u64
+}
