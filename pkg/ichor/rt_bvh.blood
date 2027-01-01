@@ -181,7 +181,7 @@ pub fn RtArc.new(cx: f32, cz: f32, y_min: f32, y_max: f32, radius: f32, ang_cent
     RtArc { cx, cz, y_min, y_max, radius, ang_center, ang_half, mat_id }
 }
 
-/// 36-byte `Copy` tagged analytic primitive stored contiguously inside `RtBvh`.
+/// Tagged primitive stored contiguously inside `RtBvh`.
 @derive(Copy, Show)
 pub enum RtPrim {
     Sphere(RtSphere),
@@ -189,6 +189,7 @@ pub enum RtPrim {
     Cone(RtCone),
     Capsule(RtCapsule),
     Arc(RtArc),
+    Triangle(RtTriangle),
 }
 
 /// 32-byte compact BVH node (2 nodes per 64-byte cache line).
@@ -857,6 +858,7 @@ priv fn intersect_prim_bounded(
         .Cone(c) => intersect_cone_bounded(c, ray, prim_id, t_limit),
         .Capsule(cp) => intersect_capsule_bounded(cp, ray, prim_id, t_limit),
         .Arc(ar) => intersect_arc_bounded(ar, ray, prim_id, t_limit),
+        .Triangle(tri) => intersect_triangle_bounded(tri, ray, prim_id, t_limit),
     }
 }
 
@@ -867,6 +869,7 @@ priv fn prim_hits_any(prim: RtPrim, ray: RtRay) -> bool {
         .Cone(c) => intersect_cone_bounded(c, ray, 0u32, ray.t_max) is .Some(_),
         .Capsule(cp) => intersect_capsule_bounded(cp, ray, 0u32, ray.t_max) is .Some(_),
         .Arc(ar) => intersect_arc_bounded(ar, ray, 0u32, ray.t_max) is .Some(_),
+        .Triangle(tri) => intersect_triangle_bounded(tri, ray, 0u32, ray.t_max) is .Some(_),
     }
 }
 
@@ -1005,6 +1008,7 @@ priv fn rt_prim_info(prim: RtPrim) -> (bool, RtBounds, vein_math.Vec3) {
             let c = vein_math.Vec3.new(0.5f32 * (cp.ax + cp.bx), 0.5f32 * (cp.ay + cp.by), 0.5f32 * (cp.az + cp.bz))
             (true, b, c)
         },
+        .Triangle(tri) => triangle_bounds(tri),
         .Arc(ar) => {
             if !std.f32.is_finite(ar.radius) || ar.radius <= 0.0f32 || ar.y_max <= ar.y_min {
                 return (false, rt_bounds_empty(), vein_math.Vec3.zero())

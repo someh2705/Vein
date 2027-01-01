@@ -1,0 +1,48 @@
+namespace ichor
+
+/// Two-sided facet. Winding determines the outward normal.
+@derive(Copy, Show)
+pub struct RtTriangle {
+    pub a: vein_math.Vec3,
+    pub b: vein_math.Vec3,
+    pub c: vein_math.Vec3,
+    pub mat_id: u32,
+}
+
+priv fn triangle_bounds(t: RtTriangle) -> (bool, RtBounds, vein_math.Vec3) {
+    if !rt_vec3_finite(t.a) || !rt_vec3_finite(t.b) || !rt_vec3_finite(t.c) {
+        return (false, rt_bounds_empty(), vein_math.Vec3.zero())
+    }
+    let n = t.b.sub(t.a).cross(t.c.sub(t.a))
+    if !rt_vec3_finite(n) || n.length_sq() <= 0.0f32 {
+        return (false, rt_bounds_empty(), vein_math.Vec3.zero())
+    }
+    let b = rt_bounds_grow_pt(rt_bounds_empty(), t.a.x, t.a.y, t.a.z)
+    b = rt_bounds_grow_pt(b, t.b.x, t.b.y, t.b.z)
+    b = rt_bounds_grow_pt(b, t.c.x, t.c.y, t.c.z)
+    (true, b, t.a.add(t.b).add(t.c).div_scalar(3.0f32))
+}
+
+priv fn intersect_triangle_bounded(
+    tri: RtTriangle, ray: RtRay, prim_id: u32, limit: f32,
+) -> Option<RtHit> {
+    let ab = tri.b.sub(tri.a)
+    let ac = tri.c.sub(tri.a)
+    let p = ray.dir.cross(ac)
+    let det = ab.dot(p)
+    if det == 0.0f32 || !std.f32.is_finite(det) { return .None }
+    let offset = ray.origin.sub(tri.a)
+    let u = offset.dot(p) / det
+    if !(u >= 0.0f32 && u <= 1.0f32) { return .None }
+    let q = offset.cross(ab)
+    let v = ray.dir.dot(q) / det
+    if !(v >= 0.0f32 && u + v <= 1.0f32) { return .None }
+    let t = ac.dot(q) / det
+    if !(t >= ray.t_min && t <= limit) { return .None }
+    let n = ab.cross(ac)
+    let len = n.length()
+    if !std.f32.is_finite(len) || len <= 0.0f32 { return .None }
+    let front_face = det > 0.0f32
+    let normal = n.div_scalar(if front_face { len } else { -len })
+    .Some(RtHit { t, point: ray.at(t), normal, front_face, mat_id: tri.mat_id, prim_id })
+}

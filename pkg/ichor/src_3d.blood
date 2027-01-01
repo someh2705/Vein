@@ -305,16 +305,18 @@ priv fn src_eval_surface(mat: Src3DMaterial, p: vein_math.Vec3, n: vein_math.Vec
         let board_coord = across * sc * 2.2f32
         let board_id = std.f32.floor(board_coord).to_i32()
         let board_f = src_fract(board_coord)
-        let board_tone = 0.86f32 + 0.24f32 * src_hash2(board_id, 13i32)
+        let board_tone = 0.82f32 + 0.32f32 * src_hash2(board_id, 13i32)
         let board_off = src_hash2(board_id, 29i32) * 5.0f32
         let seam_d = std.f32.min(board_f, 1.0f32 - board_f)
-        let seam = 0.80f32 + 0.20f32 * src_clamp01(seam_d / 0.025f32)
+        let seam = 0.72f32 + 0.28f32 * src_clamp01(seam_d / 0.018f32)
         let n1 = src_value_noise((along + board_off) * sc * 0.85f32, across * sc * 6.5f32)
         let n2 = src_value_noise((along + board_off) * sc * 2.8f32, across * sc * 24.0f32)
         let n3 = src_value_noise((along + board_off) * sc * 7.5f32, across * sc * 52.0f32)
         let cathedral = 0.5f32 + 0.5f32 * std.f32.sin((across * sc * 22.0f32 + n1 * 6.8f32 + 0.6f32 * std.f32.sin(along * sc * 1.4f32 + board_off)))
-        let ring_sharp = cathedral * cathedral
-        let pores = 1.0f32 - 0.26f32 * (n3 * n3 * n3)
+        let fiber_phase = across * sc * 122.0f32 + n1 * 14.0f32 + n2 * 3.4f32
+        let fiber = 0.5f32 + 0.5f32 * std.f32.sin(fiber_phase)
+        let ring_sharp = 0.72f32 * cathedral * cathedral + 0.28f32 * fiber
+        let pores = 1.0f32 - 0.22f32 * (n3 * n3 * n3) - 0.15f32 * fiber * fiber
         let mod_r = board_tone * seam * pores * (0.72f32 + 0.34f32 * (0.48f32 * ring_sharp + 0.34f32 * n1 + 0.18f32 * n2))
         let mod_g = board_tone * seam * pores * (0.68f32 + 0.36f32 * (0.50f32 * ring_sharp + 0.32f32 * n1 + 0.18f32 * n2))
         let mod_b = board_tone * seam * pores * (0.62f32 + 0.38f32 * (0.52f32 * ring_sharp + 0.30f32 * n1 + 0.18f32 * n2))
@@ -952,6 +954,7 @@ priv fn src_shade_sample(
     g: RtHitGeom,
     dir: vein_math.Vec3,
     rot: f32,
+    taps: u32,
 ) -> vein_math.Vec3 {
     if g.valid == 0u32 {
         return src_eval_sky(dir, l)
@@ -971,7 +974,6 @@ priv fn src_shade_sample(
     let kd = 1.0f32 - mat.metallic
 
     // 1. Direct IGN-rotated Vogel soft-disk sun + GGX specular
-    let taps = if cfg.width >= 2560u32 { 1u32 } else { 6u32 }
     let sun_vis = src_sun_visibility(scene.bvh, pt, gn, l, rot, taps)
     let ndotl = src_clamp01(vein_math.Vec3.dot(bn, l.sun_dir))
     let sun_diff = ndotl * sun_vis * cfg.sun_intensity * SRC_INV_PI * kd
@@ -1112,7 +1114,7 @@ pub fn ichor_3d_src_shade_system(
             for px in 0u32..cfg.width {
                 let idx = row + px.to_u64()
                 let rot = src_ign(px, py) * two_pi
-                if cfg.width < 2560u32 && src_is_edge_pixel(gv, cfg.width, cfg.height, px, py) {
+                if src_is_edge_pixel(gv, cfg.width, cfg.height, px, py) {
                     let ar = 0.0f32
                     let ag = 0.0f32
                     let ab = 0.0f32
@@ -1130,7 +1132,7 @@ pub fn ichor_3d_src_shade_system(
                                 depth: hit.t, mat_id: hit.mat_id, prim_id: hit.prim_id, valid: 1u32,
                             },
                         }
-                        let col = src_shade_sample(scene, cfg, cache, mats, l, sg, sray.dir, rot + si.to_f32() * 1.57f32)
+                        let col = src_shade_sample(scene, cfg, cache, mats, l, sg, sray.dir, rot + si.to_f32() * 1.57f32, 1u32)
                         ar = ar + col.x
                         ag = ag + col.y
                         ab = ab + col.z
@@ -1141,7 +1143,7 @@ pub fn ichor_3d_src_shade_system(
                 } else {
                     let g = gv[idx]
                     let dir = vein_math.Vec3.new(dxv[idx], dyv[idx], dzv[idx])
-                    let col = src_shade_sample(scene, cfg, cache, mats, l, g, dir, rot)
+                    let col = src_shade_sample(scene, cfg, cache, mats, l, g, dir, rot, 3u32)
                     ro.push(col.x)
                     go.push(col.y)
                     bo.push(col.z)
@@ -1254,16 +1256,6 @@ pub fn ichor_3d_src_shade_system(
     }
 }
 
-priv fn src_srgb_u8(lin: f32) -> u8 {
-    let x = src_clamp01(lin)
-    let s = if x <= 0.0031308f32 {
-        x * 12.92f32
-    } else {
-        1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32
-    }
-    (src_clamp01(s) * 255.0f32 + 0.5f32).to_u8()
-}
-
 // ---------------------------------------------------------------------------
 // Pass 4: Shared SIGGRAPH 2025 GT7 Physically Based Tone Mapping -> RGB8
 // ---------------------------------------------------------------------------
@@ -1295,9 +1287,9 @@ pub fn ichor_3d_src_gt7_resolve_system(
             let hdr = vein_math.Vec3.new(rv[idx], gv[idx], bv[idx])
             let tm = tonemap_gt7_2025(hdr, exp)
             let off = k * 3u64
-            chunk[off] = src_srgb_u8(tm.x)
-            chunk[off + 1u64] = src_srgb_u8(tm.y)
-            chunk[off + 2u64] = src_srgb_u8(tm.z)
+            chunk[off] = linear_to_srgb8(tm.x)
+            chunk[off + 1u64] = linear_to_srgb8(tm.y)
+            chunk[off + 2u64] = linear_to_srgb8(tm.z)
         }
     })
 }

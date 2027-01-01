@@ -291,3 +291,23 @@ test "rt_qmc specular chain evaluates all lights through solid glass pane with u
     assert std.f64.abs(mqr - mnr) <= mnr * 0.15f64
     assert std.f64.abs(mqb - mnb) <= mnb * 0.15f64
 }
+
+test "QMC resolve reduces low contrast noise without crossing primitive boundaries" {
+    let src = [90u8, 90u8, 90u8, 110u8, 110u8, 110u8, 120u8, 120u8, 120u8]
+    let ids = [0u32, 0u32, 1u32]
+    let out = resolve_pass(src, ids, 3u64, 1u64, 1u64)
+    assert out[0] > 90u8 && out[3] < 110u8
+    assert out[6] == 120u8 && out[7] == 120u8 && out[8] == 120u8
+}
+
+test "isolated firefly is suppressed while a one pixel wide line survives" {
+    let src = Vec.filled<u8>(27u64, 50u8)
+    let ids = Vec.filled<u32>(9u64, 1u32)
+    src[12] = 230u8
+    let isolated = resolve_pass(src.view_of(), ids.view_of(), 3u64, 3u64, 1u64)
+    assert isolated[12] == 50u8
+    src[3] = 230u8
+    src[21] = 230u8
+    let line = resolve_pass(src.view_of(), ids.view_of(), 3u64, 3u64, 1u64)
+    assert line[12] > 200u8
+}

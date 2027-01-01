@@ -334,3 +334,27 @@ test "prop rt_bvh trace_closest and is_occluded have exact parity with brute for
     }
     let _ = seed
 }
+
+test "two sided triangle respects winding, visibility bounds and the finite shadow interval" {
+    let a = vein_math.vec3(-1.0f32, -1.0f32, 0.0f32)
+    let b = vein_math.vec3(1.0f32, -1.0f32, 0.0f32)
+    let c = vein_math.vec3(0.0f32, 1.0f32, 0.0f32)
+    let tri = RtPrim.Triangle(RtTriangle { a, b, c, mat_id: 7u32 })
+    let bvh = RtBvh.from_prims([tri])
+    let ray = RtRay.new(vein_math.Vec3.unit_z(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.0f32, 2.0f32)
+    let .Some(hit) = trace_closest(bvh, ray) else {
+        assert false
+        return
+    }
+    assert hit.mat_id == 7u32 && hit.t == 1.0f32 && hit.front_face
+    assert is_occluded(bvh, ray)
+    assert !is_occluded(bvh, RtRay { t_max: 0.5f32, ..ray })
+    let back = RtRay.new(ray.dir, ray.origin, 0.0f32, 2.0f32)
+    let .Some(other) = trace_closest(bvh, back) else {
+        assert false
+        return
+    }
+    assert !other.front_face && other.normal.z < 0.0f32
+    assert !is_occluded(bvh, RtRay { origin: vein_math.vec3(0.9f32, 0.9f32, 1.0f32), ..ray })
+    assert intersect_prim(RtPrim.Triangle(RtTriangle { a, b, c: a, mat_id: 0u32 }), ray, 0u32) is .None
+}

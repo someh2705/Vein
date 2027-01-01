@@ -754,6 +754,11 @@ priv fn rt_unit_to_u8(v: f32) -> u8 {
     std.f32.clamp(c * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
 }
 
+/// Shared display transfer for all normalized linear RGB outputs.
+pub fn linear_to_srgb8(v: f32) -> u8 {
+    rt_unit_to_u8(linear_to_srgb_f32(v))
+}
+
 /// Applies exposure, ACES Filmic tone mapping, sRGB gamma, and quantization to RGB8.
 pub fn radiance_to_rgb8(radiance: vein_math.Vec3, exposure: f32) -> (u8, u8, u8) {
     let exp = rt_sanitize_finite_nonneg_f32(exposure)
@@ -764,9 +769,9 @@ pub fn radiance_to_rgb8(radiance: vein_math.Vec3, exposure: f32) -> (u8, u8, u8)
     let scaled = vein_math.Vec3.mul_scalar(clean, exp)
     let mapped = tonemap_aces_vec3(scaled)
     (
-        rt_unit_to_u8(linear_to_srgb_f32(mapped.x)),
-        rt_unit_to_u8(linear_to_srgb_f32(mapped.y)),
-        rt_unit_to_u8(linear_to_srgb_f32(mapped.z)),
+        linear_to_srgb8(mapped.x),
+        linear_to_srgb8(mapped.y),
+        linear_to_srgb8(mapped.z),
     )
 }
 

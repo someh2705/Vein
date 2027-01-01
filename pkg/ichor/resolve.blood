@@ -1,0 +1,90 @@
+namespace ichor
+
+/// A display-space filter for offline RGB8 frames. Each tap must share
+/// the center ray's primitive. Range weights preserve edges inside mirrors.
+priv fn resolve_pass(
+    src: [u8], ids: [u32], width: u64, height: u64, stride: u64,
+) -> Vec<u8> {
+    let dst = Vec.with_capacity<u8>(src.len())
+    for y in 0u64..height {
+        for x in 0u64..width {
+            let i = y * width + x
+            let k = 3u64 * i
+            let r = src[k].to_f32()
+            let g = src[k + 1u64].to_f32()
+            let b = src[k + 2u64].to_f32()
+            // A lone firefly has no close neighbour on the same surface.
+            // Preserve a thin line whenever at least one adjacent sample agrees.
+            let nearest = std.f32.INFINITY
+            let count = 0u32
+            let sum_r = 0.0f32
+            let sum_g = 0.0f32
+            let sum_b = 0.0f32
+            let weight = 0.0f32
+            let red = 0.0f32
+            let green = 0.0f32
+            let blue = 0.0f32
+            for v in 0u64..3u64 {
+                let yy = y + v * stride
+                if yy < stride || yy >= height + stride { continue }
+                for u in 0u64..3u64 {
+                    let xx = x + u * stride
+                    if xx < stride || xx >= width + stride { continue }
+                    let j = (yy - stride) * width + (xx - stride)
+                    if ids[i] != ids[j] { continue }
+                    let p = j * 3u64
+                    let dr = src[p].to_f32() - r
+                    let dg = src[p + 1u64].to_f32() - g
+                    let db = src[p + 2u64].to_f32() - b
+                    let spatial = (if u == 1u64 { 2.0f32 } else { 1.0f32 }) * (if v == 1u64 { 2.0f32 } else { 1.0f32 })
+                    let delta = (dr * dr + dg * dg + db * db) / 4800.0f32
+                    if i != j {
+                        nearest = std.f32.min(nearest, delta)
+                        count = count + 1u32
+                        sum_r = sum_r + dr
+                        sum_g = sum_g + dg
+                        sum_b = sum_b + db
+                    }
+                    let w = spatial / (1.0f32 + delta * delta)
+                    weight = weight + w
+                    red = red + dr * w
+                    green = green + dg * w
+                    blue = blue + db * w
+                }
+            }
+            if stride == 1u64 && count >= 5u32 && nearest > 0.65f32 {
+                weight = count.to_f32()
+                red = sum_r
+                green = sum_g
+                blue = sum_b
+            }
+            dst.push(std.f32.clamp(r + red / weight + 0.5f32, 0.0f32, 255.0f32).to_u8())
+            dst.push(std.f32.clamp(g + green / weight + 0.5f32, 0.0f32, 255.0f32).to_u8())
+            dst.push(std.f32.clamp(b + blue / weight + 0.5f32, 0.0f32, 255.0f32).to_u8())
+        }
+    }
+    dst
+}
+
+/// Trace one visibility guide per pixel. Preserve the original transport statistics.
+pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
+    let w = image.width.to_u64()
+    let h = image.height.to_u64()
+    if w == 0u64 || h == 0u64 || w * h > std.u64.MAX / 3u64 { return }
+    if image.rgb.len() != 3u64 * w * h { return }
+    let .Some(basis) = rt_build_camera_basis(camera, image.width, image.height) else { return }
+    let ids = Vec.with_capacity<u32>(w * h)
+    let iw = 1.0f32 / w.to_f32()
+    let ih = 1.0f32 / h.to_f32()
+    for y in 0u32..image.height {
+        for x in 0u32..image.width {
+            let ray = rt_primary_ray(basis, x, y, 0.5f32, 0.5f32, iw, ih)
+            ids.push(match trace_closest(bvh, ray) {
+                .Some(hit) => hit.prim_id,
+                .None => std.u32.MAX,
+            })
+        }
+    }
+    let first = resolve_pass(image.rgb.view_of(), ids.view_of(), w, h, 1u64)
+    image.rgb = resolve_pass(first.view_of(), ids.view_of(), w, h, 2u64)
+}

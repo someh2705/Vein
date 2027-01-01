@@ -96,3 +96,15 @@ test "VMV 2026 pseudo-caustic transmittance passes through glass and blocks opaq
     let tr_metal = eval_light_transmittance(scene.bvh, mats, g_under_metal, -0.9f32, 3.15f32, 0.0f32)
     assert tr_metal.x == 0.0f32 && tr_metal.y == 0.0f32 && tr_metal.z == 0.0f32
 }
+
+test "display transfer handles invalid channels and overflowing highlights" {
+    assert linear_to_srgb8(std.f32.NAN) == 0u8
+    assert linear_to_srgb8(0.0031308f32) == 10u8
+    assert linear_to_srgb8(0.5f32) == 188u8
+    assert linear_to_srgb8(1.0f32) == 255u8
+    let hdr = vein_math.Vec3.new(1.0e30f32, std.f32.NAN, -1.0f32)
+    let out = tonemap_gt7_2025(hdr, 1.0e30f32)
+    assert out.x > 0.99f32 && out.x <= 1.0f32
+    assert out.y == 0.0f32 && out.z == 0.0f32
+    assert tonemap_gt7_2025(hdr, std.f32.INFINITY).x == 0.0f32
+}

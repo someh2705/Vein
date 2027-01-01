@@ -929,10 +929,10 @@ priv fn oc_render_strip_into_slice(
             let acc_r = 0.0f32
             let acc_g = 0.0f32
             let acc_b = 0.0f32
+            let (shift_x, shift_y) = qmc_pixel_shift(cfg.seed, px, py, 0u32)
             for s in 0..cfg.spp {
-                let rng = RtRng.from_pixel(cfg.seed, px, py, s)
-                let jx = rng.next_f32()
-                let jy = rng.next_f32()
+                // Correlate coverage within the pixel, decorrelate adjacent pixels.
+                let (jx, jy) = qmc_r2_2d(s, shift_x, shift_y)
                 let raw_ray = rt_primary_ray(basis, px, py, jx, jy, inv_w, inv_h)
                 let ray = RtRay { t_min: OCEAN_RAY_EPS, t_max: max_d, ..raw_ray }
                 let (rad, br) = oc_trace_primary(bvh, materials, field, ray, cfg, sun_dir, sun_rad)
@@ -1587,10 +1587,10 @@ priv fn oc_render_strip_fast_into_slice(
             let acc_r = 0.0f32
             let acc_g = 0.0f32
             let acc_b = 0.0f32
+            let (shift_x, shift_y) = qmc_pixel_shift(cfg.seed, px, py, 0u32)
             for s in 0u32..cfg.spp {
-                let rng = RtRng.from_pixel(cfg.seed, px, py, s)
-                let jx = rng.next_f32()
-                let jy = rng.next_f32()
+                // Correlate coverage within the pixel, decorrelate adjacent pixels.
+                let (jx, jy) = qmc_r2_2d(s, shift_x, shift_y)
                 let raw_ray = rt_primary_ray(basis, px, py, jx, jy, inv_w, inv_h)
                 let ray = RtRay { t_min: OCEAN_RAY_EPS, t_max: max_d, ..raw_ray }
                 let (rad, br) = oc_trace_primary_fast(bvh, materials, field, ray, cfg, sun_dir, sun_rad)

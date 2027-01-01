@@ -1,60 +1,21 @@
 namespace ichor
 
-/// 20-byte `Copy + std.SoA` sphere component for data-driven ECS raytraced scenes.
-@derive(Copy, std.SoA, Show)
-pub struct RtSphereComp {
-    pub cx: f32,
-    pub cy: f32,
-    pub cz: f32,
-    pub radius: f32,
-    pub mat_id: u32,
-}
-
-/// 28-byte `Copy + std.SoA` axis-aligned box component for data-driven ECS raytraced scenes.
-@derive(Copy, std.SoA, Show)
-pub struct RtBoxComp {
-    pub min_x: f32,
-    pub min_y: f32,
-    pub min_z: f32,
-    pub max_x: f32,
-    pub max_y: f32,
-    pub max_z: f32,
-    pub mat_id: u32,
-}
-
-/// 52-byte `Copy + std.SoA` area-light component compiled simultaneously into a BVH emitter box
-/// and a matching NEE `RtAreaLight` with its exact auto-computed `prim_id`.
-@derive(Copy, std.SoA, Show)
-pub struct RtAreaLightComp {
-    pub min_x: f32,
-    pub min_y: f32,
-    pub min_z: f32,
-    pub max_x: f32,
-    pub max_y: f32,
-    pub max_z: f32,
-    pub nx: f32,
-    pub ny: f32,
-    pub nz: f32,
-    pub rad_r: f32,
-    pub rad_g: f32,
-    pub rad_b: f32,
-    pub mat_id: u32,
-}
-
-/// General-purpose ECS-backed raytracing scene builder holding SoA primitive/light columns and a material table.
+/// Offline scene. The registry and its component columns share one lifetime.
 pub struct RtSceneWorld {
-    pub spheres: RtSphereComp.SoA,
-    pub boxes: RtBoxComp.SoA,
-    pub area_lights: RtAreaLightComp.SoA,
-    pub materials: Vec<RtMaterial>,
+    priv entities: vein_ecs.World,
+    priv spheres: vein_ecs.ComponentColumn<MeshSphereComp>,
+    priv boxes: vein_ecs.ComponentColumn<MeshBoxComp>,
+    priv area_lights: vein_ecs.ComponentColumn<AreaLightComp>,
+    priv materials: Vec<RtMaterial>,
 }
 
 /// Creates an empty `RtSceneWorld`.
 pub fn RtSceneWorld.new() -> RtSceneWorld {
     RtSceneWorld {
-        spheres: RtSphereComp.SoA.new(),
-        boxes: RtBoxComp.SoA.new(),
-        area_lights: RtAreaLightComp.SoA.new(),
+        entities: vein_ecs.World.new(),
+        spheres: vein_ecs.ComponentColumn.new<MeshSphereComp>(),
+        boxes: vein_ecs.ComponentColumn.new<MeshBoxComp>(),
+        area_lights: vein_ecs.ComponentColumn.new<AreaLightComp>(),
         materials: Vec.new<RtMaterial>(),
     }
 }
@@ -67,41 +28,37 @@ pub fn RtSceneWorld.add_material(mut world: RtSceneWorld, mat: RtMaterial) -> u3
     id
 }
 
-/// Spawns a sphere entry into the SoA sphere column.
+pub fn RtSceneWorld.material_count(world: RtSceneWorld) -> u64 {
+    world.materials.len()
+}
+
+pub fn RtSceneWorld.entity_count(world: RtSceneWorld) -> u64 {
+    world.entities.entity_count()
+}
+
+/// Spawns a sphere entry into the entity sphere column.
 pub fn RtSceneWorld.spawn_sphere(
     mut world: RtSceneWorld,
     center: vein_math.Vec3,
     radius: f32,
     mat_id: u32,
 ) {
-    world.spheres.push(RtSphereComp {
-        cx: center.x,
-        cy: center.y,
-        cz: center.z,
-        radius,
-        mat_id,
-    })
+    assert mat_id.to_u64() < world.materials.len()
+    let _ = world.entities.spawn_with(mut world.spheres, MeshSphereComp { center, radius, mat_id, visible: true })
 }
 
-/// Spawns an axis-aligned box entry into the SoA box column.
+/// Spawns an axis-aligned box entry into the entity box column.
 pub fn RtSceneWorld.spawn_box(
     mut world: RtSceneWorld,
     min: vein_math.Vec3,
     max: vein_math.Vec3,
     mat_id: u32,
 ) {
-    world.boxes.push(RtBoxComp {
-        min_x: min.x,
-        min_y: min.y,
-        min_z: min.z,
-        max_x: max.x,
-        max_y: max.y,
-        max_z: max.z,
-        mat_id,
-    })
+    assert mat_id.to_u64() < world.materials.len()
+    let _ = world.entities.spawn_with(mut world.boxes, MeshBoxComp { min, max, mat_id, visible: true })
 }
 
-/// Spawns an area-light entry into the SoA light column.
+/// Spawns an area-light entry into the entity light column.
 ///
 /// During `RtSceneWorld.compile`, each entry automatically emits both a BVH `RtBox` and a
 /// synchronized `RtAreaLight` carrying the exact BVH `prim_id`.
@@ -113,21 +70,8 @@ pub fn RtSceneWorld.spawn_area_light(
     radiance: vein_math.Vec3,
     mat_id: u32,
 ) {
-    world.area_lights.push(RtAreaLightComp {
-        min_x: min.x,
-        min_y: min.y,
-        min_z: min.z,
-        max_x: max.x,
-        max_y: max.y,
-        max_z: max.z,
-        nx: normal.x,
-        ny: normal.y,
-        nz: normal.z,
-        rad_r: radiance.x,
-        rad_g: radiance.y,
-        rad_b: radiance.z,
-        mat_id,
-    })
+    assert mat_id.to_u64() < world.materials.len()
+    let _ = world.entities.spawn_with(mut world.area_lights, AreaLightComp { min, max, normal, radiance, mat_id, enabled: true })
 }
 
 /// Compiled BVH, material palette, synchronized NEE area-light list, and `Camera3D`.
@@ -140,7 +84,7 @@ pub struct CompiledRtScene {
     pub box_count: u64,
 }
 
-/// Compiles an `RtSceneWorld`'s SoA stores into a flat binned-SAH `RtBvh` and synced NEE lights.
+/// Compiles an `RtSceneWorld`'s entity stores into a flat binned-SAH `RtBvh` and synced NEE lights.
 pub fn RtSceneWorld.compile(world: RtSceneWorld, camera: Camera3D) -> CompiledRtScene {
     let sc = world.spheres.len()
     let bc = world.boxes.len()
@@ -153,38 +97,38 @@ pub fn RtSceneWorld.compile(world: RtSceneWorld, camera: Camera3D) -> CompiledRt
         materials.push(mats_v[i])
     }
 
-    let sv = world.spheres.view_of()
+    let sv = world.spheres.values_view()
     let spheres = Vec.with_capacity<RtSphere>(sc)
     for i in 0u64..sc {
         spheres.push(RtSphere.new(
-            vein_math.Vec3.new(sv.cx[i], sv.cy[i], sv.cz[i]),
-            sv.radius[i],
-            sv.mat_id[i],
+            sv[i].center,
+            sv[i].radius,
+            sv[i].mat_id,
         ))
     }
 
-    let bv = world.boxes.view_of()
+    let bv = world.boxes.values_view()
     let boxes = Vec.with_capacity<RtBox>(bc + lc)
     for i in 0u64..bc {
         boxes.push(RtBox.new(
-            vein_math.Vec3.new(bv.min_x[i], bv.min_y[i], bv.min_z[i]),
-            vein_math.Vec3.new(bv.max_x[i], bv.max_y[i], bv.max_z[i]),
-            bv.mat_id[i],
+            bv[i].min,
+            bv[i].max,
+            bv[i].mat_id,
         ))
     }
 
-    let lv = world.area_lights.view_of()
+    let lv = world.area_lights.values_view()
     let lights = Vec.with_capacity<RtAreaLight>(lc)
     for i in 0u64..lc {
-        let lmin = vein_math.Vec3.new(lv.min_x[i], lv.min_y[i], lv.min_z[i])
-        let lmax = vein_math.Vec3.new(lv.max_x[i], lv.max_y[i], lv.max_z[i])
+        let lmin = lv[i].min
+        let lmax = lv[i].max
         let prim_id = (sc + boxes.len()).to_u32()
-        boxes.push(RtBox.new(lmin, lmax, lv.mat_id[i]))
+        boxes.push(RtBox.new(lmin, lmax, lv[i].mat_id))
         lights.push(RtAreaLight.new(
             lmin,
             lmax,
-            vein_math.Vec3.new(lv.nx[i], lv.ny[i], lv.nz[i]),
-            vein_math.Vec3.new(lv.rad_r[i], lv.rad_g[i], lv.rad_b[i]),
+            lv[i].normal,
+            lv[i].radiance,
             prim_id,
         ))
     }

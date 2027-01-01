@@ -101,9 +101,7 @@ pub fn IchorEntityWorld.spawn_camera(
     camera: Camera3D,
     active: bool,
 ) -> vein_ecs.Entity {
-    let e = world.spawn()
-    r.cameras.insert(e, Camera3DComp { camera, active }, world.change_tick())
-    e
+    world.spawn_with(mut r.cameras, Camera3DComp { camera, active })
 }
 
 /// Spawns a 3D sphere entity into `world`.
@@ -114,9 +112,7 @@ pub fn IchorEntityWorld.spawn_sphere(
     radius: f32,
     mat_id: u32,
 ) -> vein_ecs.Entity {
-    let e = world.spawn()
-    r.spheres.insert(e, MeshSphereComp { center, radius, mat_id, visible: true }, world.change_tick())
-    e
+    world.spawn_with(mut r.spheres, MeshSphereComp { center, radius, mat_id, visible: true })
 }
 
 /// Spawns a 3D box entity into `world`.
@@ -127,9 +123,7 @@ pub fn IchorEntityWorld.spawn_box(
     max: vein_math.Vec3,
     mat_id: u32,
 ) -> vein_ecs.Entity {
-    let e = world.spawn()
-    r.boxes.insert(e, MeshBoxComp { min, max, mat_id, visible: true }, world.change_tick())
-    e
+    world.spawn_with(mut r.boxes, MeshBoxComp { min, max, mat_id, visible: true })
 }
 
 /// Spawns a 3D area-light entity into `world`.
@@ -142,13 +136,10 @@ pub fn IchorEntityWorld.spawn_area_light(
     radiance: vein_math.Vec3,
     mat_id: u32,
 ) -> vein_ecs.Entity {
-    let e = world.spawn()
-    r.area_lights.insert(
-        e,
+    world.spawn_with(
+        mut r.area_lights,
         AreaLightComp { min, max, normal, radiance, mat_id, enabled: true },
-        world.change_tick(),
     )
-    e
 }
 
 /// Spawns a 2D light emitter entity into `world`.
@@ -157,9 +148,7 @@ pub fn IchorEntityWorld.spawn_light_2d(
     mut world: vein_ecs.World,
     light: Ichor2DLight,
 ) -> vein_ecs.Entity {
-    let e = world.spawn()
-    r.lights_2d.insert(e, Light2DComp { light, enabled: true }, world.change_tick())
-    e
+    world.spawn_with(mut r.lights_2d, Light2DComp { light, enabled: true })
 }
 
 /// Extracts all live, visible 3D camera, geometry, and area-light entities into a `CompiledRtScene`.

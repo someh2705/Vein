@@ -160,16 +160,6 @@ priv fn hrc_srgb_to_linear(v: u8) -> f32 {
     s * (s * (s * 0.305306f32 + 0.682171f32) + 0.012523f32)
 }
 
-priv fn hrc_linear_to_srgb_u8(lin: f32) -> u8 {
-    let x = hrc_clamp01(lin)
-    let s = if x <= 0.0031308f32 {
-        x * 12.92f32
-    } else {
-        1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32
-    }
-    (hrc_clamp01(s) * 255.0f32 + 0.5f32).to_u8()
-}
-
 priv fn hrc_ensure_f32(mut buf: Vec<f32>, n: u64) {
     if buf.len() != n {
         buf.clear()
@@ -623,9 +613,9 @@ pub fn ichor_2d_gt7_resolve_system(
             )
             // Exact same SIGGRAPH 2025 GT7 tone mapper used by Ichor 3D
             let tm = tonemap_gt7_2025(hdr, exp)
-            chunk[off] = hrc_linear_to_srgb_u8(tm.x)
-            chunk[off + 1u64] = hrc_linear_to_srgb_u8(tm.y)
-            chunk[off + 2u64] = hrc_linear_to_srgb_u8(tm.z)
+            chunk[off] = linear_to_srgb8(tm.x)
+            chunk[off + 1u64] = linear_to_srgb8(tm.y)
+            chunk[off + 2u64] = linear_to_srgb8(tm.z)
         }
     })
 }

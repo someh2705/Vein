@@ -249,15 +249,18 @@ priv fn restir_luma(c: vein_math.Vec3) -> f32 {
     if std.f32.is_finite(l) && l > 0.0f32 { l } else { 0.0f32 }
 }
 
-/// Polyphony Digital (SIGGRAPH 2025) GT7 Physically Based Tone Mapping curve.
-///
-/// Smooth linear toe, shoulder compression calibrated to SDR paper white, and perceptual
-/// hue-preserving chroma roll-off.
+/// Bound overflow before the shoulder. At 1e20 the SDR curve is saturated.
+priv fn exposed_channel(channel: f32, exposure: f32) -> f32 {
+    if !std.f32.is_finite(channel) || channel <= 0.0f32 { return 0.0f32 }
+    std.f32.min(channel * exposure, 1.0e20f32)
+}
+
+/// Peak-normalized filmic curve with a per-channel highlight blend.
 pub fn tonemap_gt7_2025(hdr: vein_math.Vec3, exposure: f32) -> vein_math.Vec3 {
-    let r = if hdr.x > 0.0f32 { hdr.x * exposure } else { 0.0f32 }
-    let g = if hdr.y > 0.0f32 { hdr.y * exposure } else { 0.0f32 }
-    let b = if hdr.z > 0.0f32 { hdr.z * exposure } else { 0.0f32 }
-    // Luminance-coupled GT7 curve preserves hue saturation across bright highlights.
+    if !std.f32.is_finite(exposure) || exposure <= 0.0f32 { return vein_math.Vec3.zero() }
+    let r = exposed_channel(hdr.x, exposure)
+    let g = exposed_channel(hdr.y, exposure)
+    let b = exposed_channel(hdr.z, exposure)
     let peak = std.f32.max(r, std.f32.max(g, b))
     if peak <= 1.0e-6f32 {
         return vein_math.Vec3.zero()
@@ -294,27 +297,16 @@ priv fn gt7_curve(x: f32) -> f32 {
     let c2 = p / (p - s1)
     let cp = -c2 / p
     let w0 = 1.0f32 - smoothstep_f(0.0f32, m, x)
-    let w2 = if x >= s0 { 1.0f32 } else { 0.0f32 }
-    let w1 = 1.0f32 - w0 - w2
+    if x >= s0 { return p - (p - s1) * std.f32.exp(cp * (x - s0)) }
+    let w1 = 1.0f32 - w0
     let t = m * std.f32.pow(x / m, c)
     let l_seg = x
-    let s = p - (p - s1) * std.f32.exp(cp * (x - s0))
-    restir_clamp01(t * w0 + l_seg * w1 + s * w2)
+    restir_clamp01(t * w0 + l_seg * w1)
 }
 
 priv fn smoothstep_f(e0: f32, e1: f32, x: f32) -> f32 {
     let t = restir_clamp01((x - e0) / (e1 - e0 + RESTIR_EPS))
     t * t * (3.0f32 - 2.0f32 * t)
-}
-
-priv fn restir_srgb_u8(lin: f32) -> u8 {
-    let x = restir_clamp01(lin)
-    let s = if x <= 0.0031308f32 {
-        x * 12.92f32
-    } else {
-        1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32
-    }
-    (restir_clamp01(s) * 255.0f32 + 0.5f32).to_u8()
 }
 
 /// Evaluates unshadowed direct-lighting integrand `f_r(wo, wi) * Le * G(x, y)` for a reservoir sample.
@@ -2036,9 +2028,9 @@ pub fn rt_gt7_resolve_system(
             let hdr = vein_math.Vec3.new(fr_v[idx], fg_v[idx], fb_v[idx])
             let tm = tonemap_gt7_2025(hdr, cfg.exposure)
             let off = k * 3u64
-            chunk[off] = restir_srgb_u8(tm.x)
-            chunk[off + 1u64] = restir_srgb_u8(tm.y)
-            chunk[off + 2u64] = restir_srgb_u8(tm.z)
+            chunk[off] = linear_to_srgb8(tm.x)
+            chunk[off + 1u64] = linear_to_srgb8(tm.y)
+            chunk[off + 2u64] = linear_to_srgb8(tm.z)
         }
     })
 }
