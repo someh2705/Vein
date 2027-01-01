@@ -498,12 +498,12 @@ test "schedule chain_weak conflict preservation and parallel batches" {
     s.chain_weak(chain.view_of())
 
     // Transitive conflict a -> c and a -> d MUST survive; (a, b), (b, c), (c, d) MUST drop!
-    let edges = s.resolved_edge_count() catch { ScheduleError.CycleDetected { .. } => 999, ScheduleError.UnknownSystem { .. } => 998 }
+    let edges = s.resolved_edge_count() catch { ScheduleError.CycleDetected { .. } => 999, ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => 998 }
     assert edges == 2
-    let amb = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } => Vec.new<(u64, u64)>() }
+    let amb = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<(u64, u64)>() }
     assert amb.is_empty()
 
-    let order = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    let order = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<u64>() }
     assert order.len() == 4
     match (pos_of(order.view_of(), a), pos_of(order.view_of(), c), pos_of(order.view_of(), d)) {
         (.Some(pa), .Some(pc), .Some(pd)) => {
@@ -514,7 +514,7 @@ test "schedule chain_weak conflict preservation and parallel batches" {
     }
 
     // Parallel batches: a and b can share wave 0; c and d (both read X) share wave 1!
-    let batches = s.parallel_batches(order.view_of()) catch { ScheduleError.CycleDetected { .. } => Vec.new<Vec<u64>>(), ScheduleError.UnknownSystem { .. } => Vec.new<Vec<u64>>() }
+    let batches = s.parallel_batches(order.view_of()) catch { ScheduleError.CycleDetected { .. } => Vec.new<Vec<u64>>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<Vec<u64>>() }
     assert batches.len() == 2
     assert batches[0].len() == 2
     assert batches[1].len() == 2
@@ -534,7 +534,7 @@ test "schedule weak edges keep exclusive and commands ordering" {
     ids.push(d)
     s.chain_weak(ids.view_of())
 
-    let order = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    let order = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<u64>() }
     assert order.len() == 4
     assert order[0] == a
     assert order[1] == b
@@ -547,13 +547,13 @@ test "schedule ambiguities cycles and shuffle_seed determinism" {
     let a = s.add_system("w1", AccessSet.write(AccessSet.bit(0)))
     let b = s.add_system("w2", AccessSet.write(AccessSet.bit(0)))
     let c = s.add_system("r_other", AccessSet.read(AccessSet.bit(2)))
-    let amb = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } => Vec.new<(u64, u64)>() }
+    let amb = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<(u64, u64)>() }
     assert amb.len() == 1
 
     // Same shuffle seed must produce identical order.
     s.set_shuffle_seed(.Some(12345u64))
-    let o1 = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
-    let o2 = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } => Vec.new<u64>() }
+    let o1 = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<u64>() }
+    let o2 = s.build_order() catch { ScheduleError.CycleDetected { .. } => Vec.new<u64>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<u64>() }
     assert o1.len() == 3 && o2.len() == 3
     for i in 0..3 {
         assert o1[i] == o2[i]
@@ -562,7 +562,7 @@ test "schedule ambiguities cycles and shuffle_seed determinism" {
 
     // Hard ordering eliminates ambiguity.
     s.before(a, b)
-    let amb2 = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } => Vec.new<(u64, u64)>() }
+    let amb2 = s.find_ambiguities() catch { ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(), ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<(u64, u64)>() }
     assert amb2.is_empty()
 
     // Adding reverse edge triggers CycleDetected.
@@ -573,7 +573,7 @@ test "schedule ambiguities cycles and shuffle_seed determinism" {
             got_cycle = remaining >= 2
             Vec.new<u64>()
         },
-        ScheduleError.UnknownSystem { .. } => Vec.new<u64>(),
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => Vec.new<u64>(),
     }
     assert got_cycle
 }
@@ -1046,7 +1046,7 @@ test "schedule parallel_stages batches readers and separates writers" {
             assert false
             return
         },
-        ScheduleError.UnknownSystem { .. } => {
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => {
             assert false
             return
         },
@@ -1066,7 +1066,7 @@ test "schedule parallel_stages batches readers and separates writers" {
             assert false
             return
         },
-        ScheduleError.UnknownSystem { .. } => {
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => {
             assert false
             return
         },
@@ -1081,7 +1081,7 @@ test "schedule parallel_stages batches readers and separates writers" {
             assert false
             return
         },
-        ScheduleError.UnknownSystem { .. } => {
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => {
             assert false
             return
         },
@@ -1099,7 +1099,7 @@ test "schedule parallel_stages batches readers and separates writers" {
             assert false
             return
         },
-        ScheduleError.UnknownSystem { .. } => {
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => {
             assert false
             return
         },
@@ -1118,7 +1118,7 @@ test "schedule parallel_stages batches readers and separates writers" {
             assert false
             return
         },
-        ScheduleError.UnknownSystem { .. } => {
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => {
             assert false
             return
         },
@@ -1138,7 +1138,7 @@ test "schedule parallel_stages batches readers and separates writers" {
         false
     } catch {
         ScheduleError.CycleDetected { .. } => true,
-        ScheduleError.UnknownSystem { .. } => false,
+        ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => false,
     }
     assert saw_cycle
 }

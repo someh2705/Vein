@@ -180,7 +180,7 @@ pub fn run_ocean_ecs(move spec: OceanDemoSpec) -> OceanEcsState needs { std.sys.
     let plan_opt: Option<(vein_ecs.ParallelStagePlan, u64, u64, u64)> = try {
         .Some(build_ocean_plan()?)
     } catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } => .None,
+        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => .None,
     }
     let (plan, s_phys, s_bench, s_ren) = match plan_opt {
         .Some(p) => p,

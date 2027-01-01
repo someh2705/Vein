@@ -124,7 +124,7 @@ pub fn World.despawn_batch(mut w: World, entities: [Entity]) -> u64 {
     count
 }
 
-/// Fires Bevy 0.20 bottom-up `OnReady` lifecycle events for `root` and all descendants
+/// Fires bottom-up `OnReady` lifecycle events for `root` and all descendants
 /// in postorder (deepest children first, `root` last). Returns how many events fired.
 pub fn World.mark_ready_subtree(mut w: World, root: Entity) -> u64 {
     if !w.entities.is_alive(root) {

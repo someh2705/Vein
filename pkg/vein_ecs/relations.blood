@@ -146,7 +146,7 @@ pub fn Hierarchy.descendants_preorder(h: Hierarchy, root: Entity) -> Vec<Entity>
 }
 
 /// Returns all descendants of `root` followed by `root` itself in postorder (children before parent).
-/// Ideal for Bevy 0.20 bottom-up `OnReady` triggers and recursive despawn.
+/// Ideal for bottom-up `OnReady` triggers and recursive despawn.
 pub fn Hierarchy.descendants_postorder(h: Hierarchy, root: Entity) -> Vec<Entity> {
     let out = Vec.new<Entity>()
     let stack = Vec.new<Entity>()

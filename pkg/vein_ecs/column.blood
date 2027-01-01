@@ -2,7 +2,7 @@ namespace vein_ecs
 
 // Ticks are monotonic `u64` counters; component IDs are `u32` identifiers.
 
-/// Dense parallel component column with Bevy 0.20-style per-column summary change ticks.
+/// Dense parallel component column with per-column summary change ticks.
 ///
 /// Checking `has_changes_since(last_run)` is O(1) via `summary_tick`, allowing systems
 /// to skip unchanged columns entirely without scanning per-entity ticks.

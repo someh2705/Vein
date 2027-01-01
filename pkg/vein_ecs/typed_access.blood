@@ -1,0 +1,225 @@
+namespace vein_ecs
+
+/// Maximum distinct typed access keys trackable in a single `AccessRegistry`
+/// before returning `ScheduleError.TooManyAccessKeys`.
+pub const MAX_ACCESS_KEYS: u32 = 64u32
+
+/// Marker trait for multi-entity ECS component types tracked by typed `Access`.
+///
+/// Recommended `type_key()` convention: `"module::TypeName"` (for example
+/// `"physics::Transform"` or `"game::Velocity"`) to avoid accidental key
+/// collisions across modules.
+pub trait Component {
+    fn type_key() -> str
+}
+
+/// Marker trait for singleton/world ECS resource types tracked by typed `Access`.
+///
+/// Recommended `type_key()` convention: `"module::TypeName"`. Keys are prefixed
+/// internally with `"R:"` (versus `"C:"` for `Component`) so a component and a
+/// resource sharing the same `type_key()` never collide.
+pub trait Resource {
+    fn type_key() -> str
+}
+
+@derive(Copy, Eq, Show)
+priv enum AccessMode {
+    Read,
+    Write,
+}
+
+priv struct AccessEntry {
+    key: str,
+    mode: AccessMode,
+}
+
+/// Fluent typed access descriptor replacing raw `0b111u64` / `AccessSet.bit(...)`
+/// bitmasks in system registrations.
+///
+/// Allocated once at registration time (`Plugin.build` / `Schedule.add_system_typed`);
+/// zero per-tick allocations once resolved into a compact `AccessSet`.
+pub struct Access {
+    priv entries: Vec<AccessEntry>,
+    priv exclusive: bool,
+    priv has_commands: bool,
+}
+
+/// Creates an empty typed `Access` descriptor.
+pub fn Access.new() -> Access {
+    Access {
+        entries: Vec.new<AccessEntry>(),
+        exclusive: false,
+        has_commands: false,
+    }
+}
+
+/// Declares read access to component type `C`.
+pub fn Access.read<C: Component>(move a: Access) -> Access {
+    a.entries.push(AccessEntry { key: "C:${C.type_key()}", mode: .Read })
+    a
+}
+
+/// Declares write access to component type `C`.
+pub fn Access.write<C: Component>(move a: Access) -> Access {
+    a.entries.push(AccessEntry { key: "C:${C.type_key()}", mode: .Write })
+    a
+}
+
+/// Declares read access to resource type `R`.
+pub fn Access.res<R: Resource>(move a: Access) -> Access {
+    a.entries.push(AccessEntry { key: "R:${R.type_key()}", mode: .Read })
+    a
+}
+
+/// Declares write access to resource type `R`.
+pub fn Access.res_mut<R: Resource>(move a: Access) -> Access {
+    a.entries.push(AccessEntry { key: "R:${R.type_key()}", mode: .Write })
+    a
+}
+
+/// Marks the system as requiring exclusive world access (conflicts with every other system).
+pub fn Access.exclusive(move a: Access) -> Access {
+    a.exclusive = true
+    a
+}
+
+/// Marks the system as emitting deferred structural commands.
+pub fn Access.with_commands(move a: Access) -> Access {
+    a.has_commands = true
+    a
+}
+
+/// Returns the number of declared component/resource entries.
+pub fn Access.entry_count(a: Access) -> u64 {
+    a.entries.len()
+}
+
+/// Returns `true` if exclusive access was requested.
+pub fn Access.is_exclusive(a: Access) -> bool {
+    a.exclusive
+}
+
+/// Returns `true` if command-buffer access was requested.
+pub fn Access.has_commands(a: Access) -> bool {
+    a.has_commands
+}
+
+/// Dedicated typed-access key registry mapping `"C:..."` / `"R:..."` keys to
+/// collision-free bit positions in `0..64`.
+///
+/// Intentionally isolated from `World.registry` so core component IDs registered
+/// by plugins (such as `Transform = 1`, `GlobalTransform = 2`) never split-brain.
+pub struct AccessRegistry {
+    priv access_map: std.Map<str, u32>,
+}
+
+/// Creates an empty `AccessRegistry`.
+pub fn AccessRegistry.new() -> AccessRegistry {
+    AccessRegistry {
+        access_map: std.Map.new<str, u32>(),
+    }
+}
+
+/// Returns the number of distinct typed access keys registered so far (`0..=64`).
+pub fn AccessRegistry.len(reg: AccessRegistry) -> u64 {
+    reg.access_map.len()
+}
+
+priv fn AccessRegistry.ensure_bit(mut reg: AccessRegistry, key: str) -> u32 fails { ScheduleError } {
+    match reg.access_map.get_view(key) {
+        .Some(id) => id,
+        .None => {
+            let next_u64 = reg.access_map.len()
+            if next_u64 >= MAX_ACCESS_KEYS.to_u64() {
+                fail .TooManyAccessKeys { max: MAX_ACCESS_KEYS }
+            }
+            let id = next_u64.to_u32()
+            reg.access_map.insert(key.clone(), id)
+            id
+        },
+    }
+}
+
+/// Returns the assigned bit position for component type `C`, if registered.
+pub fn AccessRegistry.bit_of_component<C: Component>(reg: AccessRegistry) -> Option<u32> {
+    match reg.access_map.get_view("C:${C.type_key()}") {
+        .Some(v) => .Some(v),
+        .None => .None,
+    }
+}
+
+/// Returns the assigned bit position for resource type `R`, if registered.
+pub fn AccessRegistry.bit_of_resource<R: Resource>(reg: AccessRegistry) -> Option<u32> {
+    match reg.access_map.get_view("R:${R.type_key()}") {
+        .Some(v) => .Some(v),
+        .None => .None,
+    }
+}
+
+/// Returns `true` if component type `C` has been assigned a bit in `reg`.
+pub fn AccessRegistry.is_registered_component<C: Component>(reg: AccessRegistry) -> bool {
+    reg.bit_of_component<C>() is .Some(_)
+}
+
+/// Returns `true` if resource type `R` has been assigned a bit in `reg`.
+pub fn AccessRegistry.is_registered_resource<R: Resource>(reg: AccessRegistry) -> bool {
+    reg.bit_of_resource<R>() is .Some(_)
+}
+
+/// Resolves a typed `Access` descriptor into a fast `O(1)` `AccessSet` bitmask.
+/// Atomic: fails loudly with `ScheduleError.TooManyAccessKeys { max: 64 }` before
+/// inserting any new keys if distinct keys would exceed 64.
+pub fn AccessRegistry.resolve(
+    mut reg: AccessRegistry,
+    access: Access,
+) -> AccessSet fails { ScheduleError } {
+    let entries = access.entries.view_of()
+    let unseen = 0u64
+    let n = entries.len()
+    for i in 0u64..n {
+        let key = entries[i].key
+        if reg.access_map.get_view(key) is .None {
+            let dup = for j in 0u64..i {
+                if entries[j].key == key {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !dup {
+                unseen = unseen + 1u64
+            }
+        }
+    }
+    if reg.access_map.len() + unseen > MAX_ACCESS_KEYS.to_u64() {
+        fail .TooManyAccessKeys { max: MAX_ACCESS_KEYS }
+    }
+
+    let reads = 0u64
+    let writes = 0u64
+    for i in 0u64..n {
+        let bit_id = reg.ensure_bit(entries[i].key)?
+        let mask = 1u64 << bit_id.to_u64()
+        match entries[i].mode {
+            .Read => { reads = reads | mask },
+            .Write => { writes = writes | mask },
+        }
+    }
+    AccessSet {
+        reads,
+        writes,
+        exclusive: access.exclusive,
+        has_commands: access.has_commands,
+    }
+}
+
+/// Registers a system into `s` using typed `Access` resolved through `reg`.
+pub fn Schedule.add_system_typed(
+    mut s: Schedule,
+    name: str,
+    access: Access,
+    mut reg: AccessRegistry,
+) -> u64 fails { ScheduleError } {
+    let mask = reg.resolve(access)?
+    s.add_system(name, mask)
+}

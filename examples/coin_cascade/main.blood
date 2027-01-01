@@ -198,7 +198,7 @@ pub enum CascadeMode {
 pub fn run_cascade_sim(spec: CascadeSpec, mode: CascadeMode) -> CascadeState needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     let state = CascadeState.new(spec)
     let (plan, s_disp, s_gear, s_phys, s_draw) = try { build_cascade_plan()? } catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } => return state,
+        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => return state,
     }
     let exec_buf = Vec.with_capacity<u64>(4u64)
     let render_all = mode == .StreamVideo

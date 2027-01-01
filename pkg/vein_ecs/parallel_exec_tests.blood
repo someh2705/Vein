@@ -85,7 +85,7 @@ test "parallel_exec empty solo overflow-proof bounds worker clamping and cycle e
             false
         } catch {
             ScheduleError.CycleDetected { .. } => true,
-            ScheduleError.UnknownSystem { .. } => false,
+            ScheduleError.UnknownSystem { .. } | ScheduleError.TooManyAccessKeys { .. } => false,
         }
         assert saw_cycle
     }

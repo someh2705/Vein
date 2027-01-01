@@ -15,8 +15,8 @@ pub struct ComponentMeta {
     pub name: str,
 }
 
-/// Declarative registry mapping component names/IDs, Bevy 0.15–0.20 required-component edges,
-/// and Bevy 0.20+ symmetric mutual-exclusion rules.
+/// Declarative registry mapping component names/IDs, required-component edges,
+/// and symmetric mutual-exclusion rules.
 ///
 /// Replaces legacy `Bundle` definitions with composable dependency edges resolved transitively
 /// in dependency order (deepest requirement first) with cycle protection.

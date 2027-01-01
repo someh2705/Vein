@@ -99,6 +99,7 @@ pub struct SystemMeta {
 pub enum ScheduleError {
     CycleDetected { remaining: u64 },
     UnknownSystem { id: u64 },
+    TooManyAccessKeys { max: u32 },
 }
 
 @derive(Copy, Eq)

@@ -325,22 +325,23 @@ priv fn handle_inspect_schedule(schedule: vein_ecs.Schedule) -> str {
             unknown_system_id = .Some(id)
             Vec.new<u64>()
         },
+        vein_ecs.ScheduleError.TooManyAccessKeys { .. } => Vec.new<u64>(),
     }
     if unknown_system_id is .Some(id) {
         return handle_unknown_system(id)
     }
     let resolved_edges = schedule.resolved_edge_count() catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } => 0u64,
+        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => 0u64,
         vein_ecs.ScheduleError.UnknownSystem { id } => return handle_unknown_system(id),
     }
     let ambiguities = schedule.find_ambiguities() catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(),
+        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => Vec.new<(u64, u64)>(),
         vein_ecs.ScheduleError.UnknownSystem { id } => return handle_unknown_system(id),
     }
     let waves_count: u64 = 0u64
     if !has_cycle && !order_ids.is_empty() {
         let waves = schedule.parallel_batches(order_ids.view_of()) catch {
-            vein_ecs.ScheduleError.CycleDetected { .. } => Vec.new<Vec<u64>>(),
+            vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => Vec.new<Vec<u64>>(),
             vein_ecs.ScheduleError.UnknownSystem { id } => return handle_unknown_system(id),
         }
         waves_count = waves.len()
@@ -386,14 +387,14 @@ priv fn handle_validate_invariants(
             schedule_has_error = true
             Vec.new<u64>()
         },
-        vein_ecs.ScheduleError.UnknownSystem { .. } => {
+        vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => {
             schedule_has_error = true
             Vec.new<u64>()
         },
     }
     let ambiguities = schedule.find_ambiguities() catch {
         vein_ecs.ScheduleError.CycleDetected { .. } => Vec.new<(u64, u64)>(),
-        vein_ecs.ScheduleError.UnknownSystem { .. } => {
+        vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => {
             schedule_has_error = true
             Vec.new<(u64, u64)>()
         },

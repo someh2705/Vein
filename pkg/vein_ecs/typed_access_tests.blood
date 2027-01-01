@@ -1,0 +1,152 @@
+namespace vein_ecs
+
+@derive(Copy, Show)
+priv struct TestCompA {
+    v: f32,
+}
+
+impl Component for TestCompA {
+    fn type_key() -> str { "typed_access_tests::SharedName" }
+}
+
+@derive(Copy, Show)
+priv struct TestResA {
+    v: f32,
+}
+
+// Intentionally identical `type_key()` to verify "C:" vs "R:" namespace separation.
+impl Resource for TestResA {
+    fn type_key() -> str { "typed_access_tests::SharedName" }
+}
+
+@derive(Copy, Show)
+priv struct TestCompB {
+    v: u32,
+}
+
+impl Component for TestCompB {
+    fn type_key() -> str { "typed_access_tests::TestCompB" }
+}
+
+test "typed_access separates C and R namespaces and isolates from world.registry" {
+    let w = World.new()
+    let _ = w.registry.register_with_id(1u32, "Transform")
+    let _ = w.registry.register_with_id(2u32, "GlobalTransform")
+
+    let reg = AccessRegistry.new()
+    let ac = Access.new().read<TestCompA>()
+    let ar = Access.new().write<TestCompB>().res_mut<TestResA>()
+    let sc = reg.resolve(ac)?
+    let sr = reg.resolve(ar)?
+
+    // World registry stays untouched; C:SharedName and R:SharedName get distinct bits.
+    assert w.registry.id_of("Transform") == .Some(1u32)
+    assert w.registry.id_of("GlobalTransform") == .Some(2u32)
+    assert reg.len() == 3u64
+    assert reg.is_registered_component<TestCompA>()
+    assert reg.is_registered_resource<TestResA>()
+    assert reg.bit_of_component<TestCompA>() != reg.bit_of_resource<TestResA>()
+    assert !AccessSet.conflicts_with(sc, sr)
+}
+
+test "typed_access schedules read-read together and splits write-read and write-write" {
+    let reg = AccessRegistry.new()
+    let s = Schedule.for_label(.FixedUpdate)
+    let r1 = s.add_system_typed("r1", Access.new().read<TestCompA>(), mut reg)?
+    let r2 = s.add_system_typed("r2", Access.new().read<TestCompA>(), mut reg)?
+    let w1 = s.add_system_typed("w1", Access.new().write<TestCompA>(), mut reg)?
+    let r3 = s.add_system_typed("r3", Access.new().read<TestCompA>(), mut reg)?
+    let _ = s.add_system_typed("res_w", Access.new().res_mut<TestResA>(), mut reg)?
+
+    let stages = s.parallel_stages()?
+    assert r1 != r2 && w1 != r3
+    // Without edges, all pure readers (r1, r2, r3) and independent res_w share stage 0; w1 splits out.
+    assert stages.len() == 2u64
+    assert stages[0u64].len() == 4u64
+    assert stages[1u64].len() == 1u64 && stages[1u64][0u64] == w1
+
+    // With explicit order edges around w1, readers split into 3 barrier stages.
+    s.before(r1, w1)
+    s.before(r2, w1)
+    s.before(w1, r3)
+    let ordered = s.parallel_stages()?
+    assert ordered.len() == 3u64
+    assert ordered[0u64].len() == 3u64
+    assert ordered[1u64].len() == 1u64 && ordered[1u64][0u64] == w1
+    assert ordered[2u64].len() == 1u64 && ordered[2u64][0u64] == r3
+}
+
+test "typed_access rejects 65th distinct key atomically with TooManyAccessKeys" {
+    let reg = AccessRegistry.new()
+    for i in 0u32..62u32 {
+        let a = Access {
+            entries: Vec.new<AccessEntry>(),
+            exclusive: false,
+            has_commands: false,
+        }
+        a.entries.push(AccessEntry { key: "C:synth::T${i}", mode: .Read })
+        let _ = reg.resolve(a)?
+    }
+    assert reg.len() == 62u64
+
+    let overflow = Access {
+        entries: Vec.new<AccessEntry>(),
+        exclusive: false,
+        has_commands: false,
+    }
+    overflow.entries.push(AccessEntry { key: "C:synth::T62", mode: .Read })
+    overflow.entries.push(AccessEntry { key: "C:synth::T63", mode: .Read })
+    overflow.entries.push(AccessEntry { key: "C:synth::T64", mode: .Write })
+    let saw_overflow = try {
+        let _ = reg.resolve(overflow)?
+        false
+    } catch {
+        ScheduleError.TooManyAccessKeys { max } => max == 64u32,
+        ScheduleError.CycleDetected { .. } | ScheduleError.UnknownSystem { .. } => false,
+    }
+    assert saw_overflow
+    // Atomic failure leaves zero partial inserts behind.
+    assert reg.len() == 62u64
+}
+
+test "typed_access types are std.Portable inside Mutex" {
+    let reg = AccessRegistry.new()
+    let a = Access.new().read<TestCompA>().res_mut<TestResA>()
+    let s = Schedule.for_label(.Update)
+    let _ = s.add_system_typed("sys", a, mut reg)?
+
+    let mr: std.sync.Mutex<AccessRegistry> = std.sync.Mutex.new(reg)
+    let ms: std.sync.Mutex<Schedule> = std.sync.Mutex.new(s)
+    mr.with { r => assert r.len() == 2u64 }
+    ms.with { sc => assert sc.system_count() == 1u64 }
+    let _ = (move mr).into_inner()
+    let _ = (move ms).into_inner()
+}
+
+test "prop typed_access conflict symmetry and stable bit assignment" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let reg = AccessRegistry.new()
+    let k_a = random.uint_span(0, 7)
+    let k_b = random.uint_span(0, 7)
+    let w_a = random.uint_span(0, 1) == 1u64
+    let w_b = random.uint_span(0, 1) == 1u64
+
+    let a1 = Access { entries: Vec.new<AccessEntry>(), exclusive: false, has_commands: false }
+    a1.entries.push(AccessEntry { key: "C:prop::K${k_a}", mode: if w_a { .Write } else { .Read } })
+    let a2 = Access { entries: Vec.new<AccessEntry>(), exclusive: false, has_commands: false }
+    a2.entries.push(AccessEntry { key: "C:prop::K${k_b}", mode: if w_b { .Write } else { .Read } })
+    let a1_dup = Access { entries: Vec.new<AccessEntry>(), exclusive: false, has_commands: false }
+    a1_dup.entries.push(AccessEntry { key: "C:prop::K${k_a}", mode: if w_a { .Write } else { .Read } })
+
+    let s1 = reg.resolve(a1)?
+    let s2 = reg.resolve(a2)?
+    let s1_again = reg.resolve(a1_dup)?
+    assert s1 == s1_again
+
+    let expect_conflict = (k_a == k_b) && (w_a || w_b)
+    assert AccessSet.conflicts_with(s1, s2) == expect_conflict
+    assert AccessSet.conflicts_with(s2, s1) == expect_conflict
+    let _ = seed
+}

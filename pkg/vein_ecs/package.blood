@@ -1,4 +1,4 @@
-/// vein_ecs: Bevy 0.20-inspired ECS with generational entities, summary ticks,
+/// vein_ecs: Modular ECS with generational entities, summary ticks,
 /// required components, entity relationships, observers, messages, and weak DAG scheduling.
 Package {
     name: "vein_ecs"

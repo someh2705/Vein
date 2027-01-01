@@ -1,6 +1,6 @@
 namespace vein_ecs
 
-/// Deferred structural mutation queued in a `CommandBuffer` (Bevy 0.20 bulk despawn included).
+/// Deferred structural mutation queued in a `CommandBuffer` (including bulk despawn).
 @derive(Eq, Show)
 pub enum Command {
     Spawn,
