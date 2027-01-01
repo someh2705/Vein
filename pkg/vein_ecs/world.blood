@@ -107,9 +107,10 @@ pub fn World.add_tag(mut w: World, entity: Entity, tag: str) -> bool {
         .Some(v) => move v,
         .None => Vec.new<str>(),
     }
-    let exists = false
-    for t in list.view_of() {
-        if t == tag { exists = true; break }
+    let exists = for t in list.view_of() {
+        if t == tag { break true }
+    } else {
+        false
     }
     if !exists {
         list.push(tag.clone())

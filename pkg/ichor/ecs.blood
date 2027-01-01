@@ -9,7 +9,7 @@ namespace ichor
 // ---------------------------------------------------------------------------
 
 /// 3D camera component attached to a camera `vein_ecs.Entity`.
-@derive(Show, vein_ecs.Component)
+@derive(Copy, Show, vein_ecs.Component)
 pub struct Camera3DComp {
     pub camera: Camera3D,
     pub active: bool,
@@ -34,7 +34,7 @@ pub struct MeshBoxComp {
 }
 
 /// 3D emissive area-light component attached to a light `vein_ecs.Entity`.
-@derive(Show, vein_ecs.Component)
+@derive(Copy, Show, vein_ecs.Component)
 pub struct AreaLightComp {
     pub min: vein_math.Vec3,
     pub max: vein_math.Vec3,
