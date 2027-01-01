@@ -53,9 +53,9 @@ pub struct StudioPalette {
 
 priv fn studio_light_radiances() -> (vein_math.Vec3, vein_math.Vec3, vein_math.Vec3) {
     (
-        vein_math.Vec3.new(3.4f32, 3.25f32, 3.05f32),
-        vein_math.Vec3.new(4.6f32, 2.0f32, 0.72f32),
-        vein_math.Vec3.new(0.72f32, 2.3f32, 5.2f32),
+        vein_math.Vec3.new(2.65f32, 2.58f32, 2.55f32),
+        vein_math.Vec3.new(8.4f32, 1.45f32, 0.32f32),
+        vein_math.Vec3.new(0.20f32, 3.6f32, 9.6f32),
     )
 }
 
@@ -64,7 +64,7 @@ pub fn add_studio_materials(mut scene: ichor.RtSceneWorld) -> StudioPalette {
     let (rad_main, rad_cove_l, rad_cove_r) = studio_light_radiances()
     StudioPalette {
         floor_dark: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.11f32, 0.13f32, 0.18f32), 0.10f32)),
-        floor_light: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.68f32, 0.65f32, 0.60f32))),
+        floor_light: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.38f32, 0.39f32, 0.42f32))),
         mullion: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.18f32, 0.20f32, 0.24f32), 0.28f32)),
         wall_left: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.70f32, 0.22f32, 0.14f32))),
         wall_right: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.12f32, 0.34f32, 0.68f32))),
@@ -130,8 +130,8 @@ pub fn populate_chamber(
     scene.spawn_box(vein_math.Vec3.new(-d.half_width, hy0, d.back_z - 0.16f32), vein_math.Vec3.new(d.half_width, d.height, d.back_z + 0.20f32), p.mullion)
     scene.spawn_box(vein_math.Vec3.new(-d.half_width, ty0, fz0), vein_math.Vec3.new(d.half_width, ty1, fz1), p.mullion)
     scene.spawn_box(vein_math.Vec3.new(-d.half_width, sill_h, fz0), vein_math.Vec3.new(-d.half_width + edge, hy0, fz1), p.mullion)
-    scene.spawn_box(vein_math.Vec3.new(-split - hm, sill_h, fz0), vein_math.Vec3.new(-split + hm, hy0, fz1), p.mullion)
-    scene.spawn_box(vein_math.Vec3.new(split - hm, sill_h, fz0), vein_math.Vec3.new(split + hm, hy0, fz1), p.mullion)
+    scene.spawn_box(vein_math.Vec3.new(-split - hm, sill_h, fz0), vein_math.Vec3.new(-split + hm, hy0, fz1), p.light_cove_l)
+    scene.spawn_box(vein_math.Vec3.new(split - hm, sill_h, fz0), vein_math.Vec3.new(split + hm, hy0, fz1), p.light_cove_r)
     scene.spawn_box(vein_math.Vec3.new(d.half_width - edge, sill_h, fz0), vein_math.Vec3.new(d.half_width, hy0, fz1), p.mullion)
 
     let xl0 = -d.half_width + edge + 0.02f32
@@ -153,7 +153,7 @@ pub fn populate_chamber(
     scene.spawn_box(vein_math.Vec3.new(d.half_width - ins - d.glass_thickness, 0.58f32, d.back_z + 0.28f32), vein_math.Vec3.new(d.half_width - ins, hy0, d.front_z - 3.60f32), p.glass_wall)
 
     // 4. Hero cubes & pedestals.
-    scene.spawn_box(vein_math.Vec3.new(-0.52f32, 0.01f32, 0.18f32), vein_math.Vec3.new(0.52f32, 1.05f32, 1.22f32), p.glass_crystal)
+    scene.spawn_box(vein_math.Vec3.new(-0.52f32, 0.01f32, 0.18f32), vein_math.Vec3.new(0.52f32, 0.23f32, 1.22f32), p.titanium)
     scene.spawn_box(vein_math.Vec3.new(-2.85f32, 0.01f32, -0.65f32), vein_math.Vec3.new(-1.95f32, 0.91f32, 0.25f32), p.copper)
     scene.spawn_box(vein_math.Vec3.new(-0.72f32, 0.01f32, -3.85f32), vein_math.Vec3.new(0.72f32, 0.74f32, -2.45f32), p.anchor_matte)
     scene.spawn_box(vein_math.Vec3.new(1.92f32, 0.01f32, -0.55f32), vein_math.Vec3.new(2.78f32, 0.87f32, 0.31f32), p.anchor_coral)
@@ -168,7 +168,7 @@ pub fn populate_chamber(
     scene.spawn_sphere(vein_math.Vec3.new(-2.15f32, 0.35f32, 0.92f32), 0.34f32, p.chrome)
     scene.spawn_sphere(vein_math.Vec3.new(2.10f32, 0.35f32, 0.86f32), 0.34f32, p.gold)
     scene.spawn_sphere(vein_math.Vec3.new(-1.05f32, 0.29f32, 1.48f32), 0.28f32, p.copper)
-    scene.spawn_sphere(vein_math.Vec3.new(1.06f32, 0.37f32, 1.38f32), 0.36f32, p.glass_crystal)
+    scene.spawn_sphere(vein_math.Vec3.new(0.0f32, 1.20f32, 0.70f32), 0.97f32, p.glass_crystal)
 
     // 6. Synchronized studio area lights (auto-synced BVH prim_id inside RtSceneWorld.compile).
     let (rad_main, rad_cove_l, rad_cove_r) = studio_light_radiances()
@@ -201,7 +201,7 @@ pub fn fmt_report(
         0.0f64
     }
     let out = std.bytes.Bytes.with_capacity(512u64)
-    out.push_str("=== Vein v4.11.0 Glass Room (Raw Unbiased R2 QMC + All-Light Depth-0 NEE) ===\n")
+    out.push_str("=== Vein v4.11.0 Glass Room (R2 QMC + All-Light Depth-0 NEE) ===\n")
     out.push_str("Resolution: ")
     push_u64(mut out, w.to_u64())
     out.push_str("x")
@@ -228,7 +228,7 @@ pub fn fmt_report(
     push_f64_2dp(mut out, trace_ms)
     out.push_str(" ms | Throughput: ")
     push_f64_2dp(mut out, mrays)
-    out.push_str(" Mrays/sec (100% raw unfiltered)\nOutput: ")
+    out.push_str(" Mrays/sec (trace only, before guided resolve)\nOutput: ")
     out.push_str(ppm_path)
     out.push_str(" (")
     push_u64(mut out, ppm_bytes)

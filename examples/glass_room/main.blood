@@ -1,9 +1,14 @@
 namespace glass_room
 
-/// Default output path for the raw unfiltered Glass Room P6 PPM image.
+priv fn studio(move app: vein_app.Engine<Studio>) -> vein_app.Engine<Studio> {
+    app
+        .add_system(.Startup, build_chamber_step)
+}
+
+/// Default output path for the Glass Room P6 PPM image.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_glass_room.ppm"
 
-/// Declarative render preset (`Copy`, zero denoiser — 100% raw unbiased path tracing).
+/// Declarative render preset for the studio path tracer.
 @derive(Copy, Show, vein_ecs.Resource)
 pub struct RenderPreset {
     pub seed: u64,
@@ -17,12 +22,12 @@ pub struct RenderPreset {
     pub firefly_clamp: f32,
 }
 
-/// Returns the flagship raw QMC render preset (`640x360 @ 128 SPP`, 100% unfiltered).
+/// Returns the offline QMC preset with a primitive-guided resolve.
 pub fn flagship_preset() -> RenderPreset {
     RenderPreset {
-        seed: 2026_0411u64, width: 640u32, height: 360u32, spp: 128u32,
+        seed: 2026_0411u64, width: 768u32, height: 432u32, spp: 48u32,
         max_depth: 12u32, rr_start_depth: 6u32, worker_count: 0u32,
-        exposure: 0.88f32, firefly_clamp: 12.0f32,
+        exposure: 0.82f32, firefly_clamp: 6.0f32,
     }
 }
 
@@ -49,16 +54,22 @@ pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledR
     let palette = add_studio_materials(mut world)
     populate_chamber(mut world, dims, palette)
     let base_cam = ichor.Camera3D.new(
-        vein_math.Vec3.new(0.0f32, 2.20f32, 5.75f32),
-        vein_math.Vec3.new(0.0f32, 1.15f32, -1.65f32),
+        vein_math.Vec3.new(0.52f32, 1.66f32, 5.35f32),
+        vein_math.Vec3.new(0.0f32, 1.08f32, -0.25f32),
         preset.width.to_f32(),
         preset.height.to_f32(),
     )
-    world.compile(ichor.Camera3D { fov_y_rad: 0.837758f32, ..base_cam })
+    world.compile(ichor.Camera3D { fov_y_rad: 0.716f32, ..base_cam })
 }
 
-priv fn build_chamber_step(mut ctx: vein_app.Ctx<(RenderPreset, ChamberDims, Option<ichor.CompiledRtScene>)>) {
-    ctx.state.2 = .Some(build_chamber(ctx.state.0, ctx.state.1))
+pub struct Studio {
+    pub preset: RenderPreset,
+    pub dimensions: ChamberDims,
+    pub scene: Option<ichor.CompiledRtScene>,
+}
+
+priv fn build_chamber_step(mut ctx: vein_app.Ctx<Studio>) {
+    ctx.state.scene = .Some(build_chamber(ctx.state.preset, ctx.state.dimensions))
 }
 
 /// Runs the one-shot Glass Room QMC+NEE pipeline via `vein_app.Engine`.
@@ -67,17 +78,17 @@ pub fn run_glass_room_app(
     write_output: bool,
     output_path: str,
 ) -> Option<GlassRoomOutput> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
-    let done = vein_app.Engine.new((preset, ChamberDims.flagship(), Option.None<ichor.CompiledRtScene>))
-        .add_system(.Startup, build_chamber_step)
+    let done = vein_app.Engine.new(Studio { preset, dimensions: ChamberDims.flagship(), scene: .None })
+        .install(studio)
         .run_once()
 
-    match done.state.2 {
+    match done.state.scene {
         .Some(sc) => {
             let cfg = ichor.RtConfig.new(preset.width, preset.height, preset.spp, preset.max_depth, preset.seed)
                 .with_rr_start(preset.rr_start_depth)
                 .with_exposure(preset.exposure)
                 .with_sky(
-                    vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
+                    vein_math.Vec3.new(0.16f32, 0.10f32, 0.12f32),
                     vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
                 )
             let eff_workers = ichor.rt_effective_workers(preset.worker_count)
@@ -88,6 +99,7 @@ pub fn run_glass_room_app(
             )
             let t1 = std.sys.Clock.now()
             let trace_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
+            ichor.resolve_qmc_edges(mut image, sc.bvh, sc.camera)
             let ppm = ichor.encode_ppm_p6_image(image)
             let ok = if write_output {
                 try { std.sys.Fs.write_atomic(output_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
@@ -137,7 +149,7 @@ pub fn run_glass_room_restir(
     let pt = ichor.PathTrace3DState.new(
         move scene,
         cfg,
-        vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
+        vein_math.Vec3.new(0.16f32, 0.10f32, 0.12f32),
         vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
     )
     let done = vein_app.Engine.empty()

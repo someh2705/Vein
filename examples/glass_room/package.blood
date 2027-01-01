@@ -1,4 +1,4 @@
-/// glass_room: Raw unbiased 128 SPP R2 QMC + All-Light NEE path tracer (`App` + `Plugin` + typed `Access`).
+/// Glass Room — deterministic path tracing and primitive-guided reconstruction.
 Package {
     name: "glass_room"
     version: "4.18.0"

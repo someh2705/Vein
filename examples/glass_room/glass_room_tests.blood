@@ -22,7 +22,7 @@ test "glass_room chamber compilation auto-syncs NEE lights" {
     assert lv[2].prim_id == base_prim + 2u32
 }
 
-test "glass_room Runner.once pipeline renders raw QMC+NEE deterministically with strong contrast" {
+test "glass_room Runner.once pipeline resolves QMC+NEE deterministically with strong contrast" {
     provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, std.tasks.Tasks.Deterministic } {
         let p1 = RenderPreset { width: 24u32, height: 14u32, spp: 2u32, max_depth: 6u32, worker_count: 1u32, ..flagship_preset() }
         let p4 = RenderPreset { worker_count: 4u32, ..p1 }
