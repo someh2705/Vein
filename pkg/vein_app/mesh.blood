@@ -7,3 +7,11 @@ pub fn load_binary_stl(path: str) -> Option<ichor.StaticMesh> needs { std.sys.Fs
         ichor.StaticMesh.from_binary_stl(data.view_of())
     } catch { std.sys.IoError { .. } => .None }
 }
+
+/// Load the first indexed triangle primitive from a self-contained glTF 2.0 file.
+pub fn load_glb(path: str) -> Option<ichor.StaticMesh> needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read_regular_bounded(path, 64000000u64)?
+        ichor.StaticMesh.from_glb(data.view_of())
+    } catch { std.sys.IoError { .. } => .None }
+}

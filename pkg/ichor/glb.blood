@@ -1,0 +1,120 @@
+namespace ichor
+
+/// glTF 2.0 binary mesh profile. A GLB stores a JSON descriptor followed by
+/// one BIN chunk. All offsets below are checked before accessing the payload.
+priv enum GlbError { Invalid }
+
+priv fn glb_opt(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { GlbError } {
+    try { c.opt_field(key)? } catch { std.json.Bad { .. } => fail .Invalid }
+}
+
+priv fn glb_field(c: std.json.Cursor, key: str) -> std.json.Cursor fails { GlbError } {
+    let .Some(v) = glb_opt(c, key)? else { fail .Invalid }
+    v
+}
+
+priv fn glb_item(mut iter: std.json.Cursor, index: u64) -> std.json.Cursor fails { GlbError } {
+    if index > 65535u64 { fail .Invalid }
+    for i in 0u64..(index + 1u64) {
+        let .Some(item) = try { iter.next_elem()? } catch { std.json.Bad { .. } => fail .Invalid } else { fail .Invalid }
+        if i == index { return item }
+    }
+    fail .Invalid
+}
+
+priv fn glb_num(c: std.json.Cursor, key: str, fallback: u64) -> u64 fails { GlbError } {
+    let .Some(item) = glb_opt(c, key)? else { return fallback }
+    let n = try { item.as_u64()? } catch { std.json.Bad { .. } => fail .Invalid }
+    if n > 0xffffffffu64 { fail .Invalid }
+    n
+}
+
+priv fn glb_string(c: std.json.Cursor, key: str) -> str fails { GlbError } {
+    let v = glb_field(c, key)?
+    try { v.as_str()? } catch { std.json.Bad { .. } => fail .Invalid }
+}
+
+@derive(Copy)
+priv struct GlbSpan {
+    pub start: u64,
+    pub step: u64,
+    pub count: u64,
+    pub size: u64,
+}
+
+priv fn glb_span(root: std.json.Cursor, index: u64, limit: u64, position: bool) -> GlbSpan fails { GlbError } {
+    let a_list = glb_field(root, "accessors")?
+    let a = glb_item(mut a_list, index)?
+    if glb_opt(a, "sparse")? is .Some(_) { fail .Invalid }
+    let kind = glb_num(a, "componentType", 0u64)?
+    let shape = glb_string(a, "type")?
+    let size = if position {
+        if kind != 5126u64 || shape != "VEC3" { fail .Invalid }
+        12u64
+    } else {
+        if shape != "SCALAR" { fail .Invalid }
+        match kind { 5121u64 => 1u64, 5123u64 => 2u64, 5125u64 => 4u64, _ => fail .Invalid }
+    }
+    let count = glb_num(a, "count", 0u64)?
+    let offset = glb_num(a, "byteOffset", 0u64)?
+    let v_list = glb_field(root, "bufferViews")?
+    let v = glb_item(mut v_list, glb_num(a, "bufferView", 65536u64)?)?
+    if glb_num(v, "buffer", 1u64)? != 0u64 { fail .Invalid }
+    let base = glb_num(v, "byteOffset", 0u64)?
+    let len = glb_num(v, "byteLength", 0u64)?
+    let step = glb_num(v, "byteStride", size)?
+    if count == 0u64 || count > 3000000u64 || step < size || step > 252u64 { fail .Invalid }
+    if base + len > limit || offset + (count - 1u64) * step + size > len { fail .Invalid }
+    GlbSpan { start: base + offset, step, count, size }
+}
+
+priv fn glb_mesh(data: [u8]) -> StaticMesh fails { GlbError } {
+    if data.len() < 28u64 || data.len() > 64000000u64 { fail .Invalid }
+    if mesh_u32_le(data, 0u64) != 0x46546c67u32 || mesh_u32_le(data, 4u64) != 2u32 || mesh_u32_le(data, 8u64).to_u64() != data.len() { fail .Invalid }
+    let n = mesh_u32_le(data, 12u64).to_u64()
+    if n > 4000000u64 || n % 4u64 != 0u64 || n + 28u64 > data.len() || mesh_u32_le(data, 16u64) != 0x4e4f534au32 { fail .Invalid }
+    let start = n + 28u64
+    let bin = mesh_u32_le(data, n + 20u64).to_u64()
+    if start + bin != data.len() || mesh_u32_le(data, n + 24u64) != 0x004e4942u32 { fail .Invalid }
+    let json = std.bytes.Bytes.with_capacity(n)
+    for i in 0u64..n { json.push_byte(data[20u64 + i]) }
+    let root = std.json.Cursor.new(json.view_of())
+    if glb_string(glb_field(root, "asset")?, "version")? != "2.0" { fail .Invalid }
+    let buffer_list = glb_field(root, "buffers")?
+    let buffer = glb_item(mut buffer_list, 0u64)?
+    let length = glb_num(buffer, "byteLength", 0u64)?
+    if length > bin || bin - length > 3u64 || glb_opt(buffer, "uri")? is .Some(_) { fail .Invalid }
+    let mesh_list = glb_field(root, "meshes")?
+    let mesh = glb_item(mut mesh_list, 0u64)?
+    let primitive_list = glb_field(mesh, "primitives")?
+    let primitive = glb_item(mut primitive_list, 0u64)?
+    if glb_num(primitive, "mode", 4u64)? != 4u64 { fail .Invalid }
+    let attrs = glb_field(primitive, "attributes")?
+    let pos = glb_span(root, glb_num(attrs, "POSITION", 65536u64)?, length, true)?
+    let indices = glb_span(root, glb_num(primitive, "indices", 65536u64)?, length, false)?
+    if indices.count % 3u64 != 0u64 { fail .Invalid }
+    let vertices = Vec.with_capacity<vein_math.Vec3>(indices.count)
+    for i in 0u64..indices.count {
+        let k = start + indices.start + i * indices.step
+        let id = match indices.size {
+            1u64 => data[k].to_u64(),
+            2u64 => data[k].to_u64() + 256u64 * data[k + 1u64].to_u64(),
+            _ => mesh_u32_le(data, k).to_u64(),
+        }
+        if id >= pos.count { fail .Invalid }
+        let p = mesh_point_le(data, start + pos.start + id * pos.step)
+        if !rt_vec3_finite(p) { fail .Invalid }
+        if i % 3u64 == 2u64 {
+            let a = vertices[i - 2u64]
+            let area = vertices[i - 1u64].sub(a).cross(p.sub(a)).length_sq()
+            if !std.f32.is_finite(area) || area <= 0.0f32 { fail .Invalid }
+        }
+        vertices.push(p)
+    }
+    StaticMesh { vertices }
+}
+
+/// Read mesh zero, primitive zero in local space, without applying scene nodes.
+pub fn StaticMesh.from_glb(data: [u8]) -> Option<StaticMesh> {
+    try { .Some(glb_mesh(data)?) } catch { GlbError.Invalid => .None }
+}
