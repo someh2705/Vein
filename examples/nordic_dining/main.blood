@@ -1,5 +1,10 @@
 namespace nordic_dining
 
+priv fn walkthrough(move app: vein_app.Engine<WalkthroughRig>) -> vein_app.Engine<WalkthroughRig> {
+    app
+        .add_system(.PreUpdate, walkthrough_camera_step)
+}
+
 /// Walkthrough camera state (`@derive(Copy, Show, vein_ecs.Resource)`).
 @derive(Copy, Show, vein_ecs.Resource)
 pub struct WalkthroughRig {
@@ -15,16 +20,17 @@ pub fn walkthrough_camera_step(mut ctx: vein_app.Ctx<WalkthroughRig>) {
     } else {
         ctx.state.frame_idx.to_f32() / (ctx.state.total_frames - 1u64).to_f32()
     }
-    match move ctx.render_3d {
-        .Some(r3) => {
-            r3.scene.camera = if ctx.state.total_frames <= 1u64 {
-                hero_camera(r3.cfg.width, r3.cfg.height)
-            } else {
-                walkthrough_camera(t, r3.cfg.width, r3.cfg.height)
+    if ctx.render_3d is .Some(r3) {
+        let cameras = ctx.cameras.values_mut_mark(ctx.world.change_tick())
+        for i in 0u64..cameras.len() {
+            if cameras[i].active {
+                cameras[i].camera = if ctx.state.total_frames <= 1u64 {
+                    hero_camera(r3.cfg.width, r3.cfg.height)
+                } else {
+                    walkthrough_camera(t, r3.cfg.width, r3.cfg.height)
+                }
             }
-            ctx.render_3d = .Some(move r3)
-        },
-        .None => { ctx.render_3d = .None },
+        }
     }
     ctx.state.frame_idx = ctx.state.frame_idx + 1u64
 }
@@ -58,7 +64,7 @@ pub fn run_dining_walkthrough(
 
     let done = vein_app.Engine.new(WalkthroughRig { frame_idx: 0u64, total_frames: frames, stream })
         .add_plugin(.Render3D(ichor.Render3DState.new(move scene, cfg)))
-        .add_system(.PreUpdate, walkthrough_camera_step)
+        .install(walkthrough)
         .run_with(vein_app.Runner.headless(frames, 30u32)) { ctx =>
             if stream {
                 if ctx.render_3d is .Some(r3) {
@@ -100,7 +106,7 @@ pub fn run_dining_walkthrough_range(
     let count = if end_f > start_f { end_f - start_f } else { 0u64 }
     let _ = vein_app.Engine.new(WalkthroughRig { frame_idx: start_f, total_frames, stream: true })
         .add_plugin(.Render3D(ichor.Render3DState.new(move scene, cfg)))
-        .add_system(.PreUpdate, walkthrough_camera_step)
+        .install(walkthrough)
         .run_with(vein_app.Runner.headless(count, 30u32)) { ctx =>
             if ctx.render_3d is .Some(r3) {
                 let _ = try { std.sys.Stdio.write_out_or_broken_pipe(r3.output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }

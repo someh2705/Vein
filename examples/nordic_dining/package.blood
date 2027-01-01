@@ -1,4 +1,4 @@
-/// nordic_dining: 2026 Split Radiance Cascades + Spatial MIS sunlit architectural walkthrough.
+/// nordic_dining: cached indirect lighting and adaptive edge sampling.
 Package {
     name: "nordic_dining"
     version: "4.24.0"
