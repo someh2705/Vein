@@ -70,8 +70,28 @@ test "unified Engine add_plugin, add_system_if, and automatic Physics2D->Render2
             assert r.frames_rendered == 4u64
             // Automatic Render World extraction populated Ichor2DScene with zero user sync glue.
             assert r.scene.disks.len() == 1u64
+            let body = done.machine.bodies.values_view()[0]
+            assert r.scene.disks[0].y == body.y
+            assert done.world.is_alive(done.machine.bodies.entities_view()[0])
         } else {
             assert false
         }
+    }
+}
+
+priv fn try_spawn_without_physics(mut ctx: Ctx<EmptyState>) {
+    let disk = osteon.DiskBody2D.dynamic(0.0f32, 2.0f32, 0.3f32, 1.0f32, 0.3f32, 0.4f32, 0u32)
+    assert ctx.spawn_disk(disk) is .None
+}
+
+priv fn test_plugin(move app: Engine<EmptyState>) -> Engine<EmptyState> {
+    app.add_system(.Startup, try_spawn_without_physics)
+}
+
+test "a plugin cannot leave a partial entity when Physics2D is absent" {
+    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        let done = Engine.empty().install(test_plugin).run_once()
+        assert done.world.entity_count() == 0u64
+        assert done.finish_machine() is .None
     }
 }

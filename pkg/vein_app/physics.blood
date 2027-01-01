@@ -1,0 +1,56 @@
+namespace vein_app
+
+/// Import a populated solver once. Subsequent spawns use the same registry.
+priv fn index_machine<S>(mut ctx: Ctx<S>, solver: osteon.PhysicsWorld2DRot) {
+    let d = solver.disks.view_of()
+    for i in 0u64..solver.disks.len() {
+        let _ = ctx.world.spawn_with(mut ctx.machine.bodies, osteon.RigidBody2DComp {
+            body_index: i, x: d.x[i], y: d.y[i], angle: d.angle[i],
+            vx: d.vx[i], vy: d.vy[i], omega: d.omega[i],
+            radius: d.radius[i], kind: d.kind[i],
+        })
+    }
+    for i in 0u64..solver.gears.len() {
+        let g = solver.gears[i]
+        let _ = ctx.world.spawn_with(mut ctx.machine.gears, osteon.Gear2DComp {
+            gear_index: i, cx: g.cx, cy: g.cy, angle: g.angle,
+            motor_omega: g.motor_omega, teeth: g.teeth,
+        })
+    }
+}
+
+priv fn index_buoyancy<S>(mut ctx: Ctx<S>, solver: osteon.BuoyancyWorld3D) {
+    let h = solver.hot.view_of()
+    let c = solver.cold.view_of()
+    for i in 0u64..solver.body_count() {
+        let _ = ctx.world.spawn_with(mut ctx.buoyancy.bodies, osteon.BuoyantBody3DComp {
+            body_index: i,
+            pos: vein_math.Vec3.new(h.x[i], h.y[i], h.z[i]),
+            vel: vein_math.Vec3.new(h.vx[i], h.vy[i], h.vz[i]),
+            radius: c.radius[i], material_id: c.mat_id[i],
+        })
+    }
+}
+
+/// Extract only live components, even after commands at the end of Update.
+pub fn Ctx.buoyant_bvh<S>(ctx: Ctx<S>) -> ichor.RtBvh {
+    let entities = ctx.buoyancy.bodies.entities_view()
+    let bodies = ctx.buoyancy.bodies.values_view()
+    let spheres = Vec.with_capacity<ichor.RtSphere>(bodies.len())
+    for i in 0u64..bodies.len() {
+        if ctx.world.is_alive(entities[i]) {
+            let b = bodies[i]
+            spheres.push(ichor.RtSphere.new(b.pos, b.radius, b.material_id))
+        }
+    }
+    let boxes = Vec.new<ichor.RtBox>()
+    ichor.RtBvh.build(spheres.view_of(), boxes.view_of())
+}
+
+@derive(Copy)
+pub enum MachinePart { Gear, Capsule, Segment }
+
+priv fn default_style(part: MachinePart, index: u64) -> u32 {
+    let _ = (part, index)
+    0u32
+}
