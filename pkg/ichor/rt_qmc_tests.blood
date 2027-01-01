@@ -365,3 +365,16 @@ test "coplanar triangles share a resolve guide without merging material boundari
     let ids = planar_guides(bvh)
     assert ids[0] == ids[1] && ids[0] != ids[2] && ids[0] != ids[3]
 }
+
+test "coverage depends on projected area even when a mixed pixel is a dark outlier" {
+    let rgb = Vec.filled<u8>(15u64, 80u8)
+    for k in 6u64..9u64 { rgb[k] = 0u8 }
+    for k in 9u64..15u64 { rgb[k] = 160u8 }
+    let ids = [1u32, 1u32, MIXED_PIXEL, 2u32, 2u32]
+    let edge = CoverageEdge { x: 2u64, y: 0u64, center: 1u32, neighbor: 2u32, fraction: 0.25f32 }
+    resolve_coverage(mut rgb, ids, 5u64, 1u64, edge)
+    assert rgb[6] == 100u8 && rgb[7] == 100u8 && rgb[8] == 100u8
+    assert rgb[5] == 80u8 && rgb[9] == 160u8
+    resolve_coverage(mut rgb, ids, 5u64, 1u64, CoverageEdge { neighbor: 3u32, ..edge })
+    assert rgb[6] == 100u8
+}

@@ -113,7 +113,58 @@ priv fn surface_guide(ids: [u32], id: u32) -> u32 {
     if id.to_u64() < ids.len() { ids[id.to_u64()] } else { id }
 }
 
-/// Trace one visibility guide per pixel. Preserve the original transport statistics.
+@derive(Copy)
+priv struct CoverageEdge {
+    pub x: u64,
+    pub y: u64,
+    pub center: u32,
+    pub neighbor: u32,
+    pub fraction: f32,
+}
+
+/// Estimate the color on each side from unmixed pixels only. Never feed
+/// reconstructed values back into the filter. At corners or thin surfaces
+/// with no reliable interior samples, keep the path integrator's result.
+priv fn resolve_coverage(mut rgb: Vec<u8>, ids: [u32], w: u64, h: u64, edge: CoverageEdge) {
+    let sum_a = vein_math.Vec3.zero()
+    let sum_b = vein_math.Vec3.zero()
+    let wa = 0.0f32
+    let wb = 0.0f32
+    for v in 0u64..5u64 {
+        let yy = edge.y + v
+        if yy < 2u64 || yy >= h + 2u64 { continue }
+        for u in 0u64..5u64 {
+            let xx = edge.x + u
+            if xx < 2u64 || xx >= w + 2u64 { continue }
+            let i = (yy - 2u64) * w + xx - 2u64
+            let id = ids[i]
+            if id != edge.center && id != edge.neighbor { continue }
+            let dx = u.to_f32() - 2.0f32
+            let dy = v.to_f32() - 2.0f32
+            let d2 = dx * dx + dy * dy
+            if d2 == 0.0f32 { continue }
+            let weight = 1.0f32 / (d2 * d2)
+            let k = i * 3u64
+            let c = vein_math.vec3(rgb[k].to_f32(), rgb[k+1u64].to_f32(), rgb[k+2u64].to_f32())
+            if id == edge.center {
+                sum_a = sum_a.add(c.mul_scalar(weight))
+                wa = wa + weight
+            } else {
+                sum_b = sum_b.add(c.mul_scalar(weight))
+                wb = wb + weight
+            }
+        }
+    }
+    if wa == 0.0f32 || wb == 0.0f32 { return }
+    let color = sum_a.mul_scalar((1.0f32 - edge.fraction) / wa).add(sum_b.mul_scalar(edge.fraction / wb))
+    let k = (edge.y * w + edge.x) * 3u64
+    rgb[k] = std.f32.clamp(color.x + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    rgb[k+1u64] = std.f32.clamp(color.y + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    rgb[k+2u64] = std.f32.clamp(color.z + 0.5f32, 0.0f32, 255.0f32).to_u8()
+}
+
+/// Trace additional visibility samples only near transitions. The image
+/// statistics count transport rays, independent of these visibility tests.
 pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
     let w = image.width.to_u64()
     let h = image.height.to_u64()
@@ -133,6 +184,7 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
             })
         }
     }
+    let edges = Vec.new<CoverageEdge>()
     let guide = Vec.with_capacity<u32>(w * h)
     for y in 0u64..h {
         for x in 0u64..w {
@@ -142,14 +194,25 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
                 || (y > 0u64 && ids[i-w] != id) || (y+1u64 < h && ids[i+w] != id)
             let mixed = false
             if near_edge {
-                for sample in 0u64..8u64 {
-                    let (u, v) = coverage_offset(sample)
+                let neighbor = id
+                let hits = 0u32
+                // Rank-one lattice with 64 distinct x and y strata.
+                let corner = for sample in 0u32..64u32 {
+                    let u = (sample.to_f32() + 0.5f32) / 64.0f32
+                    let v = (((sample * 25u32) % 64u32).to_f32() + 0.5f32) / 64.0f32
                     let r = rt_primary_ray(basis, x.to_u32(), y.to_u32(), u, v, iw, ih)
                     let other = match trace_closest(bvh, r) {
                         .Some(hit) => surface_guide(surfaces.view_of(), hit.prim_id),
                         .None => std.u32.MAX,
                     }
-                    if other != id { mixed = true; break }
+                    if other == id { continue }
+                    if mixed && other != neighbor { break true }
+                    mixed = true
+                    neighbor = other
+                    hits = hits + 1u32
+                } else { false }
+                if mixed && !corner && hits < 64u32 {
+                    edges.push(CoverageEdge { x, y, center: id, neighbor, fraction: hits.to_f32() / 64.0f32 })
                 }
             }
             guide.push(if mixed { MIXED_PIXEL } else { id })
@@ -159,5 +222,8 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
     // the range gate on coarse levels to keep reflected silhouettes sharp.
     for stride in [1u64, 2u64, 4u64, 8u64] {
         image.rgb = resolve_pass(image.rgb.view_of(), guide.view_of(), w, h, stride)
+    }
+    for edge in edges.view_of() {
+        resolve_coverage(mut image.rgb, guide.view_of(), w, h, edge)
     }
 }
