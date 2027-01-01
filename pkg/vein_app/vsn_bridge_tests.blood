@@ -1,0 +1,46 @@
+namespace vein_app
+
+test "single VsnScene compiles cleanly to both Ichor CompiledRtScene and Osteon PhysicsWorld2DRot" {
+    let demo = vein_scene.scene("unified_lab") { mut s =>
+        s.material("floor_mat", .Diffuse { r: 0.7f32, g: 0.7f32, b: 0.7f32, roughness: 0.8f32 })
+        s.material("steel", .Metal { r: 0.85f32, g: 0.85f32, b: 0.9f32, roughness: 0.15f32 })
+        s.material("lamp", .Emissive { r: 1.0f32, g: 0.95f32, b: 0.85f32, intensity: 6.0f32 })
+        s.spawn(
+            vein_scene.VsnNode.box_shape("floor", 10.0f32, 0.4f32, 10.0f32, "floor_mat")
+                .at(0.0f32, 0.0f32, 0.0f32)
+                .as_static(),
+        )
+        s.spawn(
+            vein_scene.VsnNode.sphere("ball", 0.5f32, "steel")
+                .on_top_of("floor", 0.2f32)
+                .as_dynamic(1.5f32, 0.4f32),
+        )
+        s.spawn(
+            vein_scene.VsnNode.sphere("wheel", 1.2f32, "steel")
+                .at(-2.0f32, 2.0f32, 0.0f32)
+                .as_gear(12u32, 2.5f32),
+        )
+        s.spawn(
+            vein_scene.VsnNode.box_shape("ceiling_light", 2.0f32, 0.1f32, 2.0f32, "lamp")
+                .centered_above("floor", 5.0f32),
+        )
+        s.variant("warm_evening") { mut v =>
+            v.override_material("lamp", .Emissive { r: 1.0f32, g: 0.6f32, b: 0.3f32, intensity: 10.0f32 })
+        }
+    }
+
+    let cam = ichor.Camera3D.new(
+        vein_math.Vec3.new(0.0f32, 2.0f32, 6.0f32),
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        64.0f32,
+        64.0f32,
+    )
+    let rt_scene = vsn_to_rt_scene(demo, .Some("warm_evening"), cam)
+    assert rt_scene.bvh.prim_count() == 4u64
+    assert rt_scene.lights.len() == 1u64
+
+    let phys_2d = vsn_to_physics_2d(demo, .None)
+    assert phys_2d.segments.len() == 1u64
+    assert phys_2d.disk_count() == 1u64
+    assert phys_2d.gear_count() == 1u64
+}

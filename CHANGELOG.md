@@ -4,6 +4,22 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [6.0.0] — 2027-01-01
+
+### Architecture — Minimal Orthogonal Engine Primitives, Run Conditions, Auto-Extraction & VSN Compiler
+- **Unified `EnginePlugin` API (`pkg/vein_app/fluent_app.blood`):**
+  - Replaced five ad-hoc `.use_*` subsystem methods with a single `EnginePlugin` enum (`Physics2D`, `Physics3D`, `Render2D`, `Render3D`, `PathTrace3D`) attached via `.add_plugin(...)` / `.add_plugins(...)`, constraining every app into one uniform structural shape.
+- **First-Class Run Conditions (`add_system_if`):**
+  - Added typed `SystemEntry<S>` with optional `fn(Ctx<S>) -> bool` run conditions and built-in helpers (`on_first_frame`, `on_last_frame`, `every_frame`) modeled after Bevy's `.run_if(...)`.
+- **Automatic `Physics2D -> Render2D` Extraction (Bevy 0.19 Render World Extraction):**
+  - Added `extract_physics_2d_to_render_2d` inside `Engine`'s render phase (`Render2DState.auto_extract`, enabled by default), removing manual per-app geometry sync glue from `examples/coin_cascade/main.blood`.
+- **Unified `VsnScene` -> `Ichor` + `Osteon` Compiler (`pkg/vein_app/vsn_bridge.blood`):**
+  - Added `vsn_to_rt_scene` and `vsn_to_physics_2d` so a single Blood-native VSN scene (with USD-style variant overrides) compiles directly into both `ichor.CompiledRtScene` and `osteon.PhysicsWorld2DRot`.
+- **All Four Examples Structurally Unified:**
+  - `coin_cascade`, `nordic_dining`, `glass_room`, and `ocean_balls` now share the exact same `Engine` + `.add_plugin(...)` + `.add_system_if(...)` vocabulary.
+
+---
+
 ## [5.3.0] — 2027-01-01
 
 ### Refactor — Full Legacy Cleanup & Single-Architecture Unification

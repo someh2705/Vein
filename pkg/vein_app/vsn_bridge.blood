@@ -1,0 +1,127 @@
+namespace vein_app
+
+// ---------------------------------------------------------------------------
+// Unified VSN (Vein Scene Notation) -> Ichor + Osteon Compiler.
+//
+// Grounded in 2025-2026 unified scene representation research:
+//   - "World Before Pixels" (arXiv:2612.37228, Dec 2026): a single declarative
+//     scene specification compiles directly into both the rendering world
+//     (`ichor.CompiledRtScene`) and the physics world (`osteon.PhysicsWorld2DRot`)
+//     so geometry, materials, and physical bodies never drift out of sync.
+//   - USD-ECS Variant Sets (arXiv:2612.05985, Dec 2026): passing a `variant`
+//     name resolves non-destructive overrides before compiling into engine state.
+// ---------------------------------------------------------------------------
+
+priv fn vsn_material_to_rt(mat: vein_scene.VsnMaterial) -> ichor.RtMaterial {
+    match mat {
+        .Diffuse { r, g, b, .. } => ichor.RtMaterial.diffuse(vein_math.Vec3.new(r, g, b)),
+        .Metal { r, g, b, roughness } => ichor.RtMaterial.metal(vein_math.Vec3.new(r, g, b), roughness),
+        .Glass { r, g, b, ior } => ichor.RtMaterial.dielectric(ior, vein_math.Vec3.new(r, g, b), 0.12f32),
+        .Wood { r, g, b, .. } => ichor.RtMaterial.diffuse(vein_math.Vec3.new(r, g, b)),
+        .Emissive { r, g, b, intensity } => ichor.RtMaterial.emissive(
+            vein_math.Vec3.new(r * intensity, g * intensity, b * intensity),
+        ),
+    }
+}
+
+/// Compiles a declarative `vein_scene.VsnScene` (with optional `variant` override)
+/// directly into an `ichor.CompiledRtScene` (BVH + materials + NEE area lights).
+pub fn vsn_to_rt_scene(
+    vsn: vein_scene.VsnScene,
+    variant: Option<str>,
+    camera: ichor.Camera3D,
+) -> ichor.CompiledRtScene {
+    let resolved = match variant {
+        .Some(vname) => vsn.resolve_variant(vname),
+        .None => vsn.resolve(),
+    }
+    let world = ichor.RtSceneWorld.new()
+    for node in resolved {
+        let rt_mat = vsn_material_to_rt(node.material)
+        let mat_id = world.add_material(rt_mat)
+        let p = node.world_pos
+        match node.shape {
+            .Empty => {},
+            .Sphere { radius } => {
+                world.spawn_sphere(p, radius, mat_id)
+            },
+            .Box { w, h, d } => {
+                let mn = vein_math.Vec3.new(p.x - w * 0.5f32, p.y - h * 0.5f32, p.z - d * 0.5f32)
+                let mx = vein_math.Vec3.new(p.x + w * 0.5f32, p.y + h * 0.5f32, p.z + d * 0.5f32)
+                match node.material {
+                    .Emissive { r, g, b, intensity } => {
+                        world.spawn_area_light(
+                            mn,
+                            mx,
+                            vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+                            vein_math.Vec3.new(r * intensity, g * intensity, b * intensity),
+                            mat_id,
+                        )
+                    },
+                    _ => world.spawn_box(mn, mx, mat_id),
+                }
+            },
+            .Capsule { radius, .. } => {
+                world.spawn_sphere(p, radius, mat_id)
+            },
+        }
+    }
+    world.compile(camera)
+}
+
+/// Compiles a declarative `vein_scene.VsnScene` (with optional `variant` override)
+/// directly into an `osteon.PhysicsWorld2DRot` (dynamic disks, gears, and static walls).
+pub fn vsn_to_physics_2d(
+    vsn: vein_scene.VsnScene,
+    variant: Option<str>,
+) -> osteon.PhysicsWorld2DRot {
+    let resolved = match variant {
+        .Some(vname) => vsn.resolve_variant(vname),
+        .None => vsn.resolve(),
+    }
+    let world = osteon.PhysicsWorld2DRot.new()
+    for node in resolved {
+        let p = node.world_pos
+        match node.body {
+            .None => {},
+            .Static => {
+                match node.shape {
+                    .Box { w, h, .. } => {
+                        let seg = osteon.SegmentCollider2D.new(
+                            p.x - w * 0.5f32,
+                            p.y,
+                            p.x + w * 0.5f32,
+                            p.y,
+                            h * 0.5f32,
+                            0.25f32,
+                            0.45f32,
+                        )
+                        let _ = world.add_segment(seg)
+                    },
+                    .Sphere { radius } => {
+                        let _ = world.add_disk(osteon.DiskBody2D.static_disk(p.x, p.y, radius, 0.25f32, 0.45f32, 0u32))
+                    },
+                    _ => {},
+                }
+            },
+            .Dynamic { mass, restitution } => {
+                let r = match node.shape {
+                    .Sphere { radius } => radius,
+                    .Box { w, .. } => w * 0.5f32,
+                    .Capsule { radius, .. } => radius,
+                    .Empty => 0.25f32,
+                }
+                let _ = world.add_disk(osteon.DiskBody2D.dynamic(p.x, p.y, r, mass, restitution, 0.35f32, 0u32))
+            },
+            .Gear { teeth, omega } => {
+                let r = match node.shape {
+                    .Sphere { radius } => radius,
+                    .Box { w, .. } => w * 0.5f32,
+                    _ => 1.0f32,
+                }
+                let _ = world.add_gear(osteon.Gear2D.new(p.x, p.y, r, r * 0.22f32, r * 0.14f32, teeth, omega))
+            },
+        }
+    }
+    world
+}

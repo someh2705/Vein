@@ -6,7 +6,7 @@ namespace ichor
 //
 // Encapsulate all multi-pass intermediate buffers (2D SDF + HRC GI, 3D SRC
 // radiance cache + G-buffer, 3D ReSTIR-CGNS hit/reservoir buffers) for
-// `vein_app.Engine.use_render_2d` / `use_render_3d` / `use_pathtrace_3d`.
+// `vein_app.Engine.add_plugin(.Render2D / .Render3D / .PathTrace3D)`.
 // ---------------------------------------------------------------------------
 
 /// Engine-managed 2D SDF + Holographic Radiance Cascades GI + GT7 renderer state.
@@ -18,6 +18,7 @@ pub struct Render2DState {
     pub hrc: Ichor2DHrcBuffer,
     pub output: Ichor2DOutput,
     pub enabled: bool,
+    pub auto_extract: bool,
     pub frames_rendered: u64,
 }
 
@@ -30,6 +31,7 @@ pub fn Render2DState.new(move scene: Ichor2DScene, cfg: Ichor2DConfig, enabled: 
         hrc: Ichor2DHrcBuffer.new(),
         output: Ichor2DOutput.new(),
         enabled,
+        auto_extract: true,
         frames_rendered: 0u64,
     }
 }
@@ -44,7 +46,7 @@ pub fn ichor_render_2d_system(mut render_2d: Render2DState) needs { std.tasks.Ta
     render_2d.frames_rendered = render_2d.frames_rendered + 1u64
 }
 
-/// Engine-managed real-time 3D Surface Radiance Cache + GT7 renderer state for `vein_app.Engine.use_render_3d`.
+/// Engine-managed real-time 3D Surface Radiance Cache + GT7 renderer state.
 @derive(vein_ecs.Resource)
 pub struct Render3DState {
     pub scene: Src3DScene,
@@ -82,7 +84,7 @@ pub fn ichor_render_3d_system(mut render_3d: Render3DState) needs { std.tasks.Ta
     render_3d.frames_rendered = render_3d.frames_rendered + 1u64
 }
 
-/// Engine-managed 3D ReSTIR-CGNS path-tracing renderer state for `vein_app.Engine.use_pathtrace_3d`.
+/// Engine-managed 3D ReSTIR-CGNS path-tracing renderer state.
 @derive(vein_ecs.Resource)
 pub struct PathTrace3DState {
     pub scene: CompiledRtScene,

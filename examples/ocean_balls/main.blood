@@ -32,6 +32,34 @@ pub fn OceanDemoSpec.flagship_with(sim: OceanSimSpec, render: OceanRenderSpec) -
     OceanDemoSpec { sim, render, waves: vein_math.OceanWaveField.sunlit_swell(), materials: build_coastal_palette(), output_ppm_path: OUTPUT_PPM_PATH }
 }
 
+/// Resource driving the animated sunrise-to-sunset solar arc during video capture.
+@derive(Show, vein_ecs.Resource)
+pub struct OceanSunState {
+    pub start_frame: u64,
+    pub total_frames: u64,
+    pub render: OceanRenderSpec,
+}
+
+/// Run condition: true only when the current frame is inside `[start_frame, total_frames)`.
+pub fn in_capture_window(ctx: vein_app.Ctx<OceanSunState>) -> bool {
+    ctx.frame.index >= ctx.state.start_frame
+}
+
+/// Conditional Update system: advances the sunrise-to-sunset solar arc along the sky dome.
+pub fn advance_ocean_sun(mut ctx: vein_app.Ctx<OceanSunState>) {
+    let denom = if ctx.state.total_frames > 1u64 { (ctx.state.total_frames - 1u64).to_f32() } else { 1.0f32 }
+    let u = ctx.frame.index.to_f32() / denom
+    let arc = std.f32.sin(u * std.f32.PI)
+    let sun_dir = vein_math.Vec3.new(-0.68f32 + 1.36f32 * u, 0.035f32 + 0.52f32 * arc, -0.78f32).normalize_or_zero()
+    let warm = 1.0f32 - arc
+    ctx.state.render = OceanRenderSpec {
+        exposure: 0.74f32 + 0.20f32 * warm,
+        sun_dir,
+        sun_radiance: vein_math.Vec3.new(11.6f32 + 2.8f32 * warm, 10.6f32 - 5.2f32 * warm, 9.2f32 - 6.8f32 * warm),
+        ..ctx.state.render
+    }
+}
+
 pub struct OceanOutput {
     pub world: osteon.BuoyancyWorld3D,
     pub waves: vein_math.OceanWaveField,
@@ -49,14 +77,14 @@ pub struct OceanOutput {
     pub eff_workers: u32,
 }
 
-/// Runs the Ocean simulation via the Bevy-style fluent `vein_app.Engine` API.
+/// Runs the Ocean simulation via the unified `vein_app.Engine` API.
 pub fn run_ocean_app(
     move spec: OceanDemoSpec,
 ) -> OceanOutput needs { std.sys.Clock, std.tasks.Tasks } {
     let pw = spawn_ocean_bodies(spec.sim, spec.waves)
     let cfg = to_buoyancy_config(spec.sim)
     let done = vein_app.Engine.empty()
-        .use_physics_3d(osteon.Physics3DState.new(move pw, spec.waves.clone(), cfg, spec.sim.dt))
+        .add_plugin(.Physics3D(osteon.Physics3DState.new(move pw, spec.waves.clone(), cfg, spec.sim.dt)))
         .run_headless(spec.sim.ticks.to_u64(), 60u32)
 
     let p3 = match move done.physics_3d {
@@ -129,37 +157,20 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
             let cam = build_ocean_camera(3840u32, 2160u32)
             let mats = base.materials.view_of()
             let rgb = Vec.with_capacity<u8>(3840u64 * 2160u64 * 3u64)
-            let _ = vein_app.Engine.empty()
-                .use_physics_3d(osteon.Physics3DState.new(move pw, base.waves.clone(), cfg, 1.0f32 / 12.0f32))
+            let sun_state = OceanSunState {
+                start_frame: start_f,
+                total_frames: 180u64,
+                render: OceanRenderSpec { width: 3840u32, height: 2160u32, spp: 1u32, fast_mode: true, ..base.render },
+            }
+            let _ = vein_app.Engine.new(move sun_state)
+                .add_plugin(.Physics3D(osteon.Physics3DState.new(move pw, base.waves.clone(), cfg, 1.0f32 / 12.0f32)))
+                .add_system_if(.Update, in_capture_window, advance_ocean_sun)
                 .run_with(vein_app.Runner.headless(end_f, 12u32)) { ctx =>
-                    let fi = ctx.frame.index
-                    if fi < start_f { return }
+                    if ctx.frame.index < start_f { return }
                     if ctx.physics_3d is .Some(p3) {
-                        // Sunrise (u=0) -> Midday (u=0.5) -> Golden Sunset (u=1.0)
-                        let u = fi.to_f32() / 179.0f32
-                        let arc = std.f32.sin(u * std.f32.PI)
-                        let sun_x = -0.68f32 + 1.36f32 * u
-                        let sun_y = 0.035f32 + 0.52f32 * arc
-                        let sun_z = -0.78f32
-                        let sun_dir = vein_math.Vec3.new(sun_x, sun_y, sun_z).normalize_or_zero()
-                        let warm = 1.0f32 - arc
-                        let sun_r = 11.6f32 + 2.8f32 * warm
-                        let sun_g = 10.6f32 - 5.2f32 * warm
-                        let sun_b = 9.2f32 - 6.8f32 * warm
-                        let exp = 0.74f32 + 0.20f32 * warm
-                        let rspec = OceanRenderSpec {
-                            width: 3840u32,
-                            height: 2160u32,
-                            spp: 1u32,
-                            fast_mode: true,
-                            exposure: exp,
-                            sun_dir,
-                            sun_radiance: vein_math.Vec3.new(sun_r, sun_g, sun_b),
-                            ..base.render
-                        }
                         let bvh = build_spheres_bvh(p3.world)
-                        let rcfg = to_ocean_render_config(rspec, p3.world.sim_time)
-                        let _ = ichor.render_ocean_rgb24_into(bvh, mats, p3.waves, cam, rcfg, true, rspec.workers, mut rgb)
+                        let rcfg = to_ocean_render_config(ctx.state.render, p3.world.sim_time)
+                        let _ = ichor.render_ocean_rgb24_into(bvh, mats, p3.waves, cam, rcfg, true, ctx.state.render.workers, mut rgb)
                         let _ = try { std.sys.Stdio.write_out(rgb.view_of())?; true } catch { std.sys.IoError { .. } => false }
                     }
                 }

@@ -24,10 +24,10 @@ A Vein game wires plugins and update steps directly in a fluent chain, while sce
 
 ```blood
 vein_app.Engine.new(move state)
-    .use_physics_2d(move physics_2d)
-    .use_render_2d(move render_2d)
+    .add_plugin(.Physics2D(move physics_2d))
+    .add_plugin(.Render2D(move render_2d))
     .add_systems(.FixedUpdate, [move_player, update_world])
-    .add_system(.Update, sync_scene)
+    .add_system_if(.Update, vein_app.on_last_frame, capture_frame)
     .run_headless(ticks, 60u32)
 ```
 

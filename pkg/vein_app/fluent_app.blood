@@ -1,22 +1,26 @@
 namespace vein_app
 
 // ---------------------------------------------------------------------------
-// Bevy-style fluent `Engine<S>` builder API.
+// Unified Bevy-inspired `Engine<S>` Architecture (2025-2026 ECS Research).
 //
-// Zero dummy `@derive(Game)` structs, zero `.System` suffixes, zero manual
-// `World` structs, and zero manual frame loops in user code:
+// Grounded in:
+//   - Formal ECS minimalism ("The Essence of Entity Component System",
+//     arXiv:2606.14919, ACM SAC 2026): a small orthogonal set of primitives
+//     (`Engine`, `EnginePlugin`, `Stage`, `SystemEntry` with `run_if`
+//     conditions, and automatic Render Extraction) structurally constrains
+//     every application into one uniform, clean shape.
+//   - Bevy 0.19 Render World Extraction (2026): physics simulation worlds
+//     extract automatically into render worlds before rendering, eliminating
+//     manual per-app sync glue.
+//
+// Uniform application shape across 2D, 3D real-time, and 3D path-traced apps:
 //
 //     let done = vein_app.Engine.new(move state)
-//         .use_physics_2d(move physics_2d)
-//         .use_render_2d(move render_2d)
-//         .add_systems(.FixedUpdate, [coin_dispenser, gear_motor])
-//         .add_systems(.Update, [sync_2d_scene])
+//         .add_plugin(.Physics2D(move physics_2d))
+//         .add_plugin(.Render2D(move render_2d))
+//         .add_systems(.FixedUpdate, [spawner, motor])
+//         .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
 //         .run_headless(ticks, 60u32)
-//
-// Every stage (`Startup`, `FixedUpdate`, `PreUpdate`, `Update`, `PostUpdate`)
-// owns its own typed `Vec<fn(mut Ctx<S>)>` list — zero `match` dispatch on
-// the hot path, and engine plugins (`Osteon` physics, `Ichor` rendering) are
-// wired and stepped automatically by the engine.
 // ---------------------------------------------------------------------------
 
 /// Schedule stage for registering systems on `Engine<S>`.
@@ -27,6 +31,15 @@ pub enum Stage {
     PreUpdate,
     Update,
     PostUpdate,
+}
+
+/// Unified plugin enum replacing ad-hoc per-subsystem `.use_*` methods.
+pub enum EnginePlugin {
+    Physics2D(osteon.Physics2DState),
+    Physics3D(osteon.Physics3DState),
+    Render2D(ichor.Render2DState),
+    Render3D(ichor.Render3DState),
+    PathTrace3D(ichor.PathTrace3DState),
 }
 
 /// Cumulative per-stage timing metrics captured automatically by `Engine<S>`.
@@ -58,14 +71,37 @@ pub struct Ctx<S> {
 @derive(Copy, Eq, Show)
 pub struct EmptyState {}
 
+/// Single scheduled system with an optional Bevy-style `run_if` condition.
+@derive(Copy)
+pub struct SystemEntry<S> {
+    pub cond: Option<fn(Ctx<S>) -> bool>,
+    pub sys: fn(mut Ctx<S>),
+}
+
+/// Built-in run condition: true only on the first frame (`frame.index == 0`).
+pub fn on_first_frame<S>(ctx: Ctx<S>) -> bool {
+    ctx.frame.index == 0u64
+}
+
+/// Built-in run condition: true only on the final frame (`frame.is_last`).
+pub fn on_last_frame<S>(ctx: Ctx<S>) -> bool {
+    ctx.frame.is_last
+}
+
+/// Built-in run condition: always true.
+pub fn every_frame<S>(ctx: Ctx<S>) -> bool {
+    let _ = ctx
+    true
+}
+
 /// Bevy-style fluent application builder owning per-stage system lists and engine plugins.
 pub struct Engine<S> {
     pub ctx: Ctx<S>,
-    priv startup: Vec<fn(mut Ctx<S>)>,
-    priv fixed_update: Vec<fn(mut Ctx<S>)>,
-    priv pre_update: Vec<fn(mut Ctx<S>)>,
-    priv update: Vec<fn(mut Ctx<S>)>,
-    priv post_update: Vec<fn(mut Ctx<S>)>,
+    priv startup: Vec<SystemEntry<S>>,
+    priv fixed_update: Vec<SystemEntry<S>>,
+    priv pre_update: Vec<SystemEntry<S>>,
+    priv update: Vec<SystemEntry<S>>,
+    priv post_update: Vec<SystemEntry<S>>,
 }
 
 /// Creates a new fluent `Engine<S>` owning `state`.
@@ -83,11 +119,11 @@ pub fn Engine.new<S>(move state: S) -> Engine<S> {
             control: Control { exit_requested: false },
             timings: EngineTimings { startup_ns: 0u64, fixed_ns: 0u64, render_ns: 0u64 },
         },
-        startup: Vec.new<fn(mut Ctx<S>)>(),
-        fixed_update: Vec.new<fn(mut Ctx<S>)>(),
-        pre_update: Vec.new<fn(mut Ctx<S>)>(),
-        update: Vec.new<fn(mut Ctx<S>)>(),
-        post_update: Vec.new<fn(mut Ctx<S>)>(),
+        startup: Vec.new<SystemEntry<S>>(),
+        fixed_update: Vec.new<SystemEntry<S>>(),
+        pre_update: Vec.new<SystemEntry<S>>(),
+        update: Vec.new<SystemEntry<S>>(),
+        post_update: Vec.new<SystemEntry<S>>(),
     }
 }
 
@@ -96,58 +132,58 @@ pub fn Engine.empty() -> Engine<EmptyState> {
     Engine.new(EmptyState {})
 }
 
-/// Attaches the `Osteon` 2D physics engine plugin (automatically stepped in `FixedUpdate`).
-pub fn Engine.use_physics_2d<S>(move e: Engine<S>, move state: osteon.Physics2DState) -> Engine<S> {
-    e.ctx.physics_2d = .Some(move state)
-    e
-}
-
-/// Attaches the `Osteon` 3D buoyancy/rigid-body physics plugin (automatically stepped in `FixedUpdate`).
-pub fn Engine.use_physics_3d<S>(move e: Engine<S>, move state: osteon.Physics3DState) -> Engine<S> {
-    e.ctx.physics_3d = .Some(move state)
-    e
-}
-
-/// Attaches the `Ichor` 2D SDF + HRC GI rendering plugin (automatically rendered in `PostUpdate`).
-pub fn Engine.use_render_2d<S>(move e: Engine<S>, move state: ichor.Render2DState) -> Engine<S> {
-    e.ctx.render_2d = .Some(move state)
-    e
-}
-
-/// Attaches the `Ichor` 3D real-time SRC rendering plugin (cache built in `Startup`, rendered in `Update`).
-pub fn Engine.use_render_3d<S>(move e: Engine<S>, move state: ichor.Render3DState) -> Engine<S> {
-    e.ctx.render_3d = .Some(move state)
-    e
-}
-
-/// Attaches the `Ichor` 3D ReSTIR-CGNS path-tracing plugin (automatically traced in `Update`).
-pub fn Engine.use_pathtrace_3d<S>(move e: Engine<S>, move state: ichor.PathTrace3DState) -> Engine<S> {
-    e.ctx.pathtrace_3d = .Some(move state)
-    e
-}
-
-/// Registers a single system function on `stage`.
-pub fn Engine.add_system<S>(move e: Engine<S>, stage: Stage, sys: fn(mut Ctx<S>)) -> Engine<S> {
-    match stage {
-        .Startup => e.startup.push(sys),
-        .FixedUpdate => e.fixed_update.push(sys),
-        .PreUpdate => e.pre_update.push(sys),
-        .Update => e.update.push(sys),
-        .PostUpdate => e.post_update.push(sys),
+/// Attaches a single built-in engine plugin (`Physics2D`, `Physics3D`, `Render2D`, `Render3D`, `PathTrace3D`).
+pub fn Engine.add_plugin<S>(move e: Engine<S>, move plugin: EnginePlugin) -> Engine<S> {
+    match move plugin {
+        .Physics2D(p2) => { e.ctx.physics_2d = .Some(move p2) },
+        .Physics3D(p3) => { e.ctx.physics_3d = .Some(move p3) },
+        .Render2D(r2) => { e.ctx.render_2d = .Some(move r2) },
+        .Render3D(r3) => { e.ctx.render_3d = .Some(move r3) },
+        .PathTrace3D(pt) => { e.ctx.pathtrace_3d = .Some(move pt) },
     }
     e
 }
 
-/// Registers multiple system functions on `stage` in declaration order.
+/// Attaches a batch of built-in engine plugins.
+pub fn Engine.add_plugins<S>(move e: Engine<S>, move plugins: Vec<EnginePlugin>) -> Engine<S> {
+    while !plugins.is_empty() {
+        let p = try { plugins.pop()? } catch { std.NotFound { .. } => break }
+        e = e.add_plugin(move p)
+    }
+    e
+}
+
+priv fn push_entry<S>(mut e: Engine<S>, stage: Stage, entry: SystemEntry<S>) {
+    match stage {
+        .Startup => e.startup.push(entry),
+        .FixedUpdate => e.fixed_update.push(entry),
+        .PreUpdate => e.pre_update.push(entry),
+        .Update => e.update.push(entry),
+        .PostUpdate => e.post_update.push(entry),
+    }
+}
+
+/// Registers an unconditional system function on `stage`.
+pub fn Engine.add_system<S>(move e: Engine<S>, stage: Stage, sys: fn(mut Ctx<S>)) -> Engine<S> {
+    push_entry(mut e, stage, SystemEntry { cond: .None, sys })
+    e
+}
+
+/// Registers a conditional system function on `stage` that executes only when `cond(ctx)` returns `true`.
+pub fn Engine.add_system_if<S>(
+    move e: Engine<S>,
+    stage: Stage,
+    cond: fn(Ctx<S>) -> bool,
+    sys: fn(mut Ctx<S>),
+) -> Engine<S> {
+    push_entry(mut e, stage, SystemEntry { cond: .Some(cond), sys })
+    e
+}
+
+/// Registers multiple unconditional system functions on `stage` in declaration order.
 pub fn Engine.add_systems<S>(move e: Engine<S>, stage: Stage, systems: [fn(mut Ctx<S>)]) -> Engine<S> {
     for sys in systems {
-        match stage {
-            .Startup => e.startup.push(sys),
-            .FixedUpdate => e.fixed_update.push(sys),
-            .PreUpdate => e.pre_update.push(sys),
-            .Update => e.update.push(sys),
-            .PostUpdate => e.post_update.push(sys),
-        }
+        push_entry(mut e, stage, SystemEntry { cond: .None, sys })
     }
     e
 }
@@ -157,11 +193,102 @@ pub fn Engine.system_count<S>(e: Engine<S>) -> u64 {
     e.startup.len() + e.fixed_update.len() + e.pre_update.len() + e.update.len() + e.post_update.len()
 }
 
-priv fn step_engine_startup<S>(mut ctx: Ctx<S>, startup: [fn(mut Ctx<S>)]) needs { std.sys.Clock, std.tasks.Tasks } {
-    let t0 = std.sys.Clock.now()
-    for sys in startup {
-        sys(mut ctx)
+priv fn run_stage_entries<S>(mut ctx: Ctx<S>, entries: [SystemEntry<S>]) {
+    for entry in entries {
+        let should_run = match entry.cond {
+            .Some(c) => c(ctx),
+            .None => true,
+        }
+        if should_run {
+            let f = entry.sys
+            f(mut ctx)
+        }
     }
+}
+
+/// Automatic Render World extraction: copies 2D `Osteon` rigid bodies, gears,
+/// articulated capsules, revolute pins, and static walls into `Ichor`'s 2D scene.
+pub fn extract_physics_2d_to_render_2d(
+    world: osteon.PhysicsWorld2DRot,
+    mut buf: ichor.Ichor2DScene,
+) {
+    buf.disks.clear()
+    let dv = world.disks.view_of()
+    for i in 0u64..world.disks.len() {
+        buf.disks.push(ichor.RasterDisk2D {
+            x: dv.x[i],
+            y: dv.y[i],
+            angle: dv.angle[i],
+            radius: dv.radius[i],
+            kind: dv.kind[i],
+        })
+    }
+
+    buf.gears.clear()
+    for i in 0u64..world.gears.len() {
+        let g = world.gears[i]
+        let style = if i == 2u64 { 2u32 } else if (i % 2u64) == 0u64 { 0u32 } else { 1u32 }
+        buf.gears.push(ichor.RasterGear2D {
+            cx: g.cx,
+            cy: g.cy,
+            root_radius: g.root_radius,
+            tooth_depth: g.tooth_depth,
+            tooth_half_width: g.tooth_half_width,
+            teeth: g.teeth,
+            angle: g.angle,
+            style,
+        })
+    }
+
+    buf.capsules.clear()
+    for i in 0u64..world.capsules.len() {
+        let l = world.capsules[i]
+        let style = if i < 3u64 { 1u32 } else { 0u32 }
+        buf.capsules.push(ichor.RasterCapsule2D {
+            cx: l.cx,
+            cy: l.cy,
+            angle: l.angle,
+            half_length: l.half_length,
+            radius: l.radius,
+            style,
+        })
+    }
+
+    buf.pins.clear()
+    for i in 0u64..world.joints.len() {
+        let j = world.joints[i]
+        if j.body_b < world.capsules.len() {
+            let lb = world.capsules[j.body_b]
+            let (s, c) = std.f32.sin_cos(lb.angle)
+            let px = lb.cx + j.anchor_bx * c - j.anchor_by * s
+            let py = lb.cy + j.anchor_bx * s + j.anchor_by * c
+            buf.pins.push(ichor.RasterPin2D {
+                x: px,
+                y: py,
+                radius: 0.17f32,
+            })
+        }
+    }
+
+    if buf.segments.is_empty() {
+        for i in 0u64..world.segments.len() {
+            let s = world.segments[i]
+            let style = if i == 0u64 { 1u32 } else if i >= 3u64 && i <= 4u64 { 2u32 } else { 0u32 }
+            buf.segments.push(ichor.RasterSegment2D {
+                ax: s.ax,
+                ay: s.ay,
+                bx: s.bx,
+                by: s.by,
+                half_thickness: s.half_thickness,
+                style,
+            })
+        }
+    }
+}
+
+priv fn step_engine_startup<S>(mut ctx: Ctx<S>, startup: [SystemEntry<S>]) needs { std.sys.Clock, std.tasks.Tasks } {
+    let t0 = std.sys.Clock.now()
+    run_stage_entries(mut ctx, startup)
     match move ctx.render_3d {
         .Some(r3) => {
             ichor.ichor_render_3d_init_system(mut r3)
@@ -173,11 +300,9 @@ priv fn step_engine_startup<S>(mut ctx: Ctx<S>, startup: [fn(mut Ctx<S>)]) needs
     if t1 >= t0 { ctx.timings.startup_ns = t1 - t0 }
 }
 
-priv fn step_engine_fixed<S>(mut ctx: Ctx<S>, fixed: [fn(mut Ctx<S>)]) needs { std.sys.Clock, std.tasks.Tasks } {
+priv fn step_engine_fixed<S>(mut ctx: Ctx<S>, fixed: [SystemEntry<S>]) needs { std.sys.Clock, std.tasks.Tasks } {
     let t0 = std.sys.Clock.now()
-    for sys in fixed {
-        sys(mut ctx)
-    }
+    run_stage_entries(mut ctx, fixed)
     match move ctx.physics_2d {
         .Some(p2) => {
             osteon.osteon_step_physics_2d_system(mut p2)
@@ -198,16 +323,12 @@ priv fn step_engine_fixed<S>(mut ctx: Ctx<S>, fixed: [fn(mut Ctx<S>)]) needs { s
 
 priv fn step_engine_update<S>(
     mut ctx: Ctx<S>,
-    pre_update: [fn(mut Ctx<S>)],
-    update: [fn(mut Ctx<S>)],
-    post_update: [fn(mut Ctx<S>)],
+    pre_update: [SystemEntry<S>],
+    update: [SystemEntry<S>],
+    post_update: [SystemEntry<S>],
 ) needs { std.sys.Clock, std.tasks.Tasks } {
-    for sys in pre_update {
-        sys(mut ctx)
-    }
-    for sys in update {
-        sys(mut ctx)
-    }
+    run_stage_entries(mut ctx, pre_update)
+    run_stage_entries(mut ctx, update)
     let r0 = std.sys.Clock.now()
     let rendered = false
     match move ctx.render_3d {
@@ -229,6 +350,11 @@ priv fn step_engine_update<S>(
     match move ctx.render_2d {
         .Some(r2) => {
             if r2.enabled {
+                if r2.auto_extract {
+                    if ctx.physics_2d is .Some(p2) {
+                        extract_physics_2d_to_render_2d(p2.world, mut r2.scene)
+                    }
+                }
                 ichor.ichor_render_2d_system(mut r2)
                 rendered = true
             }
@@ -240,9 +366,7 @@ priv fn step_engine_update<S>(
     if rendered && r1 >= r0 {
         ctx.timings.render_ns = ctx.timings.render_ns + (r1 - r0)
     }
-    for sys in post_update {
-        sys(mut ctx)
-    }
+    run_stage_entries(mut ctx, post_update)
 }
 
 /// Runs the engine with `runner` and returns the final `Ctx<S>`.

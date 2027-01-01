@@ -5,6 +5,8 @@ priv struct FluentCounter {
     started: bool,
     fixed_ticks: u64,
     updates: u64,
+    first_frame_hits: u64,
+    last_frame_hits: u64,
 }
 
 priv fn fluent_startup(mut ctx: Ctx<FluentCounter>) {
@@ -19,9 +21,18 @@ priv fn fluent_update(mut ctx: Ctx<FluentCounter>) {
     ctx.state.updates = ctx.state.updates + 1u64
 }
 
-test "fluent Engine runs Bevy-style plugins and systems with zero boilerplate structs" {
+priv fn fluent_on_first(mut ctx: Ctx<FluentCounter>) {
+    ctx.state.first_frame_hits = ctx.state.first_frame_hits + 1u64
+}
+
+priv fn fluent_on_last(mut ctx: Ctx<FluentCounter>) {
+    ctx.state.last_frame_hits = ctx.state.last_frame_hits + 1u64
+}
+
+test "unified Engine add_plugin, add_system_if, and automatic Physics2D->Render2D extraction" {
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
         let pw = osteon.PhysicsWorld2DRot.new()
+        let _ = pw.add_disk(osteon.DiskBody2D.dynamic(0.0f32, 2.0f32, 0.3f32, 1.0f32, 0.3f32, 0.4f32, 0u32))
         let p2 = osteon.Physics2DState.new(move pw, osteon.RotStepConfig2D.default_config(), 1.0f32 / 60.0f32)
         let r2 = ichor.Render2DState.new(
             ichor.Ichor2DScene.with_disk_capacity(8u64),
@@ -29,24 +40,36 @@ test "fluent Engine runs Bevy-style plugins and systems with zero boilerplate st
             true,
         )
 
-        let done = Engine.new(FluentCounter { started: false, fixed_ticks: 0u64, updates: 0u64 })
-            .use_physics_2d(move p2)
-            .use_render_2d(move r2)
+        let done = Engine.new(FluentCounter {
+            started: false,
+            fixed_ticks: 0u64,
+            updates: 0u64,
+            first_frame_hits: 0u64,
+            last_frame_hits: 0u64,
+        })
+            .add_plugin(.Physics2D(move p2))
+            .add_plugin(.Render2D(move r2))
             .add_system(.Startup, fluent_startup)
             .add_systems(.FixedUpdate, [fluent_fixed])
             .add_systems(.Update, [fluent_update])
-            .run_headless(3u64, 60u32)
+            .add_system_if(.Update, on_first_frame, fluent_on_first)
+            .add_system_if(.Update, on_last_frame, fluent_on_last)
+            .run_headless(4u64, 60u32)
 
         assert done.state.started
-        assert done.state.fixed_ticks == 3u64
-        assert done.state.updates == 3u64
+        assert done.state.fixed_ticks == 4u64
+        assert done.state.updates == 4u64
+        assert done.state.first_frame_hits == 1u64
+        assert done.state.last_frame_hits == 1u64
         if done.physics_2d is .Some(p) {
-            assert p.ticks == 3u64
+            assert p.ticks == 4u64
         } else {
             assert false
         }
         if done.render_2d is .Some(r) {
-            assert r.frames_rendered == 3u64
+            assert r.frames_rendered == 4u64
+            // Automatic Render World extraction populated Ichor2DScene with zero user sync glue.
+            assert r.scene.disks.len() == 1u64
         } else {
             assert false
         }

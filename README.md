@@ -52,10 +52,12 @@ let room = vein_scene.scene("studio") { mut s =>
 }
 
 vein_app.Engine.new(move state)
-    .use_physics_2d(move physics_2d)
-    .use_render_2d(move render_2d)
-    .add_systems(.FixedUpdate, [coin_dispenser, gear_motor])
-    .add_system(.Update, sync_2d_scene)
+    .add_plugin(.Physics2D(move physics_2d))
+    .add_plugin(.Render2D(move render_2d))
+    .add_system(.Startup, setup_cascade_stage)
+    .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
+    .add_system(.FixedUpdate, gear_motor)
+    .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
     .run_headless(ticks, 60u32)
 ```
 

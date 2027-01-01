@@ -20,18 +20,40 @@ pub struct Dispenser {
     pub rate_per_tick: u64,
 }
 
-/// Game-specific SoA tables and dispenser state (all engine physics & render state is owned by `vein_app.Engine`).
+/// Game-specific SoA tables and dispenser state (all physics & render state is owned by `vein_app.Engine`).
 pub struct CascadeState {
     pub coins: Coin.SoA,
     pub gears: Gear.SoA,
     pub disp: Dispenser,
     pub rng: CascadeRng,
-    pub stream: bool,
 }
 
-/// Spawns batches of coins from the top hopper into the 2D physics world.
+/// Run condition: true while the top hopper still has coins left to dispense.
+pub fn has_remaining_coins(ctx: vein_app.Ctx<CascadeState>) -> bool {
+    ctx.state.disp.spawned < ctx.state.disp.target_total
+}
+
+/// Startup system: places the static hopper housing and 2D HRC studio lights once.
+pub fn setup_cascade_stage(mut ctx: vein_app.Ctx<CascadeState>) {
+    match move ctx.render_2d {
+        .Some(r2) => {
+            r2.scene.rects.push(ichor.RasterRect2D {
+                min_x: -2.95f32, min_y: 7.35f32, max_x: 2.95f32, max_y: 8.85f32, style: 2u32,
+            })
+            r2.scene.rects.push(ichor.RasterRect2D {
+                min_x: -2.55f32, min_y: 7.30f32, max_x: 2.55f32, max_y: 8.55f32, style: 0u32,
+            })
+            r2.scene.lights.push(ichor.Ichor2DLight.new(0.0f32, 6.85f32, 1.35f32, 1.0f32, 0.86f32, 0.56f32, 2.2f32))
+            r2.scene.lights.push(ichor.Ichor2DLight.new(-8.2f32, 4.6f32, 1.25f32, 0.48f32, 0.78f32, 1.0f32, 1.45f32))
+            r2.scene.lights.push(ichor.Ichor2DLight.new(8.2f32, 4.6f32, 1.25f32, 1.0f32, 0.68f32, 0.42f32, 1.45f32))
+            ctx.render_2d = .Some(move r2)
+        },
+        .None => { ctx.render_2d = .None },
+    }
+}
+
+/// FixedUpdate system: spawns batches of coins from the top hopper into the 2D physics world.
 pub fn coin_dispenser(mut ctx: vein_app.Ctx<CascadeState>) {
-    if ctx.state.disp.spawned >= ctx.state.disp.target_total { return }
     let rem = ctx.state.disp.target_total - ctx.state.disp.spawned
     let batch = if ctx.state.disp.rate_per_tick < rem { ctx.state.disp.rate_per_tick } else { rem }
     match move ctx.physics_2d {
@@ -48,7 +70,7 @@ pub fn coin_dispenser(mut ctx: vein_app.Ctx<CascadeState>) {
     }
 }
 
-/// Drives motorized gears from the `Gear.SoA` component table.
+/// FixedUpdate system: drives motorized gears from the `Gear.SoA` component table.
 pub fn gear_motor(mut ctx: vein_app.Ctx<CascadeState>) {
     match move ctx.physics_2d {
         .Some(p2) => {
@@ -64,17 +86,11 @@ pub fn gear_motor(mut ctx: vein_app.Ctx<CascadeState>) {
     }
 }
 
-/// Syncs simulated 2D rigid bodies into the Ichor 2D scene before rendering.
-pub fn sync_2d_scene(mut ctx: vein_app.Ctx<CascadeState>) {
-    let should_render = ctx.state.stream || ctx.frame.is_last
+/// Conditional Update system: enables the final hero frame render (automatic 2D extraction handles geometry).
+pub fn enable_final_render(mut ctx: vein_app.Ctx<CascadeState>) {
     match move ctx.render_2d {
         .Some(r2) => {
-            r2.enabled = should_render
-            if should_render {
-                if ctx.physics_2d is .Some(p2) {
-                    sync_render_buffers(p2.world, mut r2.scene)
-                }
-            }
+            r2.enabled = true
             ctx.render_2d = .Some(move r2)
         },
         .None => { ctx.render_2d = .None },
@@ -93,7 +109,7 @@ pub struct CascadeResult {
     pub render_ns: u64,
 }
 
-/// Runs the Coin Cascade simulation via the Bevy-style fluent `vein_app.Engine` API.
+/// Runs the Coin Cascade simulation via the unified `vein_app.Engine` API.
 pub fn run_cascade_sim(
     spec: CascadeSpec,
     mode: CascadeMode,
@@ -126,14 +142,15 @@ pub fn run_cascade_sim(
         gears: move gears,
         disp: Dispenser { spawned: 0u64, target_total: spec.total_coins, rate_per_tick: spec.coins_per_tick },
         rng: CascadeRng { state: spec.seed },
-        stream,
     }
 
     let done = vein_app.Engine.new(move state)
-        .use_physics_2d(move physics_2d)
-        .use_render_2d(ichor.Render2DState.new(move scene, render_cfg, stream))
-        .add_systems(.FixedUpdate, [coin_dispenser, gear_motor])
-        .add_system(.Update, sync_2d_scene)
+        .add_plugin(.Physics2D(move physics_2d))
+        .add_plugin(.Render2D(ichor.Render2DState.new(move scene, render_cfg, stream)))
+        .add_system(.Startup, setup_cascade_stage)
+        .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
+        .add_system(.FixedUpdate, gear_motor)
+        .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
         .run_with(vein_app.Runner.headless(spec.total_ticks, 60u32)) { ctx =>
             if stream {
                 if ctx.render_2d is .Some(r2) {

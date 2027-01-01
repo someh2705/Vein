@@ -49,12 +49,14 @@
     {
       label: "Fluent App",
       file: "examples/coin_cascade/main.blood",
-      desc: "Attach physics and rendering in one chain, register plain functions, and run — zero boilerplate structs.",
+      desc: "One unified plugin API, declarative run conditions, and automatic physics-to-render extraction.",
       code: `vein_app.Engine.new(move state)
-    .use_physics_2d(move physics_2d)
-    .use_render_2d(move render_2d)
-    .add_systems(.FixedUpdate, [coin_dispenser, gear_motor])
-    .add_system(.Update, sync_2d_scene)
+    .add_plugin(.Physics2D(move physics_2d))
+    .add_plugin(.Render2D(move render_2d))
+    .add_system(.Startup, setup_cascade_stage)
+    .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
+    .add_system(.FixedUpdate, gear_motor)
+    .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
     .run_headless(spec.total_ticks, 60u32)`,
     },
     {
@@ -78,9 +80,9 @@
     {
       label: "3D Walkthrough",
       file: "examples/nordic_dining/main.blood",
-      desc: "Real-time 3D lighting and camera motion in four lines.",
+      desc: "Real-time 3D lighting and camera motion in the exact same structure.",
       code: `vein_app.Engine.new(WalkthroughRig { frame_idx: 0u64, total_frames: frames, stream })
-    .use_render_3d(ichor.Render3DState.new(move scene, cfg))
+    .add_plugin(.Render3D(ichor.Render3DState.new(move scene, cfg)))
     .add_system(.PreUpdate, walkthrough_camera_step)
     .run_headless(frames, 30u32)`,
     },

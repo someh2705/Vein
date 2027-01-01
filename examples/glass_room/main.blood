@@ -151,7 +151,7 @@ pub fn run_glass_room_restir(
         vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
     )
     let done = vein_app.Engine.empty()
-        .use_pathtrace_3d(move pt)
+        .add_plugin(.PathTrace3D(move pt))
         .run_headless(frames, 60u32)
 
     let (total_rays, workers, rgb) = match move done.pathtrace_3d {
