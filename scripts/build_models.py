@@ -14,7 +14,8 @@ def export(path, triangles):
         for p in face:
             indices.append(vertices.setdefault(p, len(vertices)))
     xyz = b''.join(pack('<3f', *p) for p in vertices)
-    ids = pack(f'<{len(indices)}H', *indices)
+    code, component = ('H', 5123) if len(vertices) < 65536 else ('I', 5125)
+    ids = pack(f'<{len(indices)}{code}', *indices)
     binary = xyz + ids
     doc = {
         'asset': {'version': '2.0', 'generator': 'Vein'},
@@ -25,7 +26,7 @@ def export(path, triangles):
                         {'buffer': 0, 'byteOffset': len(xyz), 'byteLength': len(ids), 'target': 34963}],
         'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(vertices), 'type': 'VEC3',
                        'min': list(map(min, zip(*vertices))), 'max': list(map(max, zip(*vertices)))},
-                      {'bufferView': 1, 'componentType': 5123, 'count': len(indices), 'type': 'SCALAR'}],
+                      {'bufferView': 1, 'componentType': component, 'count': len(indices), 'type': 'SCALAR'}],
     }
     meta = json.dumps(doc, separators=(',', ':')).encode()
     meta += b' ' * (-len(meta) % 4)

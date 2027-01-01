@@ -48,3 +48,6 @@ Thumbs.db
 .vscode/
 .idea/
 .zed/
+
+# Python build helpers
+__pycache__/
