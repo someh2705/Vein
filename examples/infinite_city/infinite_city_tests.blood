@@ -46,10 +46,19 @@ test "a pedestrian stays clear of generated lots through twenty turns" {
         key_w: false, key_a: false, key_s: false, key_d: false, key_shift: false,
     }
     let turns = 0u32
+    let heading = vein_math.Vec3.zero()
     for tick in 1u64..3401u64 {
         walk(mut h, grid, tick, 0.05f32)
         if h.key_a || h.key_d { turns = turns + 1u32 }
         assert clear_footprint(grid, h.x, h.z, 0.46f32)
+        heading = follow_heading(heading, h)
+        let camera = follow_camera(grid, h, heading, 320u32, 360u32, 0.0f32)
+        for sample in 1u32..11u32 {
+            let t = sample.to_f32() * 0.1f32
+            let x = h.x + (camera.eye.x - h.x) * t
+            let z = h.z + (camera.eye.z - h.z) * t
+            assert clear_footprint(grid, x, z, 0.1f32)
+        }
     }
     assert turns >= 20u32
 }
