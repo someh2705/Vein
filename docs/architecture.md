@@ -19,7 +19,15 @@ Use `world.spawn_with(mut column, component)` for a new object and `world.attach
 
 The runner calls startup once. Every fixed step advances the ECS tick and runs registered gameplay systems before the physics plugins. Osteon writes the latest solved poses into component columns. Pre-update and update run before command application, world synchronization and render extraction. Post-update runs after rendering. The frame callback can encode or stream the completed output.
 
+Use `resource_system` for updates that need only the game resource and frame clock. Use `camera_system` for a read-only resource and a writable camera. The runner skips inactive and despawned cameras. The [walkthrough](../examples/nordic_dining/main.blood) derives its position from the clock so adding a second camera cannot advance the animation twice.
+
 The city and studio plugins each accept a named state type. A plugin for the wrong state fails type checking. The built-in plugins remain runtime choices. A missing 2D solver makes `spawn_disk` return `.None` without allocating an entity.
+
+## City scene streaming
+
+[The authoring pass](../examples/infinite_city/bake.blood) runs the scripted route without rendering. It writes missing 24 m districts as versioned files under `/tmp/vein_city_v1_*.vsp`. A still prepares only the final visible set. Each file carries a spatial key, record count, world-space bounds and material slots. Change the prefix version when authoring rules change.
+
+During playback, [SceneStream](../pkg/vein_app/scene_stream.blood) compares the current ECS chunk entities against resident pages. It releases stale generations, reads missing files, then hands resident bounds to both views. A stationary observer causes no further reads. Reads are synchronous. The engine checks file length, key and finite bounds before inserting each page. The renderer still builds a shared BVH each tick. Navigation and pedestrian clearance use the procedural street layout.
 
 ## Current boundaries
 
@@ -34,4 +42,4 @@ The city and studio plugins each accept a named state type. A plugin for the wro
 
 Run the five release commands in CI, then `python3 scripts/check_frames.py` with FFmpeg installed. It checks PPM dimensions, byte counts, contrast, and mean RGB differences against downsampled gallery frames. It catches large composition and exposure changes. Primitive tests cover local visibility and noise rejection.
 
-For motion, run `bash scripts/capture.sh coin_cascade`, `bash scripts/capture.sh ocean_balls` or `bash scripts/capture.sh nordic_dining`. Each command renders RGB frames and verifies the encoded count before replacing the clip. Run captures sequentially, with no other scene flags present in `/tmp`. The city excerpt uses the earlier recording in `media/` and can be cut with `bash scripts/reel.sh`.
+For motion, run `bash scripts/capture.sh coin_cascade`, `bash scripts/capture.sh ocean_balls` or `bash scripts/capture.sh nordic_dining`. Each command renders RGB frames and verifies the encoded count before replacing the clip. Run captures sequentially, with no other scene flags present in `/tmp`. Run `bash scripts/reel.sh` to capture 2,560 city ticks and add English captions and telemetry with FFmpeg, libass and DejaVu Sans.

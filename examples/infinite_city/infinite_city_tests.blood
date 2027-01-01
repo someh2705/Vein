@@ -83,3 +83,18 @@ test "traffic holds the correct lane and reserves disjoint footprints" {
         assert turns > 0u64
     }
 }
+
+test "the city route can be baked once and read back without the generator" {
+    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let grid = CityGrid.default()
+        assert bake_route(grid, 4u64)
+        let done = run_infinite_city(grid, ScenarioClock.six_part_showcase(), 4u64)
+        let pages = city_stream(grid)
+        if done.streaming is .Some(st) {
+            assert pages.sync(st.world, 4u64)
+            assert pages.reads == st.world.chunks.len()
+            for page in pages.pages.values_view() { assert page.boxes.len() == 36u64 }
+        } else { assert false }
+    }
+}

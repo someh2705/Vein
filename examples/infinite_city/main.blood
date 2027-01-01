@@ -723,24 +723,27 @@ pub fn render_city_frame(
     .Some(ichor.render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), sc.camera, cfg, 0u32))
 }
 
+priv fn city_engine(grid: CityGrid, clock: ScenarioClock) -> vein_app.Engine<City> {
+    let chunk_world_size = grid.chunk_tiles.to_f32() * grid.tile_size
+    vein_app.Engine.new(City { grid, fleet: Fleet.new(), clock: clock })
+        .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
+        .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 128u64)))
+        .install(traffic)
+}
+
 /// Runs the Infinite City ECS simulation at 20 Hz with Engine-managed Streaming and Capillary plugins.
 pub fn run_infinite_city(
     grid: CityGrid,
     clock: ScenarioClock,
     ticks: u64,
 ) -> vein_app.Ctx<City> needs { std.sys.Clock, std.tasks.Tasks } {
-    let chunk_world_size = grid.chunk_tiles.to_f32() * grid.tile_size
-    vein_app.Engine.new(City { grid, fleet: Fleet.new(), clock: clock })
-        .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
-        .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 128u64)))
-        .install(traffic)
+    city_engine(grid, clock)
         .run_headless(ticks, 20u32)
 }
 
 /// Each frame has a newline-terminated telemetry record followed by RGB24.
 pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } {
     let grid = CityGrid.default()
-    let chunk_world_size = grid.chunk_tiles.to_f32() * grid.tile_size
     let w = 640u32
     let h = 360u32
     let pages = city_stream(grid)
@@ -748,14 +751,12 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
     let second = vein_math.Vec3.zero()
     let cfg = ichor.OutdoorSunConfig.daylight_fast(w, h)
 
-    let _ = vein_app.Engine.new(City { grid, fleet: Fleet.new(), clock: ScenarioClock.six_part_showcase() })
-        .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
-        .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 128u64)))
-        .install(traffic)
+    if !bake_route(grid, end_tick) { return }
+    let _ = city_engine(grid, ScenarioClock.six_part_showcase())
         .run_with(vein_app.Runner.headless(end_tick, 20u32)) { ctx =>
             if ctx.streaming is .Some(st) && ctx.capillary is .Some(cap) {
                 let fi = ctx.frame.index
-                if !bake_visible(grid, pages, st.world) || !pages.sync(st.world, fi) { return }
+                if !pages.sync(st.world, fi) { return }
                 let grid_now = ctx.state.grid
                 let players = ctx.state.fleet.humans.values_view()
                 let p1 = players[0]

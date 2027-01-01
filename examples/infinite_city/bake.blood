@@ -42,3 +42,16 @@ priv fn bake_visible(grid: CityGrid, stream: vein_app.SceneStream, world: vein_e
     }
     true
 }
+
+/// Run the deterministic route without rendering. Playback only reads pages.
+priv fn bake_route(grid: CityGrid, ticks: u64) -> bool needs { std.sys.Clock, std.tasks.Tasks, std.sys.Fs } {
+    let stream = city_stream(grid)
+    let ok = true
+    let _ = city_engine(grid, ScenarioClock.six_part_showcase())
+        .run_with(vein_app.Runner.headless(ticks, 20u32)) { ctx =>
+            if ok && ctx.streaming is .Some(st) {
+                ok = bake_visible(grid, stream, st.world) && stream.sync(st.world, ctx.frame.index)
+            }
+        }
+    ok && stream.reads > 0u64
+}
