@@ -188,13 +188,6 @@ pub fn run_glass_room_app(
     }
 }
 
-/// Complete Glass Room 3D path-tracing game: engine synthesizes `GlassRoomGame.World`
-/// and runs the full 5-pass ReSTIR-CGNS + À-Trous + GT7 pipeline via `ichor.PathTrace3DPlugin`.
-@derive(vein_app.Game)
-pub struct GlassRoomGame {
-    plugins: ichor.PathTrace3DPlugin,
-}
-
 /// Result of running the 2025-2026 ReSTIR-CGNS real-time path tracer on `glass_room`.
 pub struct GlassRoomRestirResult {
     pub frames: u64,
@@ -204,7 +197,7 @@ pub struct GlassRoomRestirResult {
     pub rgb: Vec<u8>,
 }
 
-/// Runs `frames` real-time ReSTIR-CGNS frames on the Glass Room chamber using `GlassRoomGame`.
+/// Runs `frames` real-time ReSTIR-CGNS frames on the Glass Room chamber via `vein_app.Engine`.
 pub fn run_glass_room_restir(
     width: u32,
     height: u32,
@@ -217,27 +210,26 @@ pub fn run_glass_room_restir(
         firefly_clamp: preset.firefly_clamp,
         ..ichor.RtRestirConfig.default_for(width, height, preset.seed)
     }
-    let world = GlassRoomGame.World {
-        pathtrace_3d: ichor.PathTrace3DState.new(
-            move scene,
-            cfg,
-            vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
-            vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
-        ),
-    }
-    let total_ns = 0u64
-    for _fi in 0u64..frames {
-        let t0 = std.sys.Clock.now()
-        world = GlassRoomGame.step_update(move world)
-        let t1 = std.sys.Clock.now()
-        if t1 >= t0 { total_ns = total_ns + (t1 - t0) }
+    let pt = ichor.PathTrace3DState.new(
+        move scene,
+        cfg,
+        vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
+        vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
+    )
+    let done = vein_app.Engine.empty()
+        .use_pathtrace_3d(move pt)
+        .run_headless(frames, 60u32)
+
+    let (total_rays, workers, rgb) = match move done.pathtrace_3d {
+        .Some(p) => (p.output.total_rays, p.output.workers_used, move p.output.rgb),
+        .None => (0u64, 1u32, Vec.new<u8>()),
     }
     GlassRoomRestirResult {
         frames,
-        total_ns,
-        total_rays: world.pathtrace_3d.output.total_rays,
-        workers: world.pathtrace_3d.output.workers_used,
-        rgb: move world.pathtrace_3d.output.rgb,
+        total_ns: done.timings.render_ns,
+        total_rays,
+        workers,
+        rgb: move rgb,
     }
 }
 

@@ -32,13 +32,6 @@ pub fn OceanDemoSpec.flagship_with(sim: OceanSimSpec, render: OceanRenderSpec) -
     OceanDemoSpec { sim, render, waves: vein_math.OceanWaveField.sunlit_swell(), materials: build_coastal_palette(), output_ppm_path: OUTPUT_PPM_PATH }
 }
 
-/// Complete Ocean Balls game: engine synthesizes `OceanBallsGame.World`
-/// and runs the parallel 3D buoyancy & collision solver via `osteon.Physics3DPlugin`.
-@derive(vein_app.Game)
-pub struct OceanBallsGame {
-    plugins: osteon.Physics3DPlugin,
-}
-
 pub struct OceanOutput {
     pub world: osteon.BuoyancyWorld3D,
     pub waves: vein_math.OceanWaveField,
@@ -56,36 +49,38 @@ pub struct OceanOutput {
     pub eff_workers: u32,
 }
 
-/// Runs the Ocean simulation using the engine-synthesized `OceanBallsGame` runner.
+/// Runs the Ocean simulation via the Bevy-style fluent `vein_app.Engine` API.
 pub fn run_ocean_app(
     move spec: OceanDemoSpec,
 ) -> OceanOutput needs { std.sys.Clock, std.tasks.Tasks } {
     let pw = spawn_ocean_bodies(spec.sim, spec.waves)
     let cfg = to_buoyancy_config(spec.sim)
-    let world = OceanBallsGame.World {
-        physics_3d: osteon.Physics3DState.new(move pw, spec.waves.clone(), cfg, spec.sim.dt),
+    let done = vein_app.Engine.empty()
+        .use_physics_3d(osteon.Physics3DState.new(move pw, spec.waves.clone(), cfg, spec.sim.dt))
+        .run_headless(spec.sim.ticks.to_u64(), 60u32)
+
+    let p3 = match move done.physics_3d {
+        .Some(v) => move v,
+        .None => osteon.Physics3DState.new(
+            osteon.BuoyancyWorld3D.new(),
+            spec.waves.clone(),
+            cfg,
+            spec.sim.dt,
+        ),
     }
 
-    let sim_ns = 0u64
-    for _tick in 0u32..spec.sim.ticks {
-        let t0 = std.sys.Clock.now()
-        world = OceanBallsGame.step_fixed(move world)
-        let t1 = std.sys.Clock.now()
-        if t1 >= t0 { sim_ns = sim_ns + (t1 - t0) }
-    }
-
-    let bp_cmp: Option<BroadphaseComparison> = .Some(benchmark_broadphase(world.physics_3d.world, spec.sim))
-    let bvh = build_spheres_bvh(world.physics_3d.world)
+    let bp_cmp: Option<BroadphaseComparison> = .Some(benchmark_broadphase(p3.world, spec.sim))
+    let bvh = build_spheres_bvh(p3.world)
     let bvh_nodes = bvh.node_count()
     let cam = build_ocean_camera(spec.render.width, spec.render.height)
-    let rcfg = to_ocean_render_config(spec.render, world.physics_3d.world.sim_time)
+    let rcfg = to_ocean_render_config(spec.render, p3.world.sim_time)
     let eff_workers = ichor.rt_effective_workers(spec.render.workers)
     let rgb = Vec.with_capacity<u8>(spec.render.width.to_u64() * spec.render.height.to_u64() * 3u64)
     let r0 = std.sys.Clock.now()
     let stats = ichor.render_ocean_rgb24_into(
         bvh,
         spec.materials.view_of(),
-        world.physics_3d.waves,
+        p3.waves,
         cam,
         rcfg,
         spec.render.fast_mode,
@@ -102,15 +97,15 @@ pub fn run_ocean_app(
     })
 
     OceanOutput {
-        world: move world.physics_3d.world,
-        waves: world.physics_3d.waves,
+        world: move p3.world,
+        waves: p3.waves,
         sim: spec.sim,
         render: spec.render,
-        effective_substeps: world.physics_3d.last_stats.substeps,
-        wb_ns: sim_ns,
+        effective_substeps: p3.last_stats.substeps,
+        wb_ns: done.timings.fixed_ns,
         contacts_ns: 0u64,
-        active_contacts: world.physics_3d.active_contacts,
-        peak_accel_g: world.physics_3d.peak_accel_g,
+        active_contacts: p3.active_contacts,
+        peak_accel_g: p3.peak_accel_g,
         bp_cmp,
         image,
         bvh_nodes,

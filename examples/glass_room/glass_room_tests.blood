@@ -57,12 +57,7 @@ test "glass_room Runner.once pipeline renders raw QMC+NEE deterministically with
     }
 }
 
-test "glass_room 2025-2026 ECS ReSTIR-CGNS Game synthesizes World and traces glass/metal" {
-    assert GlassRoomGame.system_count() == 1u64
-    let plan = GlassRoomGame.plan()
-    assert plan.contains("World:[")
-    assert plan.contains("ichor_pathtrace_3d_system")
-
+test "glass_room 2025-2026 ECS ReSTIR-CGNS fluent Engine traces glass and metal" {
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
         let res = run_glass_room_restir(20u32, 12u32, 2u64)
         assert res.frames == 2u64

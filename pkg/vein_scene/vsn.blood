@@ -1,0 +1,499 @@
+namespace vein_scene
+
+// ---------------------------------------------------------------------------
+// VSN (Vein Scene Notation) — Blood-native declarative Scene DSL & `.vsn` format.
+//
+// Grounded in 2025-2026 scene representation research:
+//   1. USD-ECS Layered Composition & Variant Sets (arXiv:2612.05985, Dec 2026):
+//      non-destructive variant overrides mapped directly to ECS state without
+//      rebuilding unaffected nodes.
+//   2. Constraint-Expressive Spatial Relations (Scenethesis, arXiv:2507.18625,
+//      Jul 2025; Procedural Scene DSL, arXiv:2510.16147, Oct 2025):
+//      declarative relative placement (`on_top_of`, `beside`, `centered_in`)
+//      resolved via local coordinate frames and bounding-box heights.
+//   3. Unified Visual + Physical Scene Nodes (World Before Pixels,
+//      arXiv:2612.37228, Dec 2026): geometry, PBR appearance, and physics role
+//      authored together so rendering and simulation never drift out of sync.
+//
+// Uses 100% standard Blood trailing-block closures (zero macros, full static
+// type checking, zero runtime reflection):
+//
+//     let room = vein_scene.scene("studio") { mut s =>
+//         s.material("walnut", .Wood { r: 0.32, g: 0.20, b: 0.12, roughness: 0.34 })
+//         s.group("furniture", vein_math.Vec3.zero()) { mut g =>
+//             g.box_node("table", 2.2, 0.08, 1.0, "walnut")
+//                 .at(0.0, 0.76, 0.0)
+//                 .as_static()
+//             g.sphere("bowl", 0.18, "ceramic")
+//                 .on_top_of("table", 0.0)
+//                 .as_dynamic(1.2, 0.3)
+//         }
+//         s.variant("evening") { mut v =>
+//             v.override_material("lamp", .Emissive { r: 1.0, g: 0.85, b: 0.65, intensity: 3.0 })
+//         }
+//     }
+// ---------------------------------------------------------------------------
+
+/// Physical/visual geometry of a VSN node.
+@derive(Copy, Show)
+pub enum VsnShape {
+    Empty,
+    Box { w: f32, h: f32, d: f32 },
+    Sphere { radius: f32 },
+    Capsule { radius: f32, length: f32 },
+}
+
+/// PBR material definition referenced by name across nodes and variants.
+@derive(Copy, Show)
+pub enum VsnMaterial {
+    Diffuse { r: f32, g: f32, b: f32, roughness: f32 },
+    Metal { r: f32, g: f32, b: f32, roughness: f32 },
+    Glass { r: f32, g: f32, b: f32, ior: f32 },
+    Wood { r: f32, g: f32, b: f32, roughness: f32 },
+    Emissive { r: f32, g: f32, b: f32, intensity: f32 },
+}
+
+/// Unified physical role attached to a VSN node (Visual + Physics single source of truth).
+@derive(Copy, Show)
+pub enum VsnBody {
+    None,
+    Static,
+    Dynamic { mass: f32, restitution: f32 },
+    Gear { teeth: u32, omega: f32 },
+}
+
+/// Declarative spatial placement constraint (Scenethesis 2025).
+@derive(Show)
+pub enum VsnPlacement {
+    At { pos: vein_math.Vec3 },
+    OnTopOf { anchor: str, gap: f32 },
+    Beside { anchor: str, dx: f32, dz: f32 },
+    CenteredAbove { anchor: str, height: f32 },
+}
+
+/// Named material entry in a `VsnScene`.
+pub struct VsnMaterialEntry {
+    pub name: str,
+    pub mat: VsnMaterial,
+}
+
+/// Single declarative node in a `VsnScene`.
+pub struct VsnNode {
+    pub name: str,
+    pub parent: Option<u64>,
+    pub shape: VsnShape,
+    pub material: str,
+    pub placement: VsnPlacement,
+    pub body: VsnBody,
+}
+
+/// Non-destructive USD-style override applied by a named `VsnVariant`.
+pub enum VsnOverride {
+    Material { name: str, mat: VsnMaterial },
+    Offset { node: str, delta: vein_math.Vec3 },
+    Body { node: str, body: VsnBody },
+}
+
+/// Named variant set (e.g. `"day"`, `"sunset"`, `"night"`).
+pub struct VsnVariant {
+    pub name: str,
+    pub overrides: Vec<VsnOverride>,
+}
+
+/// Resolved world-space node produced by `VsnScene.resolve()` or `resolve_variant()`.
+pub struct ResolvedVsnNode {
+    pub name: str,
+    pub parent: Option<u64>,
+    pub shape: VsnShape,
+    pub material_name: str,
+    pub material: VsnMaterial,
+    pub world_pos: vein_math.Vec3,
+    pub body: VsnBody,
+}
+
+/// Complete declarative Vein Scene Notation document.
+pub struct VsnScene {
+    pub name: str,
+    pub materials: Vec<VsnMaterialEntry>,
+    pub nodes: Vec<VsnNode>,
+    pub variants: Vec<VsnVariant>,
+}
+
+/// Scoped builder passed into `vein_scene.scene(...) { mut s => ... }` and `s.group(...)`.
+pub struct VsnScope {
+    pub scene: VsnScene,
+    priv current_parent: Option<u64>,
+}
+
+/// Scoped builder passed into `s.variant("sunset") { mut v => ... }`.
+pub struct VsnVariantScope {
+    pub overrides: Vec<VsnOverride>,
+}
+
+/// Returns half the vertical extent of `shape` for automatic `on_top_of` stacking.
+pub fn vsn_half_height(shape: VsnShape) -> f32 {
+    match shape {
+        .Empty => 0.0f32,
+        .Box { h, .. } => h * 0.5f32,
+        .Sphere { radius } => radius,
+        .Capsule { radius, length } => length * 0.5f32 + radius,
+    }
+}
+
+/// Entry point for the Blood-native VSN scene DSL (zero macros).
+pub fn scene(name: str, build: (mut VsnScope) -> ()) -> VsnScene {
+    let scope = VsnScope {
+        scene: VsnScene {
+            name: name.clone(),
+            materials: Vec.new<VsnMaterialEntry>(),
+            nodes: Vec.new<VsnNode>(),
+            variants: Vec.new<VsnVariant>(),
+        },
+        current_parent: .None,
+    }
+    build(mut scope)
+    move scope.scene
+}
+
+/// Registers a named PBR material in the scene.
+pub fn VsnScope.material(mut s: VsnScope, name: str, mat: VsnMaterial) {
+    s.scene.materials.push(VsnMaterialEntry { name: name.clone(), mat })
+}
+
+/// Opens a nested transform group sharing a local coordinate frame.
+pub fn VsnScope.group(mut s: VsnScope, name: str, origin: vein_math.Vec3, build: (mut VsnScope) -> ()) {
+    let prev_parent = s.current_parent
+    let idx = s.scene.nodes.len()
+    s.scene.nodes.push(VsnNode {
+        name: name.clone(),
+        parent: prev_parent,
+        shape: .Empty,
+        material: "",
+        placement: .At { pos: origin },
+        body: .None,
+    })
+    s.current_parent = .Some(idx)
+    build(mut s)
+    s.current_parent = prev_parent
+}
+
+/// Creates a box `VsnNode` ready for fluent placement and physics chaining.
+pub fn VsnNode.box_shape(name: str, w: f32, h: f32, d: f32, material: str) -> VsnNode {
+    VsnNode {
+        name: name.clone(),
+        parent: .None,
+        shape: .Box { w, h, d },
+        material: material.clone(),
+        placement: .At { pos: vein_math.Vec3.zero() },
+        body: .None,
+    }
+}
+
+/// Creates a sphere `VsnNode` ready for fluent placement and physics chaining.
+pub fn VsnNode.sphere(name: str, radius: f32, material: str) -> VsnNode {
+    VsnNode {
+        name: name.clone(),
+        parent: .None,
+        shape: .Sphere { radius },
+        material: material.clone(),
+        placement: .At { pos: vein_math.Vec3.zero() },
+        body: .None,
+    }
+}
+
+/// Creates a capsule `VsnNode` ready for fluent placement and physics chaining.
+pub fn VsnNode.capsule(name: str, radius: f32, length: f32, material: str) -> VsnNode {
+    VsnNode {
+        name: name.clone(),
+        parent: .None,
+        shape: .Capsule { radius, length },
+        material: material.clone(),
+        placement: .At { pos: vein_math.Vec3.zero() },
+        body: .None,
+    }
+}
+
+/// Sets explicit local coordinates on `node`.
+pub fn VsnNode.at(move n: VsnNode, x: f32, y: f32, z: f32) -> VsnNode {
+    n.placement = .At { pos: vein_math.Vec3.new(x, y, z) }
+    n
+}
+
+/// Places `node` resting cleanly on top of `anchor`'s upper surface (+ `gap`).
+pub fn VsnNode.on_top_of(move n: VsnNode, anchor: str, gap: f32) -> VsnNode {
+    n.placement = .OnTopOf { anchor: anchor.clone(), gap }
+    n
+}
+
+/// Places `node` beside `anchor` at horizontal offset `(dx, dz)` matching its base height.
+pub fn VsnNode.beside(move n: VsnNode, anchor: str, dx: f32, dz: f32) -> VsnNode {
+    n.placement = .Beside { anchor: anchor.clone(), dx, dz }
+    n
+}
+
+/// Centers `node` horizontally over `anchor` at `height` above `anchor`'s top surface.
+pub fn VsnNode.centered_above(move n: VsnNode, anchor: str, height: f32) -> VsnNode {
+    n.placement = .CenteredAbove { anchor: anchor.clone(), height }
+    n
+}
+
+/// Marks `node` as a static collider/body.
+pub fn VsnNode.as_static(move n: VsnNode) -> VsnNode {
+    n.body = .Static
+    n
+}
+
+/// Marks `node` as a dynamic rigid body with `mass` and `restitution`.
+pub fn VsnNode.as_dynamic(move n: VsnNode, mass: f32, restitution: f32) -> VsnNode {
+    n.body = .Dynamic { mass, restitution }
+    n
+}
+
+/// Marks `node` as a motorized gear with `teeth` and angular velocity `omega`.
+pub fn VsnNode.as_gear(move n: VsnNode, teeth: u32, omega: f32) -> VsnNode {
+    n.body = .Gear { teeth, omega }
+    n
+}
+
+/// Spawns a fluent `VsnNode` inside the current group/scene.
+pub fn VsnScope.spawn(mut s: VsnScope, move node: VsnNode) {
+    node.parent = s.current_parent
+    s.scene.nodes.push(move node)
+}
+
+/// Defines a non-destructive USD-style variant set (e.g. `"evening"`, `"sunset"`).
+pub fn VsnScope.variant(mut s: VsnScope, name: str, build: (mut VsnVariantScope) -> ()) {
+    let vs = VsnVariantScope { overrides: Vec.new<VsnOverride>() }
+    build(mut vs)
+    s.scene.variants.push(VsnVariant {
+        name: name.clone(),
+        overrides: move vs.overrides,
+    })
+}
+
+/// Overrides a named material inside a variant without mutating the base scene.
+pub fn VsnVariantScope.override_material(mut v: VsnVariantScope, name: str, mat: VsnMaterial) {
+    v.overrides.push(.Material { name: name.clone(), mat })
+}
+
+/// Offsets a named node's world position inside a variant.
+pub fn VsnVariantScope.override_offset(mut v: VsnVariantScope, node: str, delta: vein_math.Vec3) {
+    v.overrides.push(.Offset { node: node.clone(), delta })
+}
+
+/// Overrides a named node's physical body role inside a variant.
+pub fn VsnVariantScope.override_body(mut v: VsnVariantScope, node: str, body: VsnBody) {
+    v.overrides.push(.Body { node: node.clone(), body })
+}
+
+priv fn vsn_lookup_material(mats: [VsnMaterialEntry], name: str) -> VsnMaterial {
+    for m in mats {
+        if m.name == name {
+            return m.mat
+        }
+    }
+    .Diffuse { r: 0.8f32, g: 0.8f32, b: 0.8f32, roughness: 0.5f32 }
+}
+
+priv fn vsn_find_resolved(nodes: [ResolvedVsnNode], name: str) -> Option<u64> {
+    for i in 0u64..nodes.len() {
+        if nodes[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Resolves all parent frames, spatial constraints (`on_top_of`, `beside`, `centered_above`),
+/// and optional variant overrides into deterministic world-space nodes.
+pub fn VsnScene.resolve_variant(s: VsnScene, variant_name: str) -> Vec<ResolvedVsnNode> {
+    // Copy material table and apply any variant material overrides first.
+    let mats: Vec<VsnMaterialEntry> = []
+    for m in s.materials {
+        mats.push(VsnMaterialEntry { name: m.name.clone(), mat: m.mat })
+    }
+    let active_var_idx: Option<u64> = .None
+    if variant_name != "" {
+        for vi in 0u64..s.variants.len() {
+            if s.variants[vi].name == variant_name {
+                active_var_idx = .Some(vi)
+            }
+        }
+    }
+    if active_var_idx is .Some(vi) {
+        for ov in s.variants[vi].overrides {
+            match ov {
+                .Material { name, mat } => {
+                    let found = false
+                    for mi in 0u64..mats.len() {
+                        if mats[mi].name == name {
+                            mats[mi].mat = mat
+                            found = true
+                        }
+                    }
+                    if !found {
+                        mats.push(VsnMaterialEntry { name: name.clone(), mat })
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+
+    let out: Vec<ResolvedVsnNode> = []
+    for node in s.nodes {
+        let parent_pos = match node.parent {
+            .Some(pi) => if pi < out.len() { out[pi].world_pos } else { vein_math.Vec3.zero() },
+            .None => vein_math.Vec3.zero(),
+        }
+        let my_hh = vsn_half_height(node.shape)
+        let world_pos = match node.placement {
+            .At { pos } => parent_pos.add(pos),
+            .OnTopOf { anchor, gap } => match vsn_find_resolved(out.view_of(), anchor) {
+                .Some(ai) => {
+                    let a = out[ai]
+                    let a_top = a.world_pos.y + vsn_half_height(a.shape)
+                    vein_math.Vec3.new(a.world_pos.x, a_top + gap + my_hh, a.world_pos.z)
+                },
+                .None => parent_pos,
+            },
+            .Beside { anchor, dx, dz } => match vsn_find_resolved(out.view_of(), anchor) {
+                .Some(ai) => {
+                    let a = out[ai]
+                    let a_base = a.world_pos.y - vsn_half_height(a.shape)
+                    vein_math.Vec3.new(a.world_pos.x + dx, a_base + my_hh, a.world_pos.z + dz)
+                },
+                .None => parent_pos,
+            },
+            .CenteredAbove { anchor, height } => match vsn_find_resolved(out.view_of(), anchor) {
+                .Some(ai) => {
+                    let a = out[ai]
+                    let a_top = a.world_pos.y + vsn_half_height(a.shape)
+                    vein_math.Vec3.new(a.world_pos.x, a_top + height, a.world_pos.z)
+                },
+                .None => parent_pos,
+            },
+        }
+        let mat = vsn_lookup_material(mats.view_of(), node.material)
+        let body = node.body
+        if active_var_idx is .Some(vi) {
+            for ov in s.variants[vi].overrides {
+                match ov {
+                    .Offset { node: target, delta } => {
+                        if target == node.name {
+                            world_pos = world_pos.add(delta)
+                        }
+                    },
+                    .Body { node: target, body: new_body } => {
+                        if target == node.name {
+                            body = new_body
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        }
+        out.push(ResolvedVsnNode {
+            name: node.name.clone(),
+            parent: node.parent,
+            shape: node.shape,
+            material_name: node.material.clone(),
+            material: mat,
+            world_pos,
+            body,
+        })
+    }
+    out
+}
+
+/// Resolves the base `VsnScene` with no variant overrides active.
+pub fn VsnScene.resolve(s: VsnScene) -> Vec<ResolvedVsnNode> {
+    s.resolve_variant("")
+}
+
+/// Converts a resolved `VsnScene` into a runtime `vein_scene.Scene` ready for `spawn_scene`.
+pub fn VsnScene.to_ecs_scene(s: VsnScene) -> Scene {
+    let resolved = s.resolve()
+    let b = SceneBuilder.new(s.name)
+    for r in resolved {
+        match r.parent {
+            .Some(pi) => {
+                if pi < resolved.len() {
+                    let ppos = resolved[pi].world_pos
+                    b = b.add_child(resolved[pi].name, r.name, r.world_pos.sub(ppos))
+                } else {
+                    b = b.add(r.name, r.world_pos)
+                }
+            },
+            .None => {
+                b = b.add(r.name, r.world_pos)
+            },
+        }
+    }
+    b.build()
+}
+
+priv fn fmt_mat(m: VsnMaterial) -> str {
+    match m {
+        .Diffuse { r, g, b, roughness } => "diffuse (${r}, ${g}, ${b}) rough ${roughness}",
+        .Metal { r, g, b, roughness } => "metal (${r}, ${g}, ${b}) rough ${roughness}",
+        .Glass { r, g, b, ior } => "glass (${r}, ${g}, ${b}) ior ${ior}",
+        .Wood { r, g, b, roughness } => "wood (${r}, ${g}, ${b}) rough ${roughness}",
+        .Emissive { r, g, b, intensity } => "emissive (${r}, ${g}, ${b}) intensity ${intensity}",
+    }
+}
+
+priv fn fmt_body(b: VsnBody) -> str {
+    match b {
+        .None => "",
+        .Static => " static",
+        .Dynamic { mass, restitution } => " dynamic ${mass} ${restitution}",
+        .Gear { teeth, omega } => " gear ${teeth} ${omega}",
+    }
+}
+
+priv fn fmt_placement(p: VsnPlacement) -> str {
+    match p {
+        .At { pos } => "at (${pos.x}, ${pos.y}, ${pos.z})",
+        .OnTopOf { anchor, gap } => "on \"${anchor}\" +${gap}",
+        .Beside { anchor, dx, dz } => "beside \"${anchor}\" (${dx}, ${dz})",
+        .CenteredAbove { anchor, height } => "above \"${anchor}\" +${height}",
+    }
+}
+
+/// Serializes `s` into the clean, indentation-based `.vsn` text format.
+pub fn VsnScene.to_vsn(s: VsnScene) -> str {
+    let out = "scene \"${s.name}\"\n"
+    for m in s.materials {
+        out = "${out}  material \"${m.name}\" ${fmt_mat(m.mat)}\n"
+    }
+    for n in s.nodes {
+        let indent = if n.parent is .Some(_) { "    " } else { "  " }
+        let place = fmt_placement(n.placement)
+        let body = fmt_body(n.body)
+        let line = match n.shape {
+            .Empty => "${indent}group \"${n.name}\" ${place}",
+            .Box { w, h, d } => "${indent}box \"${n.name}\" (${w}, ${h}, ${d}) mat \"${n.material}\" ${place}${body}",
+            .Sphere { radius } => "${indent}sphere \"${n.name}\" r ${radius} mat \"${n.material}\" ${place}${body}",
+            .Capsule { radius, length } => "${indent}capsule \"${n.name}\" r ${radius} len ${length} mat \"${n.material}\" ${place}${body}",
+        }
+        out = "${out}${line}\n"
+    }
+    for v in s.variants {
+        out = "${out}  variant \"${v.name}\"\n"
+        for ov in v.overrides {
+            match ov {
+                .Material { name, mat } => {
+                    out = "${out}    override \"${name}\" ${fmt_mat(mat)}\n"
+                },
+                .Offset { node, delta } => {
+                    out = "${out}    offset \"${node}\" (${delta.x}, ${delta.y}, ${delta.z})\n"
+                },
+                .Body { node, body } => {
+                    out = "${out}    body \"${node}\"${fmt_body(body)}\n"
+                },
+            }
+        }
+    }
+    out
+}

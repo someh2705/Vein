@@ -38,24 +38,25 @@ Coins pouring through spinning gears and jointed arms with soft 2D global lighti
 
 ## Clean, Declarative Game Code
 
-Write your components and update steps, plug in physics and rendering, and let Vein synthesize the world layout and schedule for you automatically.
+Build your app in a single readable chain and describe entire scenes with natural spatial relationships — no macros, no boilerplate structs.
 
 ```blood
-@derive(Copy, std.SoA, Show, vein_ecs.Component)
-pub struct Coin { pub kind: u32, pub radius: f32 }
+let room = vein_scene.scene("studio") { mut s =>
+    s.material("walnut", .Wood { r: 0.32, g: 0.20, b: 0.12, roughness: 0.34 })
+    s.material("ceramic", .Diffuse { r: 0.92, g: 0.90, b: 0.86, roughness: 0.25 })
 
-@derive(vein_ecs.System)
-pub fn coin_dispenser_system(
-    mut coins: Coin.SoA, mut disp: Dispenser,
-    mut physics_2d: osteon.Physics2DState, mut rng: CascadeRng,
-) { ... }
-
-@derive(vein_app.Game)
-pub struct CoinCascadeGame {
-    fixed_update: (coin_dispenser_system.System, gear_motor_system.System),
-    update: sync_2d_scene_system.System,
-    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
+    s.group("furniture", vein_math.Vec3.zero()) { mut g =>
+        g.spawn(VsnNode.box_shape("table", 2.2, 0.08, 1.0, "walnut").on_top_of("floor", 0.72).as_static())
+        g.spawn(VsnNode.sphere("bowl", 0.18, "ceramic").on_top_of("table", 0.0).as_dynamic(1.2, 0.3))
+    }
 }
+
+vein_app.Engine.new(move state)
+    .use_physics_2d(move physics_2d)
+    .use_render_2d(move render_2d)
+    .add_systems(.FixedUpdate, [coin_dispenser, gear_motor])
+    .add_system(.Update, sync_2d_scene)
+    .run_headless(ticks, 60u32)
 ```
 
 ## Try It Yourself

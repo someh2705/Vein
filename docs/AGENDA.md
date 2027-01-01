@@ -20,15 +20,15 @@ See also: [Home](../README.md) · [Live Showcase](https://someh2705.github.io/Ve
 
 ## Example Structure
 
-A Vein game declares only its update steps and engine plugins — Vein automatically manages memory layout, registers systems, and compiles the update loop.
+A Vein game wires plugins and update steps directly in a fluent chain, while scenes are authored in readable, type-checked Blood blocks with relative placement and non-destructive variants.
 
 ```blood
-@derive(vein_app.Game)
-pub struct MyGame {
-    fixed_update: move_player_system.System,
-    update: sync_scene_system.System,
-    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
-}
+vein_app.Engine.new(move state)
+    .use_physics_2d(move physics_2d)
+    .use_render_2d(move render_2d)
+    .add_systems(.FixedUpdate, [move_player, update_world])
+    .add_system(.Update, sync_scene)
+    .run_headless(ticks, 60u32)
 ```
 
 ## Running the Showcases

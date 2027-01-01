@@ -4,6 +4,19 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [5.2.0] — 2027-01-01
+
+### Feature — Bevy-Style Fluent `Engine<S>` API + Blood-Native **VSN (Vein Scene Notation)** DSL
+- **Bevy-Style Fluent `vein_app.Engine<S>` API (`pkg/vein_app/fluent_app.blood`, `fluent_app_tests.blood`):**
+  - Eliminated dummy `@derive(vein_app.Game)` structs, `.System` suffixes, and manual tick loops in application code.
+  - Apps now chain `.use_physics_2d(...)` / `.use_physics_3d(...)` / `.use_render_2d(...)` / `.use_render_3d(...)` / `.use_pathtrace_3d(...)`, `.add_system(...)` / `.add_systems(...)`, and `.run_headless(...)` / `.run_once()` / `.run_with(...)` directly on `vein_app.Engine`.
+  - Refactored all 4 showcase apps (`examples/{coin_cascade,nordic_dining,glass_room,ocean_balls}/main.blood`) to `vein_app.Engine`.
+- **Blood-Native Scene Format — VSN (`pkg/vein_scene/vsn.blood`, `vsn_tests.blood`):**
+  - Grounded in 2025–2026 scene research: **USD–ECS Layered Composition & Variant Sets** (`arXiv:2612.05985`, Dec 2026), **Scenethesis Spatial Constraints** (`arXiv:2507.18625`, Jul 2025; `arXiv:2510.16147`, Oct 2025), and **Unified Visual + Physical Nodes** (`arXiv:2612.37228`, Dec 2026).
+  - Uses 100% native Blood trailing-block closures (`vein_scene.scene("studio") { mut s => ... }`) with zero macros, full static type checking, relative placement (`.on_top_of`, `.beside`, `.centered_above`), non-destructive `.variant(...)` overrides, clean `.vsn` text export (`to_vsn()`), and direct `to_ecs_scene()` spawning.
+
+---
+
 ## [5.1.0] — 2027-01-01
 
 ### Feature — 2025–2026 Engine-Managed ECS (`@derive(vein_ecs.App)` & `@derive(vein_app.Game)`) + 1-Line Engine Plugins

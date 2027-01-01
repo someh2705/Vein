@@ -47,60 +47,42 @@
   // ---------------------------------------------------------------------------
   const snippets = [
     {
-      label: "Coin Cascade",
+      label: "Fluent App",
       file: "examples/coin_cascade/main.blood",
-      desc: "Engine-managed memory layout, automatic system registration, and 1-line physics and rendering plugins.",
-      code: `@derive(Copy, std.SoA, Show, vein_ecs.Component)
-pub struct Coin { pub kind: u32, pub radius: f32 }
-
-@derive(vein_ecs.System)
-pub fn coin_dispenser_system(
-    mut coins: Coin.SoA, mut disp: Dispenser,
-    mut physics_2d: osteon.Physics2DState, mut rng: CascadeRng,
-) { ... }
-
-@derive(vein_app.Game)
-pub struct CoinCascadeGame {
-    fixed_update: (coin_dispenser_system.System, gear_motor_system.System),
-    update: sync_2d_scene_system.System,
-    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
-}
-
-// Vein synthesizes CoinCascadeGame.World and compiled stage runners:
-world = CoinCascadeGame.step_fixed(move world)
-world = CoinCascadeGame.step_update(move world)`,
+      desc: "Attach physics and rendering in one chain, register plain functions, and run — zero boilerplate structs.",
+      code: `vein_app.Engine.new(move state)
+    .use_physics_2d(move physics_2d)
+    .use_render_2d(move render_2d)
+    .add_systems(.FixedUpdate, [coin_dispenser, gear_motor])
+    .add_system(.Update, sync_2d_scene)
+    .run_headless(spec.total_ticks, 60u32)`,
     },
     {
-      label: "Nordic Dining",
-      file: "examples/nordic_dining/main.blood",
-      desc: "Drop in the 3D rendering plugin and a camera system — no manual buffers or pipeline wiring.",
-      code: `@derive(vein_ecs.System)
-pub fn walkthrough_camera_system(
-    mut rig: WalkthroughRig,
-    mut render_3d: ichor.Render3DState,
-) { ... }
+      label: "Scene DSL",
+      file: "pkg/vein_scene/vsn.blood",
+      desc: "Pure Blood scene blocks with relative spatial placement, unified physics, and non-destructive variants.",
+      code: `let room = vein_scene.scene("studio") { mut s =>
+    s.material("walnut", .Wood { r: 0.32, g: 0.20, b: 0.12, roughness: 0.34 })
+    s.material("ceramic", .Diffuse { r: 0.92, g: 0.90, b: 0.86, roughness: 0.25 })
 
-@derive(vein_app.Game)
-pub struct NordicDiningGame {
-    pre_update: walkthrough_camera_system.System,
-    plugins: ichor.Render3DPlugin,
-}
+    s.group("furniture", vein_math.Vec3.zero()) { mut g =>
+        g.spawn(VsnNode.box_shape("table", 2.2, 0.08, 1.0, "walnut").on_top_of("floor", 0.72).as_static())
+        g.spawn(VsnNode.sphere("bowl", 0.18, "ceramic").on_top_of("table", 0.0).as_dynamic(1.2, 0.3))
+    }
 
-world = NordicDiningGame.step_startup(move world)
-world = NordicDiningGame.step_update(move world)`,
-    },
-    {
-      label: "Glass Room",
-      file: "examples/glass_room/main.blood",
-      desc: "Real-time 3D path tracing in three lines with zero manual world or pipeline definitions.",
-      code: `@derive(vein_app.Game)
-pub struct GlassRoomGame {
-    plugins: ichor.PathTrace3DPlugin,
-}
-
-for _fi in 0u64..frames {
-    world = GlassRoomGame.step_update(move world)
+    s.variant("evening") { mut v =>
+        v.override_material("lamp", .Emissive { r: 1.0, g: 0.72, b: 0.42, intensity: 8.0 })
+    }
 }`,
+    },
+    {
+      label: "3D Walkthrough",
+      file: "examples/nordic_dining/main.blood",
+      desc: "Real-time 3D lighting and camera motion in four lines.",
+      code: `vein_app.Engine.new(WalkthroughRig { frame_idx: 0u64, total_frames: frames, stream })
+    .use_render_3d(ichor.Render3DState.new(move scene, cfg))
+    .add_system(.PreUpdate, walkthrough_camera_step)
+    .run_headless(frames, 30u32)`,
     },
   ];
 

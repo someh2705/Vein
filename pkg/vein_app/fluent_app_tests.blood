@@ -1,0 +1,54 @@
+namespace vein_app
+
+@derive(Copy)
+priv struct FluentCounter {
+    started: bool,
+    fixed_ticks: u64,
+    updates: u64,
+}
+
+priv fn fluent_startup(mut ctx: Ctx<FluentCounter>) {
+    ctx.state.started = true
+}
+
+priv fn fluent_fixed(mut ctx: Ctx<FluentCounter>) {
+    ctx.state.fixed_ticks = ctx.state.fixed_ticks + 1u64
+}
+
+priv fn fluent_update(mut ctx: Ctx<FluentCounter>) {
+    ctx.state.updates = ctx.state.updates + 1u64
+}
+
+test "fluent Engine runs Bevy-style plugins and systems with zero boilerplate structs" {
+    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        let pw = osteon.PhysicsWorld2DRot.new()
+        let p2 = osteon.Physics2DState.new(move pw, osteon.RotStepConfig2D.default_config(), 1.0f32 / 60.0f32)
+        let r2 = ichor.Render2DState.new(
+            ichor.Ichor2DScene.with_disk_capacity(8u64),
+            ichor.Ichor2DConfig.default_for(16u32, 16u32, 10.0f32),
+            true,
+        )
+
+        let done = Engine.new(FluentCounter { started: false, fixed_ticks: 0u64, updates: 0u64 })
+            .use_physics_2d(move p2)
+            .use_render_2d(move r2)
+            .add_system(.Startup, fluent_startup)
+            .add_systems(.FixedUpdate, [fluent_fixed])
+            .add_systems(.Update, [fluent_update])
+            .run_headless(3u64, 60u32)
+
+        assert done.state.started
+        assert done.state.fixed_ticks == 3u64
+        assert done.state.updates == 3u64
+        if done.physics_2d is .Some(p) {
+            assert p.ticks == 3u64
+        } else {
+            assert false
+        }
+        if done.render_2d is .Some(r) {
+            assert r.frames_rendered == 3u64
+        } else {
+            assert false
+        }
+    }
+}

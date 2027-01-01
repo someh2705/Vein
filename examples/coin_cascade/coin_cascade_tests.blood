@@ -1,14 +1,6 @@
 namespace coin_cascade
 
-test "coin_cascade compile-time Game synthesizes World and simulates spinning coins with tight pin joints" {
-    assert CoinCascadeGame.system_count() == 5u64
-    let plan = CoinCascadeGame.plan()
-    assert plan.contains("World:[")
-    assert plan.contains("coin_dispenser_system")
-    assert plan.contains("gear_motor_system")
-    assert plan.contains("osteon_step_physics_2d_system")
-    assert plan.contains("sync_2d_scene_system")
-    assert plan.contains("ichor_render_2d_system")
+test "coin_cascade fluent Engine simulates spinning coins with tight pin joints" {
 
     provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
         let spec = CascadeSpec {

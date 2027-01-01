@@ -16,11 +16,7 @@ priv fn ob_bytes_starts_with(buf: [u8], prefix: str) -> bool {
     true
 }
 
-test "ocean_balls compile-time Game separates floating vs sunken materials with exact broadphase parity" {
-    assert OceanBallsGame.system_count() == 1u64
-    let plan = OceanBallsGame.plan()
-    assert plan.contains("World:[")
-    assert plan.contains("osteon_step_physics_3d_system")
+test "ocean_balls fluent Engine separates floating vs sunken materials with exact broadphase parity" {
 
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
         let base = OceanDemoSpec.flagship()

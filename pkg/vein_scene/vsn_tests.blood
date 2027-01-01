@@ -1,0 +1,53 @@
+namespace vein_scene
+
+test "VSN scene DSL resolves spatial constraints, USD variants, and exports clean .vsn text" {
+    let room = scene("studio_room") { mut s =>
+        s.material("oak", .Wood { r: 0.72f32, g: 0.58f32, b: 0.42f32, roughness: 0.40f32 })
+        s.material("walnut", .Wood { r: 0.32f32, g: 0.20f32, b: 0.12f32, roughness: 0.34f32 })
+        s.material("ceramic", .Diffuse { r: 0.92f32, g: 0.90f32, b: 0.86f32, roughness: 0.25f32 })
+        s.material("lamp", .Emissive { r: 1.0f32, g: 0.95f32, b: 0.85f32, intensity: 4.0f32 })
+
+        s.group("architecture", vein_math.Vec3.zero()) { mut g =>
+            g.spawn(VsnNode.box_shape("floor", 6.0f32, 0.10f32, 6.0f32, "oak").at(0.0f32, -0.05f32, 0.0f32).as_static())
+        }
+
+        s.group("furniture", vein_math.Vec3.zero()) { mut g =>
+            g.spawn(VsnNode.box_shape("table", 2.2f32, 0.08f32, 1.0f32, "walnut").on_top_of("floor", 0.72f32).as_static())
+            g.spawn(VsnNode.sphere("bowl", 0.18f32, "ceramic").on_top_of("table", 0.0f32).as_dynamic(1.2f32, 0.3f32))
+            g.spawn(VsnNode.sphere("pendant", 0.20f32, "lamp").centered_above("table", 1.40f32))
+        }
+
+        s.variant("evening") { mut v =>
+            v.override_material("lamp", .Emissive { r: 1.0f32, g: 0.72f32, b: 0.42f32, intensity: 8.0f32 })
+            v.override_offset("bowl", vein_math.Vec3.new(0.25f32, 0.0f32, 0.0f32))
+        }
+    }
+
+    // Base resolution: floor top = 0.0, table center = 0.72 + 0.04 = 0.76, table top = 0.80,
+    // bowl center = 0.80 + 0.18 = 0.98, pendant center = 0.80 + 1.40 = 2.20.
+    let base = room.resolve()
+    assert base.len() == 6u64
+    assert std.f32.abs(base[3].world_pos.y - 0.76f32) < 0.001f32
+    assert std.f32.abs(base[4].world_pos.y - 0.98f32) < 0.001f32
+    assert std.f32.abs(base[5].world_pos.y - 2.20f32) < 0.001f32
+
+    // Non-destructive USD-style variant override shifts bowl X and warms lamp intensity.
+    let evening = room.resolve_variant("evening")
+    assert std.f32.abs(evening[4].world_pos.x - 0.25f32) < 0.001f32
+    match evening[5].material {
+        .Emissive { intensity, .. } => assert std.f32.abs(intensity - 8.0f32) < 0.001f32,
+        _ => assert false,
+    }
+
+    // Clean indentation-based `.vsn` text export
+    let text = room.to_vsn()
+    assert text.contains("scene \"studio_room\"")
+    assert text.contains("on \"table\" +0")
+    assert text.contains("variant \"evening\"")
+
+    // Bridges cleanly into runtime ECS Scene
+    let ecs_scene = room.to_ecs_scene()
+    let world = vein_ecs.World.new()
+    let spawned = spawn_scene(mut world, ecs_scene)
+    assert spawned.entities.len() >= 6u64
+}
