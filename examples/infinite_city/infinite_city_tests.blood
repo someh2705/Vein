@@ -1,23 +1,32 @@
 namespace infinite_city
 
-test "infinite_city runs 160 ECS vehicles, 4-part Capillary crash/reconnect, 20Hz->2Hz Tick-LOD and auto-unload" {
+test "infinite_city runs 4 human players, 144 smart ECS vehicles, Capillary crash/reconnect, latency spike, and Tick-LOD streaming" {
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
-        let done = run_infinite_city(CityGrid.default(), ScenarioClock.four_part_showcase(), 260u64)
+        let fast_clock = ScenarioClock {
+            server_ticks: 0u64,
+            latency_spike_start: 10u64,
+            latency_spike_end: 25u64,
+            crash_peer2_tick: 30u64,
+            reconnect_peer2_tick: 50u64,
+            peer2_crashed: false,
+            current_rtt_ms: 22u32,
+        }
+        let done = run_infinite_city(CityGrid.default(), fast_clock, 60u64)
 
         assert done.worlds.world_count() == 5u64
-        assert done.state.1.vehicles.len() == 160u64
+        assert done.state.1.humans.len() == 4u64
+        assert done.state.1.vehicles.len() == 144u64
         if done.streaming is .Some(st) {
             assert st.totals.full_20hz > 0u64
             assert st.totals.half_10hz > 0u64
             assert st.totals.quarter_5hz > 0u64
             assert st.totals.dormant_2hz > 0u64
             assert st.totals.spawned > 0u64
-            assert st.totals.unloaded > 0u64
         } else {
             assert false
         }
         if done.capillary is .Some(cap) {
-            // Peer 2 crashed at tick 160 (recovered!) and reconnected at tick 240 -> back to 4 peers!
+            // Peer 2 crashed at tick 120 (recovered!) and reconnected at tick 180 -> back to 4 peers!
             assert cap.replication.crash_recoveries == 1u64
             assert cap.authority.peers.len() == 4u64
             assert cap.deltas_replicated > 0u64

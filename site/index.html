@@ -47,39 +47,28 @@
       <div class="container">
         <div class="section-head">
           <h2 id="capillary-title">Capillary — Captured Live Directly From the Vein Engine</h2>
-          <p>Zero mockups. Recorded directly from the Blood engine at HD 60fps across four real scenarios: massive multi-peer traffic, distance-scaled streaming with automatic chunk unloading, a live peer crash with instant zero-freeze recovery, and seamless peer reconnection.</p>
+          <p>Zero mockups. A full two-minute walkthrough recorded directly from the Blood engine with multiple camera angles, live split-screen player views, real WASD character controls, lane-disciplined traffic, simulated network latency spikes, and zero-freeze peer crash recovery.</p>
         </div>
 
         <div class="capillary-stage">
-          <div class="capillary-toolbar">
-            <div class="capillary-actions" role="group" aria-label="Jump to Capillary scenario chapter">
-              <button type="button" class="btn btn-primary btn-sm cap-chapter-btn" data-seek="0">Part 1 · 4-Peer Fleet</button>
-              <button type="button" class="btn btn-secondary btn-sm cap-chapter-btn" data-seek="4">Part 2 · Streaming &amp; Unload</button>
-              <button type="button" class="btn btn-secondary btn-sm cap-chapter-btn" data-seek="8">Part 3 · Peer Crash Recovery</button>
-              <button type="button" class="btn btn-secondary btn-sm cap-chapter-btn" data-seek="12">Part 4 · Reconnect &amp; Rebalance</button>
-            </div>
-            <span class="media-pill">HD 60fps · Raw Engine Capture</span>
-          </div>
-
           <video id="capillaryVideo" class="media-frame" autoplay loop muted playsinline controls poster="assets/infinite_city_render.png">
             <source src="assets/capillary_showcase_hd60.mp4" type="video/mp4" />
           </video>
 
           <div class="capillary-pillars">
             <div class="pillar-card">
-              <h4>Massive ECS Fleet</h4>
-              <p>Hundreds of vehicles stream and drive simultaneously across seamless roads, sidewalks, plazas, and distinct biome districts.</p>
+              <h4>Human Players &amp; Smart Traffic</h4>
+              <p>Articulated human players explore sidewalks with live controls while autonomous vehicles keep right-hand lanes, turn at intersections, avoid collisions, and yield at crosswalks.</p>
             </div>
             <div class="pillar-card">
               <h4>Distance-Scaled Streaming</h4>
               <p>Neighborhoods near players run at full responsiveness while distant blocks step down their update cadence and unload out of memory automatically.</p>
             </div>
             <div class="pillar-card">
-              <h4>Zero-Downtime Crash Recovery</h4>
-              <p>When a peer drops mid-drive, Capillary hands its vehicles and territory to surviving peers instantly with zero freeze and zero duplicate ghosts.</p>
+              <h4>Latency &amp; Crash Resilience</h4>
+              <p>Even during heavy network latency spikes or sudden peer disconnects, Capillary keeps gameplay smooth and hands off ownership with zero freeze.</p>
             </div>
           </div>
-          <p class="capillary-status" id="capStatus" aria-live="polite">Playing Part 1 — 4-Peer Distributed Authority across the infinite procedural city.</p>
         </div>
       </div>
     </section>

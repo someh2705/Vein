@@ -148,41 +148,4 @@
       copyText(snippets[activeSnippet].code, copyCodeBtn);
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // Real Engine HD 60fps 4-Part Capillary Video Chapter Controls
-  // ---------------------------------------------------------------------------
-  const capVideo = document.getElementById("capillaryVideo");
-  const capStatus = document.getElementById("capStatus");
-  const chapterBtns = Array.from(document.querySelectorAll(".cap-chapter-btn"));
-
-  const chapterDescriptions = [
-    "Part 1 (0:00–0:04) — 4-Peer Distributed Authority: all vehicles colored by live owner cruising the infinite city.",
-    "Part 2 (0:04–0:08) — Distance-Scaled Streaming: nearby districts run at full rate while distant blocks step down and auto-unload.",
-    "Part 3 (0:08–0:12) — Live Peer 2 Crash: Capillary instantly hands Blue vehicles to surviving peers with zero freeze.",
-    "Part 4 (0:12–0:16) — Peer 2 Reconnect: Capillary smoothly rebalances distributable traffic back across all four peers.",
-  ];
-
-  function updateActiveChapter(sec) {
-    const idx = sec < 4 ? 0 : sec < 8 ? 1 : sec < 12 ? 2 : 3;
-    chapterBtns.forEach((btn, i) => {
-      btn.classList.toggle("btn-primary", i === idx);
-      btn.classList.toggle("btn-secondary", i !== idx);
-    });
-    if (capStatus) capStatus.textContent = chapterDescriptions[idx];
-  }
-
-  if (capVideo && chapterBtns.length > 0) {
-    chapterBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = Number(btn.dataset.seek || "0");
-        capVideo.currentTime = target;
-        capVideo.play().catch(() => {});
-        updateActiveChapter(target);
-      });
-    });
-    capVideo.addEventListener("timeupdate", () => {
-      updateActiveChapter(capVideo.currentTime);
-    });
-  }
 })();

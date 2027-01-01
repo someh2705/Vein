@@ -1,0 +1,184 @@
+namespace ichor
+
+// ---------------------------------------------------------------------------
+// Ichor General-Purpose RGB8 In-Engine HUD & Telemetry Overlay (`hud.blood`).
+//
+// Zero-dependency pixel-exact overlay primitives for any Vein game or debug
+// profiler: alpha-blended panels, outlined keycaps, progress/latency bars, and
+// a crisp 5x7 uppercase/numeric bitmap font.
+// ---------------------------------------------------------------------------
+
+/// Alpha-blends a filled rectangle `(x, y, w, h)` with RGB color and opacity `alpha` (`0..=255`).
+pub fn hud_fill_rect_alpha(
+    mut rgb: Vec<u8>,
+    img_w: u32,
+    img_h: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha: u8,
+) {
+    let x1 = if x + w > img_w { img_w } else { x + w }
+    let y1 = if y + h > img_h { img_h } else { y + h }
+    let a = alpha.to_u32()
+    let ia = 255u32 - a
+    let r32 = r.to_u32()
+    let g32 = g.to_u32()
+    let b32 = b.to_u32()
+    for py in y..y1 {
+        let row_off = py.to_u64() * img_w.to_u64() * 3u64
+        for px in x..x1 {
+            let off = row_off + px.to_u64() * 3u64
+            let cr = rgb[off].to_u32()
+            let cg = rgb[off + 1u64].to_u32()
+            let cb = rgb[off + 2u64].to_u32()
+            rgb[off] = ((cr * ia + r32 * a) / 255u32).to_u8()
+            rgb[off + 1u64] = ((cg * ia + g32 * a) / 255u32).to_u8()
+            rgb[off + 2u64] = ((cb * ia + b32 * a) / 255u32).to_u8()
+        }
+    }
+}
+
+/// Draws a 1px solid border rectangle `(x, y, w, h)`.
+pub fn hud_stroke_rect(
+    mut rgb: Vec<u8>,
+    img_w: u32,
+    img_h: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+) {
+    if w == 0u32 || h == 0u32 { return }
+    hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y, w, 1u32, r, g, b, 255u8)
+    hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y + h - 1u32, w, 1u32, r, g, b, 255u8)
+    hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y, 1u32, h, r, g, b, 255u8)
+    hud_fill_rect_alpha(mut rgb, img_w, img_h, x + w - 1u32, y, 1u32, h, r, g, b, 255u8)
+}
+
+/// Draws a horizontal progress/telemetry bar with background track and filled portion `frac` (`0..=1`).
+pub fn hud_draw_bar(
+    mut rgb: Vec<u8>,
+    img_w: u32,
+    img_h: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    frac: f32,
+    r: u8,
+    g: u8,
+    b: u8,
+) {
+    hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y, w, h, 35u8, 42u8, 56u8, 220u8)
+    let cl = std.f32.clamp(frac, 0.0f32, 1.0f32)
+    let fw = (w.to_f32() * cl).to_u32()
+    if fw > 0u32 {
+        hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y, fw, h, r, g, b, 255u8)
+    }
+}
+
+/// Returns the 7-row (5-bit wide) bitmap for an ASCII glyph (`0x20..=0x7E`, lowercase mapped to uppercase).
+priv fn glyph_5x7(ch: u8) -> [u8; 7] {
+    let c = if ch >= 97u8 && ch <= 122u8 { ch - 32u8 } else { ch }
+    match c {
+        48u8 => [0b01110u8, 0b10001u8, 0b10011u8, 0b10101u8, 0b11001u8, 0b10001u8, 0b01110u8], // 0
+        49u8 => [0b00100u8, 0b01100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b01110u8], // 1
+        50u8 => [0b01110u8, 0b10001u8, 0b00001u8, 0b00110u8, 0b01000u8, 0b10000u8, 0b11111u8], // 2
+        51u8 => [0b11110u8, 0b00001u8, 0b00001u8, 0b01110u8, 0b00001u8, 0b00001u8, 0b11110u8], // 3
+        52u8 => [0b00010u8, 0b00110u8, 0b01010u8, 0b10010u8, 0b11111u8, 0b00010u8, 0b00010u8], // 4
+        53u8 => [0b11111u8, 0b10000u8, 0b11110u8, 0b00001u8, 0b00001u8, 0b10001u8, 0b01110u8], // 5
+        54u8 => [0b01110u8, 0b10000u8, 0b11110u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01110u8], // 6
+        55u8 => [0b11111u8, 0b00001u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b01000u8, 0b01000u8], // 7
+        56u8 => [0b01110u8, 0b10001u8, 0b10001u8, 0b01110u8, 0b10001u8, 0b10001u8, 0b01110u8], // 8
+        57u8 => [0b01110u8, 0b10001u8, 0b10001u8, 0b01111u8, 0b00001u8, 0b00010u8, 0b01100u8], // 9
+        65u8 => [0b01110u8, 0b10001u8, 0b10001u8, 0b11111u8, 0b10001u8, 0b10001u8, 0b10001u8], // A
+        66u8 => [0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8], // B
+        67u8 => [0b01110u8, 0b10001u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b10001u8, 0b01110u8], // C
+        68u8 => [0b11100u8, 0b10010u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10010u8, 0b11100u8], // D
+        69u8 => [0b11111u8, 0b10000u8, 0b10000u8, 0b11110u8, 0b10000u8, 0b10000u8, 0b11111u8], // E
+        70u8 => [0b11111u8, 0b10000u8, 0b10000u8, 0b11110u8, 0b10000u8, 0b10000u8, 0b10000u8], // F
+        71u8 => [0b01110u8, 0b10001u8, 0b10000u8, 0b10111u8, 0b10001u8, 0b10001u8, 0b01110u8], // G
+        72u8 => [0b10001u8, 0b10001u8, 0b10001u8, 0b11111u8, 0b10001u8, 0b10001u8, 0b10001u8], // H
+        73u8 => [0b01110u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b01110u8], // I
+        74u8 => [0b00111u8, 0b00010u8, 0b00010u8, 0b00010u8, 0b10010u8, 0b10010u8, 0b01100u8], // J
+        75u8 => [0b10001u8, 0b10010u8, 0b10100u8, 0b11000u8, 0b10100u8, 0b10010u8, 0b10001u8], // K
+        76u8 => [0b10000u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b11111u8], // L
+        77u8 => [0b10001u8, 0b11011u8, 0b10101u8, 0b10101u8, 0b10001u8, 0b10001u8, 0b10001u8], // M
+        78u8 => [0b10001u8, 0b11001u8, 0b10101u8, 0b10011u8, 0b10001u8, 0b10001u8, 0b10001u8], // N
+        79u8 => [0b01110u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01110u8], // O
+        80u8 => [0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8, 0b10000u8, 0b10000u8, 0b10000u8], // P
+        81u8 => [0b01110u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10101u8, 0b10010u8, 0b01101u8], // Q
+        82u8 => [0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8, 0b10100u8, 0b10010u8, 0b10001u8], // R
+        83u8 => [0b01111u8, 0b10000u8, 0b10000u8, 0b01110u8, 0b00001u8, 0b00001u8, 0b11110u8], // S
+        84u8 => [0b11111u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8], // T
+        85u8 => [0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01110u8], // U
+        86u8 => [0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01010u8, 0b00100u8], // V
+        87u8 => [0b10001u8, 0b10001u8, 0b10001u8, 0b10101u8, 0b10101u8, 0b11011u8, 0b10001u8], // W
+        88u8 => [0b10001u8, 0b10001u8, 0b01010u8, 0b00100u8, 0b01010u8, 0b10001u8, 0b10001u8], // X
+        89u8 => [0b10001u8, 0b10001u8, 0b01010u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8], // Y
+        90u8 => [0b11111u8, 0b00001u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b10000u8, 0b11111u8], // Z
+        58u8 => [0b00000u8, 0b00100u8, 0b00100u8, 0b00000u8, 0b00100u8, 0b00100u8, 0b00000u8], // :
+        46u8 => [0b00000u8, 0b00000u8, 0b00000u8, 0b00000u8, 0b00000u8, 0b01100u8, 0b01100u8], // .
+        45u8 => [0b00000u8, 0b00000u8, 0b00000u8, 0b11111u8, 0b00000u8, 0b00000u8, 0b00000u8], // -
+        47u8 => [0b00001u8, 0b00010u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b01000u8, 0b10000u8], // /
+        43u8 => [0b00000u8, 0b00100u8, 0b00100u8, 0b11111u8, 0b00100u8, 0b00100u8, 0b00000u8], // +
+        40u8 => [0b00010u8, 0b00100u8, 0b01000u8, 0b01000u8, 0b01000u8, 0b00100u8, 0b00010u8], // (
+        41u8 => [0b01000u8, 0b00100u8, 0b00010u8, 0b00010u8, 0b00010u8, 0b00100u8, 0b01000u8], // )
+        62u8 => [0b10000u8, 0b01000u8, 0b00100u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b10000u8], // >
+        124u8 => [0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8], // |
+        _ => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    }
+}
+
+/// Renders crisp scaled 5x7 ASCII text into `rgb` at `(x, y)`.
+pub fn hud_draw_text(
+    mut rgb: Vec<u8>,
+    img_w: u32,
+    img_h: u32,
+    x: u32,
+    y: u32,
+    scale: u32,
+    text: str,
+    r: u8,
+    g: u8,
+    b: u8,
+) {
+    let n = text.len()
+    let s = if scale == 0u32 { 1u32 } else { scale }
+    let cx = x
+    for i in 0u64..n {
+        let rows = glyph_5x7(text.byte(i))
+        for ry in 0u64..7u64 {
+            let bits = rows[ry]
+            for rx in 0u32..5u32 {
+                let shift = (4u32 - rx).to_u8()
+                if ((bits >> shift) & 1u8) != 0u8 {
+                    let px = cx + rx * s
+                    let py = y + ry.to_u32() * s
+                    hud_fill_rect_alpha(mut rgb, img_w, img_h, px, py, s, s, r, g, b, 255u8)
+                }
+            }
+        }
+        cx = cx + 6u32 * s
+    }
+}
+
+test "hud overlay draws alpha panel, bar, and 5x7 text cleanly" {
+    let rgb = Vec.filled<u8>(64u64 * 32u64 * 3u64, 100u8)
+    hud_fill_rect_alpha(mut rgb, 64u32, 32u32, 2u32, 2u32, 60u32, 20u32, 10u8, 14u8, 22u8, 200u8)
+    hud_stroke_rect(mut rgb, 64u32, 32u32, 2u32, 2u32, 60u32, 20u32, 56u8, 189u8, 248u8)
+    hud_draw_bar(mut rgb, 64u32, 32u32, 4u32, 24u32, 56u32, 4u32, 0.5f32, 52u8, 211u8, 153u8)
+    hud_draw_text(mut rgb, 64u32, 32u32, 6u32, 6u32, 1u32, "RTT 24MS", 255u8, 255u8, 255u8)
+    assert(rgb[0] == 100u8)
+    // Border pixel at (2, 2) must be sky-blue (56, 189, 248)
+    let b_off = (2u64 * 64u64 + 2u64) * 3u64
+    assert(rgb[b_off] == 56u8 && rgb[b_off + 1u64] == 189u8 && rgb[b_off + 2u64] == 248u8)
+}

@@ -4,6 +4,20 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [8.4.0] — 2027-01-01
+
+### Showcase & Engine — Articulated Human Players, Smart Traffic AI, Split-Screen, Live HUD & 2m 08s Capillary Walkthrough
+- **General-Purpose In-Engine HUD & Split-Screen Rendering (`pkg/ichor/hud.blood`, `pkg/ichor/outdoor_3d.blood`):**
+  - Added `pkg/ichor/hud.blood` (`hud_fill_rect_alpha`, `hud_stroke_rect`, `hud_draw_bar`, `hud_draw_text` with built-in 5×7 bitmap font) for zero-dependency frame-exact telemetry and control overlays.
+  - Added `ichor.render_outdoor_sunlit_split_parallel` and `OutdoorSunConfig.daylight_fast` (2-ray diagonal contact AO) for true 50/50 multi-camera split-screen over a single shared BVH.
+- **Human Players & Upgraded Traffic Navigation/Collision AI (`examples/infinite_city/main.blood`):**
+  - Replaced player cars with **4 articulated low-poly human players** (`HumanPlayer` ECS component with animated limb walk/sprint cycles and live simulated WASD + Shift inputs).
+  - Upgraded **144 autonomous ECS vehicles** with proper heading-aligned geometry, glowing warm-white headlights & brake-reactive red taillights, right-hand two-way lane discipline, 90° intersection turning, vehicle-to-vehicle collision avoidance, and pedestrian crosswalk yielding.
+- **2m 08s Slow-Paced 6-Part Multi-Angle & Split-Screen Showcase (`site/assets/capillary_showcase_hd60.mp4`, `site/index.html`, `site/app.js`):**
+  - Removed the 4 chapter jump buttons from GitHub Pages in favor of a clean 2-minute+ self-contained walkthrough with burned-in educational subtitles, live WASD keycaps, live RTT latency spike bar (`22ms -> 186ms`), live Peer 1–4 status, live chunk/unload/handoff counters, and 50/50 split-screen peer failover.
+
+---
+
 ## [8.3.0] — 2027-01-01
 
 ### Fix & Upgrade — Zero-Speckle Sunlit Outdoor BVH Renderer + Blood `0.0.30` Toolchain

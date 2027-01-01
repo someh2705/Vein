@@ -26,9 +26,10 @@ pub struct OutdoorSunConfig {
     pub fog_start: f32,
     pub fog_end: f32,
     pub msaa_2x2: bool,
+    pub ao_samples: u32,
 }
 
-/// Default warm daylight outdoor preset.
+/// Default warm daylight outdoor preset (4-ray contact AO).
 pub fn OutdoorSunConfig.daylight(width: u32, height: u32, msaa_2x2: bool) -> OutdoorSunConfig {
     OutdoorSunConfig {
         width,
@@ -42,6 +43,26 @@ pub fn OutdoorSunConfig.daylight(width: u32, height: u32, msaa_2x2: bool) -> Out
         fog_start: 85.0f32,
         fog_end: 240.0f32,
         msaa_2x2,
+        ao_samples: 4u32,
+    }
+}
+
+/// Fast real-time daylight preset (2-ray diagonal contact AO, 33% fewer BVH rays).
+pub fn OutdoorSunConfig.daylight_fast(width: u32, height: u32) -> OutdoorSunConfig {
+    let cfg = OutdoorSunConfig.daylight(width, height, false)
+    OutdoorSunConfig {
+        width: cfg.width,
+        height: cfg.height,
+        sun_dir: cfg.sun_dir,
+        sun_radiance: cfg.sun_radiance,
+        sky_horizon: cfg.sky_horizon,
+        sky_zenith: cfg.sky_zenith,
+        exposure: cfg.exposure,
+        ao_radius: cfg.ao_radius,
+        fog_start: cfg.fog_start,
+        fog_end: cfg.fog_end,
+        msaa_2x2: false,
+        ao_samples: 2u32,
     }
 }
 
@@ -113,18 +134,25 @@ priv fn shade_outdoor_ray(
         0.0f32
     }
 
-    // 2. Deterministic 4-direction tangent-space Contact AO (100% noise-free)
+    // 2. Deterministic tangent-space Contact AO (2-ray diagonal fast mode or 4-ray full mode)
     let (tan, bitan) = outdoor_basis(n)
     let ao_r = cfg.ao_radius
     let occ = 0.0f32
-    let d0 = vein_math.Vec3.new(n.x * 0.72f32 + tan.x * 0.69f32, n.y * 0.72f32 + tan.y * 0.69f32, n.z * 0.72f32 + tan.z * 0.69f32).normalize_or_zero()
-    let d1 = vein_math.Vec3.new(n.x * 0.72f32 - tan.x * 0.69f32, n.y * 0.72f32 - tan.y * 0.69f32, n.z * 0.72f32 - tan.z * 0.69f32).normalize_or_zero()
-    let d2 = vein_math.Vec3.new(n.x * 0.72f32 + bitan.x * 0.69f32, n.y * 0.72f32 + bitan.y * 0.69f32, n.z * 0.72f32 + bitan.z * 0.69f32).normalize_or_zero()
-    let d3 = vein_math.Vec3.new(n.x * 0.72f32 - bitan.x * 0.69f32, n.y * 0.72f32 - bitan.y * 0.69f32, n.z * 0.72f32 - bitan.z * 0.69f32).normalize_or_zero()
-    if is_occluded(bvh, RtRay.new(origin, d0, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
-    if is_occluded(bvh, RtRay.new(origin, d1, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
-    if is_occluded(bvh, RtRay.new(origin, d2, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
-    if is_occluded(bvh, RtRay.new(origin, d3, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+    if cfg.ao_samples <= 2u32 {
+        let d0 = vein_math.Vec3.new(n.x * 0.72f32 + (tan.x + bitan.x) * 0.49f32, n.y * 0.72f32 + (tan.y + bitan.y) * 0.49f32, n.z * 0.72f32 + (tan.z + bitan.z) * 0.49f32).normalize_or_zero()
+        let d1 = vein_math.Vec3.new(n.x * 0.72f32 - (tan.x + bitan.x) * 0.49f32, n.y * 0.72f32 - (tan.y + bitan.y) * 0.49f32, n.z * 0.72f32 - (tan.z + bitan.z) * 0.49f32).normalize_or_zero()
+        if is_occluded(bvh, RtRay.new(origin, d0, 1.0e-3f32, ao_r)) { occ = occ + 0.28f32 }
+        if is_occluded(bvh, RtRay.new(origin, d1, 1.0e-3f32, ao_r)) { occ = occ + 0.28f32 }
+    } else {
+        let d0 = vein_math.Vec3.new(n.x * 0.72f32 + tan.x * 0.69f32, n.y * 0.72f32 + tan.y * 0.69f32, n.z * 0.72f32 + tan.z * 0.69f32).normalize_or_zero()
+        let d1 = vein_math.Vec3.new(n.x * 0.72f32 - tan.x * 0.69f32, n.y * 0.72f32 - tan.y * 0.69f32, n.z * 0.72f32 - tan.z * 0.69f32).normalize_or_zero()
+        let d2 = vein_math.Vec3.new(n.x * 0.72f32 + bitan.x * 0.69f32, n.y * 0.72f32 + bitan.y * 0.69f32, n.z * 0.72f32 + bitan.z * 0.69f32).normalize_or_zero()
+        let d3 = vein_math.Vec3.new(n.x * 0.72f32 - bitan.x * 0.69f32, n.y * 0.72f32 - bitan.y * 0.69f32, n.z * 0.72f32 - bitan.z * 0.69f32).normalize_or_zero()
+        if is_occluded(bvh, RtRay.new(origin, d0, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+        if is_occluded(bvh, RtRay.new(origin, d1, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+        if is_occluded(bvh, RtRay.new(origin, d2, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+        if is_occluded(bvh, RtRay.new(origin, d3, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+    }
     let ao = 1.0f32 - occ
 
     // 3. Dual-hemisphere sky + warm ground-bounce ambient
@@ -240,6 +268,106 @@ pub fn render_outdoor_sunlit_parallel(
             width: w,
             height: h,
             spp: spp_u32,
+            primary_rays: prim,
+            bounce_rays: bounce,
+            total_rays: prim + bounce,
+        },
+    }
+}
+
+/// Renders a 50/50 side-by-side split-screen frame from two live cameras over one shared BVH.
+pub fn render_outdoor_sunlit_split_parallel(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    cam_left: Camera3D,
+    cam_right: Camera3D,
+    cfg: OutdoorSunConfig,
+    worker_count: u32,
+) -> RtImage needs { std.tasks.Tasks } {
+    let w = cfg.width
+    let h = cfg.height
+    let half_px = w / 2u32
+    let total_bytes = w.to_u64() * h.to_u64() * 3u64
+    let rgb = Vec.filled<u8>(total_bytes, 0u8)
+
+    let l_fwd = cam_left.target.sub(cam_left.eye).normalize_or_zero()
+    let l_right = l_fwd.cross(cam_left.up).normalize_or_zero()
+    let l_up = l_right.cross(l_fwd).normalize_or_zero()
+    let l_half_h = std.f32.tan(cam_left.fov_y_rad * 0.5f32)
+    let l_half_w = l_half_h * (half_px.to_f32() / h.to_f32())
+
+    let r_fwd = cam_right.target.sub(cam_right.eye).normalize_or_zero()
+    let r_right = r_fwd.cross(cam_right.up).normalize_or_zero()
+    let r_up = r_right.cross(r_fwd).normalize_or_zero()
+    let r_half_h = std.f32.tan(cam_right.fov_y_rad * 0.5f32)
+    let r_half_w = r_half_h * ((w - half_px).to_f32() / h.to_f32())
+
+    let eff_workers = rt_effective_workers(worker_count).to_u64()
+    let strip_rows = (h.to_u64() + eff_workers * 4u64 - 1u64) / (eff_workers * 4u64)
+    let eff_strip = if strip_rows > 0u64 { strip_rows } else { 1u64 }
+    let row_bytes = w.to_u64() * 3u64
+    let chunk_bytes = eff_strip * row_bytes
+    let lwf = half_px.to_f32()
+    let rwf = (w - half_px).to_f32()
+    let hf = h.to_f32()
+    let mid_u64 = half_px.to_u64()
+
+    {
+        let slice_mut = rgb.view_of_mut()
+        std.tasks.par_for_chunks_mut<u8>(mut slice_mut, chunk_bytes, { chunk_idx, mut chunk =>
+            let y0 = chunk_idx * eff_strip
+            let y1_raw = y0 + eff_strip
+            let y1 = if y1_raw > h.to_u64() { h.to_u64() } else { y1_raw }
+            let local_off = 0u64
+            for y in y0..y1 {
+                let v = 1.0f32 - ((y.to_f32() + 0.5f32) / hf) * 2.0f32
+                for x in 0u64..w.to_u64() {
+                    if x + 2u64 >= mid_u64 && x <= mid_u64 + 1u64 {
+                        // Crisp 4px dark center divider
+                        chunk[local_off] = 18u8
+                        chunk[local_off + 1u64] = 24u8
+                        chunk[local_off + 2u64] = 36u8
+                    } else if x < mid_u64 {
+                        let u = ((x.to_f32() + 0.5f32) / lwf) * 2.0f32 - 1.0f32
+                        let dir = vein_math.Vec3.new(
+                            l_fwd.x + l_right.x * (u * l_half_w) + l_up.x * (v * l_half_h),
+                            l_fwd.y + l_right.y * (u * l_half_w) + l_up.y * (v * l_half_h),
+                            l_fwd.z + l_right.z * (u * l_half_w) + l_up.z * (v * l_half_h),
+                        ).normalize_or_zero()
+                        let hdr = shade_outdoor_ray(bvh, materials, RtRay.new(cam_left.eye, dir, 1.0e-3f32, 1000.0f32), cfg)
+                        let tm = tonemap_gt7_2025(hdr, cfg.exposure)
+                        chunk[local_off] = outdoor_to_srgb_u8(tm.x)
+                        chunk[local_off + 1u64] = outdoor_to_srgb_u8(tm.y)
+                        chunk[local_off + 2u64] = outdoor_to_srgb_u8(tm.z)
+                    } else {
+                        let u = (((x - mid_u64).to_f32() + 0.5f32) / rwf) * 2.0f32 - 1.0f32
+                        let dir = vein_math.Vec3.new(
+                            r_fwd.x + r_right.x * (u * r_half_w) + r_up.x * (v * r_half_h),
+                            r_fwd.y + r_right.y * (u * r_half_w) + r_up.y * (v * r_half_h),
+                            r_fwd.z + r_right.z * (u * r_half_w) + r_up.z * (v * r_half_h),
+                        ).normalize_or_zero()
+                        let hdr = shade_outdoor_ray(bvh, materials, RtRay.new(cam_right.eye, dir, 1.0e-3f32, 1000.0f32), cfg)
+                        let tm = tonemap_gt7_2025(hdr, cfg.exposure)
+                        chunk[local_off] = outdoor_to_srgb_u8(tm.x)
+                        chunk[local_off + 1u64] = outdoor_to_srgb_u8(tm.y)
+                        chunk[local_off + 2u64] = outdoor_to_srgb_u8(tm.z)
+                    }
+                    local_off = local_off + 3u64
+                }
+            }
+        })
+    }
+
+    let prim = w.to_u64() * h.to_u64()
+    let bounce = prim * (1u64 + cfg.ao_samples.to_u64())
+    RtImage {
+        width: w,
+        height: h,
+        rgb: move rgb,
+        stats: RtStats {
+            width: w,
+            height: h,
+            spp: 1u32,
             primary_rays: prim,
             bounce_rays: bounce,
             total_rays: prim + bounce,
