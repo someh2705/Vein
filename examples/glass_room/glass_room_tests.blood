@@ -8,14 +8,15 @@ priv fn gr_starts_with(s: str, prefix: str) -> bool {
     true
 }
 
-test "glass_room App plugin schedule validates and auto-syncs NEE lights" {
-    let app = vein_app.App.new()
-        .with_plugin(vein_app.DefaultPlugins {})
-        .with_plugin(vein_app.HeadlessPlugin.once())
-        .with_plugin(GlassRoomPlugin {})
-    app.validate_schedules()?
+test "glass_room compile-time schedule validates and auto-syncs NEE lights" {
+    assert GlassRoomSchedule.system_count() == 3u64
+    let plan = GlassRoomSchedule.plan()
+    assert plan.contains("build_chamber_system")
+    assert plan.contains("render_frame_system")
+    assert plan.contains("write_ppm_system")
+    assert GlassRoomPlugin.plugin_name().contains("GlassRoomPlugin")
 
-    let compiled = build_chamber_system(flagship_preset(), ChamberDims.flagship())
+    let compiled = build_chamber(flagship_preset(), ChamberDims.flagship())
     assert compiled.sphere_count == 7u64
     assert compiled.box_count == 92u64
     assert compiled.bvh.prim_count() == 99u64
@@ -27,12 +28,12 @@ test "glass_room App plugin schedule validates and auto-syncs NEE lights" {
     assert lv[2].prim_id == base_prim + 2u32
 }
 
-test "glass_room App once pipeline renders raw QMC+NEE deterministically with strong contrast" {
+test "glass_room Runner.once pipeline renders raw QMC+NEE deterministically with strong contrast" {
     provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, std.tasks.Tasks.Deterministic } {
         let p1 = RenderPreset { width: 24u32, height: 14u32, spp: 2u32, max_depth: 6u32, worker_count: 1u32, ..flagship_preset() }
         let p4 = RenderPreset { worker_count: 4u32, ..p1 }
-        let o1 = match run_glass_room_app(p1, false, OUTPUT_PPM_PATH)? { .Some(v) => v, .None => { assert false; return } }
-        let o4 = match run_glass_room_app(p4, false, OUTPUT_PPM_PATH)? { .Some(v) => v, .None => { assert false; return } }
+        let o1 = match run_glass_room_app(p1, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
+        let o4 = match run_glass_room_app(p4, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
 
         assert o4.image.width == 24u32 && o4.image.height == 14u32
         assert o4.image.stats.primary_rays == 24u64 * 14u64 * 2u64

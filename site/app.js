@@ -43,90 +43,92 @@
   });
 
   // ---------------------------------------------------------------------------
-  // Compact 3-tab real App + Plugin + typed Access code preview
+  // Compact 3-tab compile-time ECS derive + zero-match Runner code preview
   // ---------------------------------------------------------------------------
   const snippets = [
     {
       label: "coin_cascade",
       file: "examples/coin_cascade/main.blood",
-      desc: "Typed Component/Resource Access, HeadlessPlugin, and explicit system params.",
-      code: `@derive(Copy, std.SoA, Show)
+      desc: "Derived SoA Components, compile-time Schedule validation, and zero-match Runner.run_fixed.",
+      code: `@derive(Copy, std.SoA, Show, vein_ecs.Component)
 pub struct Coin { pub kind: u32, pub radius: f32 }
-impl vein_ecs.Component for Coin { fn type_key() -> str { "coin_cascade::Coin" } }
 
-impl vein_app.Plugin for CoinCascadePlugin {
-    fn name(_p: CoinCascadePlugin) -> str { "CoinCascadePlugin" }
-    fn build(_p: CoinCascadePlugin, mut app: vein_app.App) {
-        let s_disp = app.register_system(.FixedUpdate, "coin_dispenser", vein_ecs.Access.new()
-            .write<Coin>().res_mut<Dispenser>().res_mut<Physics2DRes>().res_mut<CascadeRng>())
-        let s_gear = app.register_system(.FixedUpdate, "gear_motor", vein_ecs.Access.new()
-            .read<Gear>().res_mut<Physics2DRes>())
-        let s_phys = app.register_system(.FixedUpdate, "physics_2d", vein_ecs.Access.new()
-            .read<Coin>().read<Gear>().res_mut<Physics2DRes>().res_mut<PhysicsStatsRes>())
-        let chain = [s_disp, s_gear, s_phys]
-        app.order_chain(.FixedUpdate, chain)
-    }
+@derive(vein_ecs.System)
+pub fn coin_dispenser_system(
+    mut coins: Coin.SoA, mut disp: Dispenser,
+    mut physics: vein_physics.PhysicsWorld2DRot, mut rng: CascadeRng,
+) { ... }
+
+@derive(vein_app.Plugin)
+pub struct CoinCascadePlugin {
+    fixed_update: (coin_dispenser_system.System, gear_motor_system.System, physics_2d_system.System),
+    post_update: raster_frame_system.System,
 }
 
-let _ = vein_app.App.new()
-    .with_plugin(vein_app.DefaultPlugins {})
-    .with_plugin(vein_app.HeadlessPlugin.new(spec.total_ticks, 60u32))
-    .with_plugin(CoinCascadePlugin {})
-    .run_stages({ ctx, mut _ctrl => match ctx.label {
-        .FixedUpdate => { coin_dispenser_system(mut coins, mut disp, mut world, mut rng); gear_motor_system(gears, mut world); ... },
-        .PostUpdate => if stream || ctx.is_last_tick { let _ = raster_frame_system(world, spec, mut bufs) },
-        _ => {},
-    } })?`,
+@derive(vein_app.Schedule)
+pub struct CoinCascadeSchedule { world: CascadeWorld, plugins: CoinCascadePlugin }
+
+let done = vein_app.Runner.headless(spec.total_ticks, 60u32).run_fixed(
+    move world,
+    { mut w, move _time => {
+        coin_dispenser_system(mut w.coins, mut w.disp, mut w.physics, mut w.rng)
+        gear_motor_system(w.gears, mut w.physics)
+        physics_2d_system(mut w.physics, w.cfg, w.spec, mut w.stats, mut w.timings)
+    } },
+    { mut w, move _time, move frame, mut _ctrl =>
+        raster_frame_system(w.physics, w.spec, w.stream, frame, mut w.bufs, mut w.timings)
+    },
+)`,
     },
     {
       label: "glass_room",
       file: "examples/glass_room/main.blood",
-      desc: "One-shot HeadlessPlugin.once() pipeline for raw unbiased 128 SPP path tracing.",
-      code: `impl vein_app.Plugin for GlassRoomPlugin {
-    fn name(_p: GlassRoomPlugin) -> str { "GlassRoomPlugin" }
-    fn build(_p: GlassRoomPlugin, mut app: vein_app.App) {
-        let _ = app.register_system(.Startup, "build_chamber", vein_ecs.Access.new()
-            .res<RenderPreset>().res<ChamberDims>().res_mut<SceneRes>())
-        let _ = app.register_system(.Update, "render_frame", vein_ecs.Access.new()
-            .res<SceneRes>().res<RenderPreset>().res_mut<FrameRes>())
-        let _ = app.register_system(.PostUpdate, "write_ppm", vein_ecs.Access.new()
-            .res<SceneRes>().res<FrameRes>().res<RenderPreset>())
-    }
+      desc: "One-shot Runner.once() pipeline for raw unbiased 128 SPP path tracing.",
+      code: `@derive(vein_app.Plugin)
+pub struct GlassRoomPlugin {
+    startup: build_chamber_system.System,
+    update: render_frame_system.System,
+    post_update: write_ppm_system.System,
 }
 
-let _ = vein_app.App.new()
-    .with_plugin(vein_app.DefaultPlugins {})
-    .with_plugin(vein_app.HeadlessPlugin.once())
-    .with_plugin(GlassRoomPlugin {})
-    .run_stages({ ctx, mut _ctrl => match ctx.label {
-        .Startup => scene_opt = .Some(build_chamber_system(preset, dims)),
-        .Update => if scene_opt is .Some(sc) { ... render_frame_system(sc, preset) ... },
-        .PostUpdate => { ... write_ppm_system(sc, img, preset, trace_ns, eff_workers, write_output, output_path) ... },
-        _ => {},
-    } })?`,
+@derive(vein_app.Schedule)
+pub struct GlassRoomSchedule { world: GlassRoomWorld, plugins: GlassRoomPlugin }
+
+let done = vein_app.Runner.once().run_stages(
+    move world,
+    { mut w => build_chamber_system(w.preset, w.dims, mut w.scene) },
+    { mut _w, move _time => {} },
+    { mut w, move _time, move _frame, mut _ctrl =>
+        render_frame_system(w.scene, w.preset, mut w.image, mut w.metrics)
+    },
+    { mut w, move _time, move _frame, mut _ctrl =>
+        write_ppm_system(w.scene, w.image, w.preset, mut w.metrics, w.write_output, w.output_path, mut w.report)
+    },
+)`,
     },
     {
       label: "ocean_balls",
       file: "examples/ocean_balls/main.blood",
       desc: "4,096-ball buoyancy, broadphase benchmark, and parallel ocean rendering.",
-      code: `impl vein_app.Plugin for OceanBallsPlugin {
-    fn name(_p: OceanBallsPlugin) -> str { "OceanBallsPlugin" }
-    fn build(_p: OceanBallsPlugin, mut app: vein_app.App) {
-        let _ = app.register_system(.FixedUpdate, "ocean_physics", vein_ecs.Access.new()
-            .res_mut<BuoyancyWorldRes>().res<WaveFieldRes>().res<BuoyancyCfgRes>().res<OceanSimSpec>())
-        let s_bench = app.register_system(.PostUpdate, "broadphase_bench", vein_ecs.Access.new()
-            .res<BuoyancyWorldRes>().res<OceanSimSpec>().res_mut<BroadphaseComparison>())
-        let s_ren = app.register_system(.PostUpdate, "ocean_render", vein_ecs.Access.new()
-            .res<BuoyancyWorldRes>().res<WaveFieldRes>().res<OceanRenderSpec>())
-        app.order_before(.PostUpdate, s_bench, s_ren)
-    }
+      code: `@derive(vein_app.Plugin)
+pub struct OceanBallsPlugin {
+    fixed_update: ocean_physics_system.System,
+    post_update: (broadphase_bench_system.System, ocean_render_system.System),
 }
 
-let _ = vein_app.App.new()
-    .with_plugin(vein_app.DefaultPlugins {})
-    .with_plugin(vein_app.HeadlessPlugin.new(spec.sim.ticks.to_u64(), 60u32))
-    .with_plugin(OceanBallsPlugin {})
-    .run_stages({ ctx, mut _ctrl => ... })?`,
+@derive(vein_app.Schedule)
+pub struct OceanSchedule { world: OceanWorld, plugins: OceanBallsPlugin }
+
+let done = vein_app.Runner.headless(spec.sim.ticks.to_u64(), 60u32).run_fixed(
+    move world,
+    { mut w, move _time =>
+        ocean_physics_system(mut w.physics, w.waves, w.cfg, w.sim, mut w.metrics)
+    },
+    { mut w, move _time, move frame, mut _ctrl => {
+        broadphase_bench_system(w.physics, w.sim, frame, mut w.bp_cmp)
+        ocean_render_system(w.physics, w.waves, w.materials, w.render, frame, mut w.image, mut w.metrics)
+    } },
+)`,
     },
   ];
 

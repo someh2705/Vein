@@ -5,8 +5,9 @@ pub const COMPONENT_TRANSFORM: u32 = 1
 /// Core component ID registered by `DefaultPlugins` for `vein_math.GlobalTransform`.
 pub const COMPONENT_GLOBAL_TRANSFORM: u32 = 2
 
-/// Modular plugin interface for configuring a Vein `App`.
-pub trait Plugin {
+/// Runtime plugin interface for configuring a dynamic `App` (see `Plugin` / `Game`
+/// for compile-time schedules).
+pub trait AppPlugin {
     fn name(p: Self) -> str
     fn build(p: Self, mut app: App)
 }
@@ -15,7 +16,7 @@ pub trait Plugin {
 @derive(Copy, Show)
 pub struct MinimalPlugins {}
 
-impl Plugin for MinimalPlugins {
+impl AppPlugin for MinimalPlugins {
     fn name(_p: MinimalPlugins) -> str {
         "MinimalPlugins"
     }
@@ -29,7 +30,7 @@ impl Plugin for MinimalPlugins {
 @derive(Copy, Show)
 pub struct DefaultPlugins {}
 
-impl Plugin for DefaultPlugins {
+impl AppPlugin for DefaultPlugins {
     fn name(_p: DefaultPlugins) -> str {
         "DefaultPlugins"
     }
@@ -57,8 +58,6 @@ pub struct App {
     pub startup_done: bool,
     pub frame_limit: Option<u64>,
     pub should_exit: bool,
-    priv access_registry: vein_ecs.AccessRegistry,
-    priv pending_schedule_err: Option<vein_ecs.ScheduleError>,
     priv last_transform_sync_tick: u64,
     priv hierarchy_dirty: bool,
     pub last_propagation_skipped: bool,
@@ -118,8 +117,6 @@ pub fn App.new() -> App {
         startup_done: false,
         frame_limit: .None,
         should_exit: false,
-        access_registry: vein_ecs.AccessRegistry.new(),
-        pending_schedule_err: .None,
         last_transform_sync_tick: 0,
         hierarchy_dirty: false,
         last_propagation_skipped: false,
@@ -145,15 +142,15 @@ pub fn App.add_plugin_name(mut app: App, name: str) {
     }
 }
 
-/// Installs a `Plugin` into `app` and records its name.
-pub fn App.add_plugin<P: Plugin>(mut app: App, plugin: P) {
+/// Installs an `AppPlugin` into `app` and records its name.
+pub fn App.add_plugin<P: AppPlugin>(mut app: App, plugin: P) {
     let pname = plugin.name()
     plugin.build(mut app)
     app.add_plugin_name(pname)
 }
 
-/// Fluent builder variant of `add_plugin` enabling `App.new().with_plugin(...).run_stages(...)`.
-pub fn App.with_plugin<P: Plugin>(move app: App, plugin: P) -> App {
+/// Fluent builder variant of `add_plugin` enabling `App.new().with_plugin(...)`.
+pub fn App.with_plugin<P: AppPlugin>(move app: App, plugin: P) -> App {
     app.add_plugin(plugin)
     app
 }

@@ -1,13 +1,15 @@
 namespace coin_cascade
 
-test "coin_cascade App plugin schedule validates and simulates spinning coins with tight pin joints" {
-    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
-        let app = vein_app.App.new()
-            .with_plugin(vein_app.DefaultPlugins {})
-            .with_plugin(vein_app.HeadlessPlugin.new(24u64, 60u32))
-            .with_plugin(CoinCascadePlugin {})
-        app.validate_schedules()?
+test "coin_cascade compile-time schedule validates and simulates spinning coins with tight pin joints" {
+    assert CoinCascadeSchedule.system_count() == 4u64
+    let plan = CoinCascadeSchedule.plan()
+    assert plan.contains("coin_dispenser_system")
+    assert plan.contains("gear_motor_system")
+    assert plan.contains("physics_2d_system")
+    assert plan.contains("raster_frame_system")
+    assert CoinCascadePlugin.plugin_name().contains("CoinCascadePlugin")
 
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
         let spec = CascadeSpec {
             seed: 42u64,
             total_coins: 24u64,
@@ -19,7 +21,7 @@ test "coin_cascade App plugin schedule validates and simulates spinning coins wi
             world_height: 18.0f32,
             workers: 1u32,
         }
-        let res = run_cascade_sim(spec, .HeroPpm)?
+        let res = run_cascade_sim(spec, .HeroPpm)
         assert res.coins.len() == 24u64
         assert res.world.disk_count() == 24u64
         assert res.world.gear_count() == 5u64

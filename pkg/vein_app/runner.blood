@@ -1,9 +1,9 @@
 namespace vein_app
 
-/// Configuration for deterministic headless simulation execution (`RunMode.Headless`).
+/// Configuration for deterministic headless execution (`RunMode.Headless`).
 ///
-/// Steps at exact `dt_ns = NANOS_PER_SEC_U64 / fixed_hz` with zero wall-clock sleep
-/// or jitter so `FixedUpdate` fires exactly once per tick.
+/// Steps at exact `dt_ns = NANOS_PER_SEC_U64 / fixed_hz` with zero wall-clock sleep,
+/// so `FixedUpdate` fires exactly once per frame.
 @derive(Copy, Eq, Show)
 pub struct HeadlessConfig {
     pub max_ticks: u64,
@@ -12,9 +12,8 @@ pub struct HeadlessConfig {
 
 /// Configuration for Clock-paced frame execution (`RunMode.Window`).
 ///
-/// **Honest contract**: `WindowPlugin` configures `Clock` / `FixedTime` frame pacing
-/// and target dimensions (`title`, `width`, `height`, `target_fps`, `vsync`); it does
-/// not open a native OS window surface. Pair with `App.run_window_stages`.
+/// Configures `Clock` / fixed-step pacing and target dimensions; it does not open a
+/// native OS window surface.
 pub struct WindowConfig {
     pub title: str,
     pub width: u32,
@@ -23,348 +22,238 @@ pub struct WindowConfig {
     pub vsync: bool,
 }
 
-/// Configures how `App.run_stages` / `App.run_window_stages` drive the frame loop.
+/// How a `Runner` drives the frame loop.
 pub enum RunMode {
     Once,
     Headless(HeadlessConfig),
     Window(WindowConfig),
 }
 
-/// Per-stage timing context passed to the dispatch closure inside
-/// `App.run_stages` and `App.run_window_stages`.
-@derive(Copy, Show)
-pub struct StageContext {
-    pub label: vein_ecs.ScheduleLabel,
-    pub tick: u64,
-    pub dt_secs: f32,
-    pub fixed_dt_secs: f32,
-    pub elapsed_secs: f32,
-    pub is_last_tick: bool,
-}
-
-/// Plugin configuring `App` for deterministic headless stepping or single-frame execution.
+/// Frame bookkeeping readable by any system (`frame: vein_app.Frame`).
 @derive(Copy, Eq, Show)
-pub struct HeadlessPlugin {
-    pub mode: HeadlessPluginMode,
+pub struct Frame {
+    pub index: u64,
+    pub is_last: bool,
 }
 
+/// Loop control writable by any system (`mut control: vein_app.Control`).
 @derive(Copy, Eq, Show)
-pub enum HeadlessPluginMode {
-    Fixed(HeadlessConfig),
-    Once,
+pub struct Control {
+    pub exit_requested: bool,
 }
 
-/// Creates a deterministic headless plugin stepping `max_ticks` times at `fixed_hz`.
-pub fn HeadlessPlugin.new(max_ticks: u64, fixed_hz: u32) -> HeadlessPlugin {
-    let eff_hz = if fixed_hz == 0u32 { DEFAULT_FIXED_HZ } else { fixed_hz }
-    HeadlessPlugin {
-        mode: .Fixed(HeadlessConfig { max_ticks, fixed_hz: eff_hz }),
-    }
+/// Requests a clean exit after the current frame.
+pub fn Control.exit(mut c: Control) {
+    c.exit_requested = true
 }
 
-/// Creates a single-shot headless plugin running `Startup` once, then one full
-/// `First..Last` frame before exiting (ideal for offline renders and tests).
-pub fn HeadlessPlugin.once() -> HeadlessPlugin {
-    HeadlessPlugin {
-        mode: .Once,
-    }
-}
-
-impl Plugin for HeadlessPlugin {
-    fn name(_p: HeadlessPlugin) -> str {
-        "HeadlessPlugin"
-    }
-
-    fn build(p: HeadlessPlugin, mut app: App) {
-        ensure_core_schedules(mut app)
-        match p.mode {
-            .Fixed(cfg) => {
-                app.run_mode = .Headless(cfg)
-                app.fixed_time = FixedTime.new(cfg.fixed_hz)
-                app.frame_limit = .Some(cfg.max_ticks)
-            },
-            .Once => {
-                app.run_mode = .Once
-                app.frame_limit = .Some(1u64)
-            },
-        }
-    }
-}
-
-/// Plugin configuring `App` for `std.sys.Clock`-paced frame execution.
+/// Owns the frame clock and fixed-timestep accumulator for a world.
 ///
-/// **Honest contract**: Configures frame-rate pacing and `FixedTime` accumulation
-/// via `App.run_window_stages`; does not create a native OS window surface.
-pub struct WindowPlugin {
-    pub config: WindowConfig,
+/// The runner is a plain value with zero global state: `Runner.headless(360, 60)` runs
+/// deterministically with no sleeping, `Runner.once()` executes a single frame, and
+/// `Runner.window(...)` paces to `std.sys.Clock`. Per-stage methods (`run_once`,
+/// `run_update`, `run_fixed`, `run_stages`) accept separate closures per stage so
+/// stage dispatch has zero `match` overhead.
+pub struct Runner {
+    pub mode: RunMode,
+    pub time: Time,
+    pub fixed_time: Time,
+    pub frame: Frame,
+    pub control: Control,
+    priv fixed: FixedTime,
+    priv max_frames: u64,
+    priv target_frame_ns: u64,
+    priv frame_start_ns: u64,
+    priv pending_fixed: u32,
 }
 
-/// Creates a `WindowPlugin` targeting `target_fps` (defaults to 60 if `0`).
-pub fn WindowPlugin.new(title: str, width: u32, height: u32, target_fps: u32) -> WindowPlugin {
+priv fn runner_with(move mode: RunMode, max_frames: u64, hz: u32) -> Runner {
+    let eff_hz = if hz == 0u32 { DEFAULT_FIXED_HZ } else { hz }
+    Runner {
+        mode,
+        time: Time.new(),
+        fixed_time: Time.new(),
+        frame: Frame { index: 0u64, is_last: max_frames == 1u64 },
+        control: Control { exit_requested: false },
+        fixed: FixedTime.new(eff_hz),
+        max_frames,
+        target_frame_ns: NANOS_PER_SEC_U64 / eff_hz.to_u64(),
+        frame_start_ns: 0u64,
+        pending_fixed: 0u32,
+    }
+}
+
+/// Deterministic headless runner: `frames` frames, one `FixedUpdate` per frame at `fixed_hz`.
+pub fn Runner.headless(frames: u64, fixed_hz: u32) -> Runner {
+    let hz = if fixed_hz == 0u32 { DEFAULT_FIXED_HZ } else { fixed_hz }
+    runner_with(.Headless(HeadlessConfig { max_ticks: frames, fixed_hz: hz }), frames, hz)
+}
+
+/// Single-frame runner: `Startup`, then one full frame (offline renders, tests).
+pub fn Runner.once() -> Runner {
+    runner_with(.Once, 1u64, DEFAULT_FIXED_HZ)
+}
+
+/// Clock-paced runner targeting `target_fps`; runs until a system calls `control.exit()`.
+pub fn Runner.window(title: str, width: u32, height: u32, target_fps: u32) -> Runner {
     let fps = if target_fps == 0u32 { DEFAULT_FIXED_HZ } else { target_fps }
-    WindowPlugin {
-        config: WindowConfig {
-            title: title.clone(),
-            width,
-            height,
-            target_fps: fps,
-            vsync: true,
-        },
-    }
+    let cfg = WindowConfig { title: title.clone(), width, height, target_fps: fps, vsync: true }
+    runner_with(.Window(cfg), std.u64.MAX, fps)
 }
 
-/// Returns a copy of `p` with `vsync` enabled or disabled.
-pub fn WindowPlugin.with_vsync(move p: WindowPlugin, vsync: bool) -> WindowPlugin {
-    p.config.vsync = vsync
-    p
+/// Caps the number of frames (useful for windowed smoke tests).
+pub fn Runner.with_frame_limit(move r: Runner, frames: u64) -> Runner {
+    r.max_frames = frames
+    r.frame.is_last = frames == 1u64
+    r
 }
 
-impl Plugin for WindowPlugin {
-    fn name(_p: WindowPlugin) -> str {
-        "WindowPlugin"
-    }
-
-    fn build(p: WindowPlugin, mut app: App) {
-        ensure_core_schedules(mut app)
-        app.run_mode = .Window(WindowConfig {
-            title: p.config.title.clone(),
-            width: p.config.width,
-            height: p.config.height,
-            target_fps: p.config.target_fps,
-            vsync: p.config.vsync,
-        })
-    }
+/// Upper bound on frames this runner will execute.
+pub fn Runner.frame_budget(r: Runner) -> u64 {
+    r.max_frames
 }
 
-/// Registers a system into the `App`-owned schedule matching `label` using typed
-/// `vein_ecs.Access` (zero raw bitmasks).
-///
-/// Because `Plugin.build` has an empty `fails` row, any key-limit overflow
-/// (`> 64` distinct typed keys) is recorded on `app` and surfaced loudly by
-/// `App.validate_schedules()`, `App.run_stages()`, and `App.run_window_stages()`.
-pub fn App.register_system(
-    mut app: App,
-    label: vein_ecs.ScheduleLabel,
-    name: str,
-    access: vein_ecs.Access,
-) -> u64 {
-    let mask = try {
-        app.access_registry.resolve(access)?
-    } catch {
-        err => {
-            if app.pending_schedule_err is .None {
-                app.pending_schedule_err = .Some(err)
-            }
-            return 0u64
-        },
-    }
-    app.add_system(label, name, mask)
-}
-
-/// Validates any pending typed-access registration error and all `App`-owned schedules
-/// for cycles, unknown systems, or key-limit overflow.
-pub fn App.validate_schedules(app: App) fails { vein_ecs.ScheduleError } {
-    if app.pending_schedule_err is .Some(err) {
-        fail err
-    }
-    let scheds = app.schedules.view_of()
-    for i in 0u64..scheds.len() {
-        let _ = scheds[i].parallel_stages()?
-    }
-}
-
-priv fn make_stage_ctx(
-    label: vein_ecs.ScheduleLabel,
-    tick: u64,
-    dt_secs: f32,
-    fixed_dt_secs: f32,
-    elapsed_secs: f32,
-    is_last_tick: bool,
-) -> StageContext {
-    StageContext {
-        label,
-        tick,
-        dt_secs,
-        fixed_dt_secs,
-        elapsed_secs,
-        is_last_tick,
-    }
-}
-
-/// Mutable loop control passed alongside `StageContext` so dispatch closures
-/// can request a clean exit mid-run (`ctrl.request_exit()`).
-@derive(Copy, Eq, Show)
-pub struct StageControl {
-    pub should_exit: bool,
-}
-
-/// Signals the enclosing `run_stages` / `run_window_stages` loop to exit cleanly.
-pub fn StageControl.request_exit(mut ctrl: StageControl) {
-    ctrl.should_exit = true
-}
-
-/// Pure, non-inline deterministic runner for `RunMode.Headless` and `RunMode.Once`.
-///
-/// Validates all `App`-owned schedules before tick 0 (failing loudly on cycles or
-/// `TooManyAccessKeys`). The `Access` manifest validates the declared graph for
-/// cycles/conflicts/ambiguities while `f` owns direct `mut` + `needs { ... }` dispatch
-/// — Blood `v0.0.28` does not reorder arbitrary capturing closures at runtime.
-/// If called on a `RunMode.Window` app, executes `frame_limit ?? 1` deterministic steps
-/// with zero `Clock.sleep`.
-///
-/// Zero `std.sys.Clock` requirement: safe inside pure headless tests and forwards
-/// caller effects (`std.tasks.Tasks`, `std.sys.Fs`, `std.sys.Stdio`) natively.
-/// Deliberately non-`@inline` so multi-site stack closures compile cleanly.
-pub fn App.run_stages(
-    move app: App,
-    f: (StageContext, mut StageControl) -> () from { f },
-) -> App fails { vein_ecs.ScheduleError } {
-    app.validate_schedules()?
-
-    let (max_ticks, step_ns) = match app.run_mode {
-        .Once => (1u64, app.fixed_time.step_ns),
-        .Headless(cfg) => {
-            let eff_hz = if cfg.fixed_hz == 0u32 { DEFAULT_FIXED_HZ } else { cfg.fixed_hz }
-            let sn = NANOS_PER_SEC_U64 / eff_hz.to_u64()
-            app.fixed_time = FixedTime.from_step_ns(sn)
-            let mt = match app.frame_limit {
-                .Some(lim) => if lim < cfg.max_ticks { lim } else { cfg.max_ticks },
-                .None => cfg.max_ticks,
-            }
-            (mt, sn)
-        },
-        .Window(_) => {
-            let limit = app.frame_limit ?? 1u64
-            (limit, app.fixed_time.step_ns)
-        },
-    }
-
-    let ctrl = StageControl { should_exit: app.should_exit }
-    let fixed_dt = app.fixed_time.fixed_delta_secs
-    if !app.startup_done {
-        app.startup_done = true
-        f(make_stage_ctx(.Startup, 0u64, 0.0f32, fixed_dt, 0.0f32, max_ticks == 0u64), mut ctrl)
-        let _ = app.world.apply_commands()
-        if ctrl.should_exit || app.should_exit {
-            app.should_exit = true
-            return app
-        }
-    }
-
-    for tick in 0u64..max_ticks {
-        let is_last = tick + 1u64 == max_ticks
-        let _ = app.world.increment_tick()
-        app.time.advance_ns(step_ns)
-        app.fixed_time.total_steps = app.fixed_time.total_steps + 1u64
-        let dt_secs = app.time.delta_secs
-        let elapsed = app.time.elapsed_secs
-
-        f(make_stage_ctx(.First, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        f(make_stage_ctx(.PreUpdate, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        // Headless/Once derives dt_ns = NANOS_PER_SEC_U64 / fixed_hz: FixedUpdate fires exactly once.
-        f(make_stage_ctx(.FixedUpdate, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        f(make_stage_ctx(.Update, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        let _ = app.world.apply_commands()
-        let _ = app.propagate_transforms()
-        f(make_stage_ctx(.PostUpdate, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        f(make_stage_ctx(.Last, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        app.input.advance_frame()
-
-        if ctrl.should_exit || app.should_exit {
-            app.should_exit = true
-            break
-        }
-    }
-    app
-}
-
-/// Clock-paced non-inline runner for `RunMode.Window` (respects `frame_limit` if set).
-///
-/// Measures real frame deltas via a single `std.sys.Clock.now()` per frame start,
-/// accumulates `FixedUpdate` steps via `app.fixed_time.accumulate(dt_ns)` (0, 1, or
-/// up to `max_steps_per_frame`), flushes deferred commands, and sleeps any remaining
-/// budget toward `1 / target_fps` via `std.sys.Clock.sleep`.
-/// Does not open a native OS window surface.
-pub fn App.run_window_stages(
-    move app: App,
-    f: (StageContext, mut StageControl) -> () from { f },
-) -> App needs { std.sys.Clock } fails { vein_ecs.ScheduleError } {
-    app.validate_schedules()?
-
-    let target_fps = match app.run_mode {
-        .Window(cfg) => if cfg.target_fps == 0u32 { DEFAULT_FIXED_HZ } else { cfg.target_fps },
-        .Headless(cfg) => if cfg.fixed_hz == 0u32 { DEFAULT_FIXED_HZ } else { cfg.fixed_hz },
-        .Once => DEFAULT_FIXED_HZ,
-    }
-    let target_frame_ns = NANOS_PER_SEC_U64 / target_fps.to_u64()
-    let has_limit = match app.run_mode {
-        .Once => true,
-        .Headless(_) => true,
-        .Window(_) => app.frame_limit is .Some(_),
-    }
-    let max_ticks = match app.run_mode {
-        .Once => 1u64,
-        .Headless(cfg) => match app.frame_limit {
-            .Some(lim) => if lim < cfg.max_ticks { lim } else { cfg.max_ticks },
-            .None => cfg.max_ticks,
-        },
-        .Window(_) => app.frame_limit ?? 0u64,
-    }
-
-    let ctrl = StageControl { should_exit: app.should_exit }
-    let fixed_dt = app.fixed_time.fixed_delta_secs
-    if !app.startup_done {
-        app.startup_done = true
-        f(make_stage_ctx(.Startup, 0u64, 0.0f32, fixed_dt, 0.0f32, has_limit && max_ticks == 0u64), mut ctrl)
-        let _ = app.world.apply_commands()
-        if ctrl.should_exit || app.should_exit {
-            app.should_exit = true
-            return app
-        }
-    }
-
-    app.time.sync_to_clock()
-    let tick = 0u64
-    loop {
-        if has_limit && tick >= max_ticks {
-            break
-        }
-        let is_last = has_limit && (tick + 1u64 == max_ticks)
-        let frame_start_ns = std.sys.Clock.now()
-        let dt_ns = if frame_start_ns >= app.time.last_tick_ns {
-            frame_start_ns - app.time.last_tick_ns
+/// Starts a frame: advances `time`, computes this frame's `FixedUpdate` step count.
+pub fn Runner.begin_frame(mut r: Runner) needs { std.sys.Clock } {
+    let windowed = r.mode is .Window(_)
+    if windowed {
+        let now = std.sys.Clock.now()
+        let dt_ns = if r.frame.index == 0u64 || now < r.frame_start_ns {
+            r.target_frame_ns
         } else {
-            0u64
+            now - r.frame_start_ns
         }
-        app.time.last_tick_ns = frame_start_ns
-        let _ = app.world.increment_tick()
-        app.time.advance_ns(dt_ns)
-        let dt_secs = app.time.delta_secs
-        let elapsed = app.time.elapsed_secs
-        let fixed_steps = app.fixed_time.accumulate(dt_ns)
+        r.frame_start_ns = now
+        r.time.advance_ns(dt_ns)
+        r.pending_fixed = r.fixed.accumulate(dt_ns)
+    } else {
+        r.time.advance_ns(r.fixed.step_ns)
+        r.pending_fixed = 1u32
+    }
+    r.frame.is_last = r.frame.index + 1u64 == r.max_frames
+}
 
-        f(make_stage_ctx(.First, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        f(make_stage_ctx(.PreUpdate, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        for _ in 0u32..fixed_steps {
-            f(make_stage_ctx(.FixedUpdate, tick, fixed_dt, fixed_dt, elapsed, is_last), mut ctrl)
-        }
-        f(make_stage_ctx(.Update, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        let _ = app.world.apply_commands()
-        let _ = app.propagate_transforms()
-        f(make_stage_ctx(.PostUpdate, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        f(make_stage_ctx(.Last, tick, dt_secs, fixed_dt, elapsed, is_last), mut ctrl)
-        app.input.advance_frame()
+/// Number of `FixedUpdate` steps due in the current frame.
+pub fn Runner.fixed_steps(r: Runner) -> u32 {
+    r.pending_fixed
+}
 
-        tick = tick + 1u64
-        if ctrl.should_exit || app.should_exit {
-            app.should_exit = true
-            break
-        }
-        let frame_end_ns = std.sys.Clock.now()
-        let used_ns = if frame_end_ns >= frame_start_ns { frame_end_ns - frame_start_ns } else { 0u64 }
-        if used_ns < target_frame_ns {
-            std.sys.Clock.sleep(std.time.nanos(target_frame_ns - used_ns))
+/// Advances the fixed-step clock before one `FixedUpdate` pass.
+pub fn Runner.begin_fixed(mut r: Runner) {
+    r.fixed_time.advance_ns(r.fixed.step_ns)
+    r.fixed.total_steps = r.fixed.total_steps + 1u64
+}
+
+/// Ends a frame (pacing windowed runners); returns `true` when the loop must stop.
+pub fn Runner.end_frame(mut r: Runner) -> bool needs { std.sys.Clock } {
+    r.frame.index = r.frame.index + 1u64
+    let windowed = r.mode is .Window(_)
+    if windowed {
+        let now = std.sys.Clock.now()
+        let used = if now >= r.frame_start_ns { now - r.frame_start_ns } else { 0u64 }
+        if used < r.target_frame_ns {
+            std.sys.Clock.sleep(std.time.nanos(r.target_frame_ns - used))
         }
     }
-    app
+    r.control.exit_requested || r.frame.index >= r.max_frames
 }
+
+/// Runs a single frame (`update` called once with `Time` and `Frame`).
+pub fn Runner.run_once<W>(
+    move r: Runner,
+    move world: W,
+    update: (mut W, move Time, move Frame) -> (),
+) -> W needs { std.sys.Clock } {
+    r.begin_frame()
+    let t = r.time
+    let f = r.frame
+    update(mut world, move t, move f)
+    let _ = r.end_frame()
+    world
+}
+
+/// Runs `update` once per frame until the frame budget is reached or `control.exit()` is called.
+pub fn Runner.run_update<W>(
+    move r: Runner,
+    move world: W,
+    update: (mut W, move Time, move Frame, mut Control) -> (),
+) -> W needs { std.sys.Clock } {
+    for _ in 0u64..r.frame_budget() {
+        r.begin_frame()
+        let t = r.time
+        let f = r.frame
+        let c = r.control
+        update(mut world, move t, move f, mut c)
+        r.control = c
+        if r.end_frame() {
+            break
+        }
+    }
+    world
+}
+
+/// Runs `fixed_update` on the fixed-timestep accumulator and `update` once per frame.
+///
+/// Each stage is a separate closure parameter so the compiler specializes direct calls
+/// with zero stage-enum `match` dispatch.
+pub fn Runner.run_fixed<W>(
+    move r: Runner,
+    move world: W,
+    fixed_update: (mut W, move Time) -> (),
+    update: (mut W, move Time, move Frame, mut Control) -> (),
+) -> W needs { std.sys.Clock } {
+    for _ in 0u64..r.frame_budget() {
+        r.begin_frame()
+        let steps = r.fixed_steps()
+        for _ in 0u32..steps {
+            r.begin_fixed()
+            let ft = r.fixed_time
+            fixed_update(mut world, move ft)
+        }
+        let t = r.time
+        let f = r.frame
+        let c = r.control
+        update(mut world, move t, move f, mut c)
+        r.control = c
+        if r.end_frame() {
+            break
+        }
+    }
+    world
+}
+
+/// Runs the full 4-stage lifecycle: `startup` once, then `fixed_update`, `update`, and `post_update` per frame.
+///
+/// Each stage is a separate closure parameter with zero runtime stage matching.
+pub fn Runner.run_stages<W>(
+    move r: Runner,
+    move world: W,
+    startup: (mut W) -> (),
+    fixed_update: (mut W, move Time) -> (),
+    update: (mut W, move Time, move Frame, mut Control) -> (),
+    post_update: (mut W, move Time, move Frame, mut Control) -> (),
+) -> W needs { std.sys.Clock } {
+    startup(mut world)
+    for _ in 0u64..r.frame_budget() {
+        r.begin_frame()
+        let steps = r.fixed_steps()
+        for _ in 0u32..steps {
+            r.begin_fixed()
+            let ft = r.fixed_time
+            fixed_update(mut world, move ft)
+        }
+        let t = r.time
+        let f = r.frame
+        let c = r.control
+        let t2 = r.time
+        let f2 = r.frame
+        update(mut world, move t, move f, mut c)
+        post_update(mut world, move t2, move f2, mut c)
+        r.control = c
+        if r.end_frame() {
+            break
+        }
+    }
+    world
+}
+

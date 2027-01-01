@@ -4,6 +4,15 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.20.0] — 2027-01-01
+
+### Breaking — Compile-Time ECS Derives & Zero-Match `Runner` API
+- **`vein_ecs` metaprogramming derives:** added `@derive(vein_ecs.Component)` and `@derive(vein_ecs.Resource)` (auto-generating qualified `type_key()`), plus `@derive(vein_ecs.System)` inspecting plain system function signatures into zero-sized `Read<T>`/`Write<T>` + capability-marker companion structs (`{fn}.System`) and forwarding `{fn}.System.run`.
+- **`vein_app` compile-time schedules & zero-match `Runner`:** added `@derive(vein_app.Plugin)` and `@derive(vein_app.Schedule)` (validating every system parameter against `world` fields and engine `Time`/`Frame`/`Control` at compile time and emitting `.plan()` + `.system_count()`), and replaced runtime `match ctx.label` stage dispatch with `Runner.run_once` / `run_update` / `run_fixed` / `run_stages` taking dedicated effect-polymorphic closures per stage.
+- **Examples migrated:** `glass_room`, `ocean_balls`, and `coin_cascade` now use world structs, derived components/resources/systems/plugins/schedules, and zero-match `Runner` execution with identical raw simulation/render outputs.
+
+---
+
 ## [2.0.0] — 2026-12-30
 
 ### Major Release — Complete Pure 2D/3D & Autonomous World Stack

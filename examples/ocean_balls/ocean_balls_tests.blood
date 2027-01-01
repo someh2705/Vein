@@ -16,7 +16,11 @@ priv fn ob_bytes_starts_with(buf: [u8], prefix: str) -> bool {
     true
 }
 
-test "ocean_balls App plugin separates floating vs sunken materials with exact broadphase parity" {
+test "ocean_balls compile-time schedule separates floating vs sunken materials with exact broadphase parity" {
+    assert OceanSchedule.system_count() == 3u64
+    assert OceanSchedule.plan().contains("ocean_physics_system")
+    assert OceanBallsPlugin.plugin_name().contains("OceanBallsPlugin")
+
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
         let base = OceanDemoSpec.flagship()
         let sim = OceanSimSpec {
@@ -29,7 +33,7 @@ test "ocean_balls App plugin separates floating vs sunken materials with exact b
             exposure: base.render.exposure, max_dist: base.render.max_dist,
             seabed_y: base.render.seabed_y, sun_dir: base.render.sun_dir, sun_radiance: base.render.sun_radiance,
         }
-        let out = run_ocean_app(OceanDemoSpec.flagship_with(sim, render))?
+        let out = run_ocean_app(OceanDemoSpec.flagship_with(sim, render))
         let bp = match out.bp_cmp { .Some(v) => v, .None => { assert false; return } }
         let img = match out.image { .Some(v) => v, .None => { assert false; return } }
 

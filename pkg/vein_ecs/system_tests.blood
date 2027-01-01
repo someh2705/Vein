@@ -1,0 +1,38 @@
+namespace vein_ecs
+
+@derive(Copy, std.SoA, Component)
+priv struct SysTestPos {
+    x: f32,
+}
+
+@derive(Copy, Resource)
+priv struct SysTestScore {
+    total: u64,
+}
+
+@derive(System)
+priv fn sys_test_bump(mut pos: SysTestPos.SoA, mut score: SysTestScore) {
+    let n = pos.len()
+    let v = pos.view_of_mut()
+    for i in 0u64..n {
+        v.x[i] = v.x[i] + 1.0f32
+    }
+    score.total = score.total + n
+}
+
+test "derived Component and Resource type keys use qualified paths" {
+    assert Component.type_key<SysTestPos>() == "vein_ecs.SysTestPos"
+    assert Resource.type_key<SysTestScore>() == "vein_ecs.SysTestScore"
+}
+
+test "derived System companion forwards execution cleanly" {
+    let pos = SysTestPos.SoA.new()
+    pos.push(SysTestPos { x: 2.0f32 })
+    pos.push(SysTestPos { x: 5.0f32 })
+    let score = SysTestScore { total: 0u64 }
+    sys_test_bump.System.run(mut pos, mut score)
+    let v = pos.view_of()
+    assert (v.x[0] - 3.0f32).abs() < 1.0e-5f32
+    assert (v.x[1] - 6.0f32).abs() < 1.0e-5f32
+    assert score.total == 2u64
+}

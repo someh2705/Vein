@@ -1,0 +1,115 @@
+namespace vein_ecs
+
+// ---------------------------------------------------------------------------
+// `@derive(vein_ecs.System)` — turn a plain function into an ECS system.
+//
+//     @derive(vein_ecs.System)
+//     fn apply_velocity(mut positions: Position.SoA, velocities: Velocity.SoA, time: vein_app.Time) { ... }
+//
+// The parameter list *is* the access declaration: `mut` parameters are writes,
+// plain parameters are reads. The deriver emits a zero-sized companion type
+// `apply_velocity.System` whose fields mirror the signature (wrapped in `Read<T>` /
+// `Write<T>`, plus capability markers for the function's `needs`), and a forwarding
+// `apply_velocity.System.run(...)`. Schedules (`@derive(vein_app.Plugin)` /
+// `@derive(vein_app.Schedule)`) inspect that companion at compile time to validate
+// world wiring and infer read/write access without manual registration manifests.
+// ---------------------------------------------------------------------------
+
+/// Read access to `T` inside a system companion type (compile-time marker, zero-sized).
+pub struct Read<T> {}
+
+/// Write access to `T` inside a system companion type (compile-time marker, zero-sized).
+pub struct Write<T> {}
+
+/// Capability marker: the system needs `std.sys.Clock`.
+pub struct NeedsClock {}
+/// Capability marker: the system needs `std.tasks.Tasks` (parallel workers).
+pub struct NeedsTasks {}
+/// Capability marker: the system needs `std.sys.Stdio`.
+pub struct NeedsStdio {}
+/// Capability marker: the system needs `std.sys.Fs`.
+pub struct NeedsFs {}
+
+/// Marks a function as an ECS system. See the module comment for the generated items.
+@deriver(derive_system, outputs: ["struct {T}.System", "fn {T}.System.run"])
+@uses(Read, Write, NeedsClock, NeedsTasks, NeedsStdio, NeedsFs, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs)
+pub trait System {}
+
+/// Maps a `needs` service to its capability marker in `@uses` (or `none`).
+priv fn capability_marker(s: std.meta.Schema, service: std.meta.Def) -> Option<std.meta.Def> {
+    for i in 0u64..4u64 {
+        if s.uses[6u64 + i].id == service.id {
+            return .Some(s.uses[2u64 + i])
+        }
+    }
+    .None
+}
+
+/// Deriver for `System`: emits the companion type and its forwarding `run`.
+pub fn derive_system(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let read_def = s.uses[0]
+    let write_def = s.uses[1]
+    let params: Vec<std.meta.ParamSig> = []
+    let fields: Vec<std.meta.StructField> = []
+    let args: Vec<std.meta.CallArg> = []
+    let needs: Vec<std.meta.Ty> = []
+    let sig_ok = match info.shape {
+        .Fn { sig, .. } => {
+            let returns_unit = match std.meta.ty_node(s, sig.return_type) {
+                .Unit => true,
+                _ => false,
+            }
+            if !returns_unit {
+                return .Refuse { field: info.name.clone(), reason: "system `${info.name}` must return `()`; store results in a resource parameter instead" }
+            }
+            let i = 0u32
+            for p in sig.params {
+                params.push(p.clone())
+                let pe = std.meta.param(mut b, i)
+                let wrap = if std.meta.is_inout(p.convention) {
+                    args.push(std.meta.inout_arg(pe))
+                    write_def
+                } else {
+                    args.push(std.meta.read_arg(pe))
+                    read_def
+                }
+                let fty = std.meta.push_ty(mut b, .Named { def: wrap, args: [p.ty] })
+                fields.push(std.meta.StructField { name: p.name.clone(), ty: fty })
+                i = i + 1u32
+            }
+            for n in sig.needs {
+                let marker = match capability_marker(s, n) {
+                    .Some(m) => m,
+                    .None => {
+                        let svc = std.meta.def_info(s, n).path
+                        return .Refuse { field: info.name.clone(), reason: "system `${info.name}` needs `${svc}`; systems may only need std.sys.Clock, std.tasks.Tasks, std.sys.Stdio or std.sys.Fs" }
+                    },
+                }
+                let mty = std.meta.push_ty(mut b, .Named { def: marker, args: [] })
+                let mname = std.meta.def_info(s, marker).name
+                fields.push(std.meta.StructField { name: "cap_${mname}", ty: mty })
+                needs.push(std.meta.push_ty(mut b, .Named { def: n, args: [] }))
+            }
+            true
+        },
+        _ => false,
+    }
+    if !sig_ok {
+        return .Refuse { field: info.name.clone(), reason: "`@derive(vein_ecs.System)` applies to functions only" }
+    }
+    let call = std.meta.fn_call(mut b, s.target, args)
+    let unit = std.meta.push_ty(mut b, .Unit)
+    std.meta.items(b, [
+        std.meta.Item.Struct { name: "${info.name}.System", fields },
+        std.meta.Item.Fn {
+            name: "${info.name}.System.run",
+            params,
+            return_type: unit,
+            needs,
+            overflow: .Default,
+            body: call,
+        },
+    ])
+}

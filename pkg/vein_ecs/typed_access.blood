@@ -4,22 +4,31 @@ namespace vein_ecs
 /// before returning `ScheduleError.TooManyAccessKeys`.
 pub const MAX_ACCESS_KEYS: u32 = 64u32
 
-/// Marker trait for multi-entity ECS component types tracked by typed `Access`.
+/// Multi-entity ECS component types tracked by typed `Access`.
 ///
-/// Recommended `type_key()` convention: `"module::TypeName"` (for example
-/// `"physics::Transform"` or `"game::Velocity"`) to avoid accidental key
-/// collisions across modules.
+/// Write `@derive(vein_ecs.Component)`: the deriver emits `type_key()` from the
+/// fully qualified type path (for example `"game.Velocity"`), so keys are unique
+/// by construction and never hand-written.
+@deriver(derive_type_key)
 pub trait Component {
     fn type_key() -> str
 }
 
-/// Marker trait for singleton/world ECS resource types tracked by typed `Access`.
+/// Singleton/world ECS resource types tracked by typed `Access`.
 ///
-/// Recommended `type_key()` convention: `"module::TypeName"`. Keys are prefixed
-/// internally with `"R:"` (versus `"C:"` for `Component`) so a component and a
-/// resource sharing the same `type_key()` never collide.
+/// Write `@derive(vein_ecs.Resource)`. Keys are prefixed internally with `"R:"`
+/// (versus `"C:"` for `Component`) so a component and a resource never collide.
+@deriver(derive_type_key)
 pub trait Resource {
     fn type_key() -> str
+}
+
+/// Deriver shared by `Component` and `Resource`: `type_key()` is the target's path.
+pub fn derive_type_key(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let key = std.meta.str_lit(mut b, info.path)
+    std.meta.emit_one(b, "type_key", .Default, key)
 }
 
 @derive(Copy, Eq, Show)
