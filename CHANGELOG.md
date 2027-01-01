@@ -4,6 +4,21 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [5.0.0] — 2027-01-01
+
+### Breaking & Feature — Unified **Osteon** Physics Engine (2025–2026 Core) + 15-Second 4K Showcases
+- **New Unified Physics Engine — `Osteon` (`pkg/osteon`, `namespace osteon`, `caps: []`):**
+  - Replaced legacy `pkg/vein_physics` and `pkg/vein_physics3d` with a single unified ECS-native 2D/3D physics package (`pkg/osteon`) and migrated all callers (`vein_playtest`, `examples/coin_cascade`, `examples/ocean_balls`, `workspace.blood`).
+  - Added **SIGGRAPH 2025 Augmented Vertex Block Descent (AVBD)** (`pkg/osteon/avbd_2d.blood`) — hybrid primal-dual augmented Lagrangian solver with warm-started Lagrange multipliers, progressive stiffness ramping, motorized articulated link drivers (`LinkMotor2D`), and **SIGGRAPH 2025 Offset Geometric Contact (OGC)** conservative margins.
+  - Added compile-time **`@derive(osteon.PhysicsPipeline)`** ECS physics-graph validator (`pkg/osteon/pipeline.blood`) and unit tests (`pkg/osteon/avbd_tests.blood`).
+- **4K Visual & 15-Second Showcase Upgrades:**
+  - **`glass_room` (`pkg/ichor/rt_restir.blood`):** Added 5-pass resolution-adaptive G-buffer edge-stopping À-Trous reconstruction at 4K (`step = 1, 2, 4, 8, 16`) and unified brushed/glossy metal stratified GGX denoising (`valid = 2u32`), eliminating residual 4K blotches on mullions, walls, bronze cube, and glossy floor tiles.
+  - **`nordic_dining` (`pkg/ichor/src_3d.blood`, `examples/nordic_dining/`):** Upgraded walnut table PBR shader with multi-board planks, cathedral growth rings, wood pores, and satin oil micro-normals; upgraded botanical foliage with chevron leaf veins, chlorophyll variation, and sculpted eucalyptus/spider-plant geometry; rendered **15-second native 4K** walkthrough (`site/assets/nordic_dining_walkthrough.mp4`).
+  - **`ocean_balls` (`examples/ocean_balls/`):** Rendered **15-second native 4K** sunrise → midday → golden sunset solar arc video with rolling ocean waves and colliding multi-material spheres (`site/assets/ocean_balls_4k.mp4`).
+  - **`coin_cascade` (`examples/coin_cascade/`):** Widened the arena, boosted gear speeds and restitution, wired **Osteon AVBD** high-torque motorized 3-link arms, and rendered **15-second native 4K** video (`site/assets/coin_cascade_4k.mp4`).
+
+---
+
 ## [4.27.0] — 2027-01-01
 
 ### Showcase & Docs — Native 4K Media Assets & Clean Product-Focused Docs

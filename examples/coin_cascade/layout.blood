@@ -38,25 +38,25 @@ pub fn CascadeSpec.flagship() -> CascadeSpec {
         seed: 0xC01A_CA5C_AD3E_2026u64,
         total_coins: 2048u64,
         coins_per_tick: 7u64,
-        total_ticks: 360u64, // 6.0 s @ 60 fps
+        total_ticks: 360u64, // 15.0 s @ 24 fps
         dt: 1.0f32 / 60.0f32,
         width: 1280u32,
         height: 720u32,
-        world_height: 18.0f32,
+        world_height: 21.5f32,
         workers: 0u32, // auto-detect OS cores via PoolTasks
     }
 }
 
-pub fn CascadeSpec.physics_config() -> vein_physics.RotStepConfig2D {
-    vein_physics.RotStepConfig2D {
-        gravity_y: -18.5f32,
-        linear_damping: 0.04f32,
-        angular_damping: 0.08f32,
+pub fn CascadeSpec.physics_config() -> osteon.RotStepConfig2D {
+    osteon.RotStepConfig2D {
+        gravity_y: -19.0f32,
+        linear_damping: 0.025f32,
+        angular_damping: 0.04f32,
         substeps: 2u32,
         disk_iterations: 4u32,
-        joint_iterations: 16u32,
-        bounds_half_x: 12.6f32,
-        floor_y: -7.8f32,
+        joint_iterations: 14u32,
+        bounds_half_x: 16.4f32,
+        floor_y: -9.4f32,
     }
 }
 
@@ -64,7 +64,7 @@ pub fn CascadeSpec.physics_config() -> vein_physics.RotStepConfig2D {
 
 /// Builds a 3-link articulated capsule arm pinned at `(pin_x, pin_y)` angling at `base_angle`.
 priv fn add_articulated_arm(
-    mut world: vein_physics.PhysicsWorld2DRot,
+    mut world: osteon.PhysicsWorld2DRot,
     pin_x: f32,
     pin_y: f32,
     base_angle: f32,
@@ -76,97 +76,97 @@ priv fn add_articulated_arm(
     let step_x = c * (2.0f32 * half_len)
     let step_y = s * (2.0f32 * half_len)
 
-    let l0 = vein_physics.CapsuleBody2D.dynamic(
+    let l0 = osteon.CapsuleBody2D.dynamic(
         pin_x + step_x * 0.5f32,
         pin_y + step_y * 0.5f32,
         base_angle,
         half_len,
         radius,
         link_mass,
+        0.62f32,
         0.22f32,
-        0.35f32,
     )
     let id0 = world.add_capsule(l0)
 
-    let l1 = vein_physics.CapsuleBody2D.dynamic(
+    let l1 = osteon.CapsuleBody2D.dynamic(
         pin_x + step_x * 1.5f32,
         pin_y + step_y * 1.5f32,
         base_angle,
         half_len,
         radius,
         link_mass * 0.85f32,
+        0.65f32,
         0.22f32,
-        0.35f32,
     )
     let id1 = world.add_capsule(l1)
 
-    let l2 = vein_physics.CapsuleBody2D.dynamic(
+    let l2 = osteon.CapsuleBody2D.dynamic(
         pin_x + step_x * 2.5f32,
         pin_y + step_y * 2.5f32,
         base_angle,
         half_len,
         radius,
         link_mass * 0.72f32,
-        0.25f32,
-        0.35f32,
+        0.68f32,
+        0.22f32,
     )
     let id2 = world.add_capsule(l2)
 
-    let j0 = vein_physics.RevoluteJoint2D.world_pin(
-        pin_x, pin_y, id0, -half_len, 0.0f32, 0.95f32,
+    let j0 = osteon.RevoluteJoint2D.world_pin(
+        pin_x, pin_y, id0, -half_len, 0.0f32, 0.20f32,
     )
-    let j1 = vein_physics.RevoluteJoint2D.between_bodies(
-        id0, half_len, 0.0f32, id1, -half_len, 0.0f32, 0.75f32,
-    ).with_limits(-0.55f32, 0.55f32)
-    let j2 = vein_physics.RevoluteJoint2D.between_bodies(
-        id1, half_len, 0.0f32, id2, -half_len, 0.0f32, 0.65f32,
-    ).with_limits(-0.65f32, 0.65f32)
+    let j1 = osteon.RevoluteJoint2D.between_bodies(
+        id0, half_len, 0.0f32, id1, -half_len, 0.0f32, 0.18f32,
+    ).with_limits(-1.25f32, 1.25f32)
+    let j2 = osteon.RevoluteJoint2D.between_bodies(
+        id1, half_len, 0.0f32, id2, -half_len, 0.0f32, 0.15f32,
+    ).with_limits(-1.35f32, 1.35f32)
 
     let _ = world.add_joint(j0)
     let _ = world.add_joint(j1)
     let _ = world.add_joint(j2)
 }
 
-/// Populates containment bin walls, hopper chutes, 5 counter-rotating gears,
-/// and 2 articulated 3-link arms into `world`.
-pub fn build_cascade_machine(mut world: vein_physics.PhysicsWorld2DRot) {
-    // Bottom containment bin floor and vertical side walls.
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(-12.9f32, -8.12f32, 12.9f32, -8.12f32, 0.32f32, 0.16f32, 0.55f32))
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(-12.92f32, -8.1f32, -12.92f32, 8.6f32, 0.32f32, 0.25f32, 0.35f32))
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(12.92f32, -8.1f32, 12.92f32, 8.6f32, 0.32f32, 0.25f32, 0.35f32))
+/// Populates wider containment bin walls, hopper chutes, 5 fast counter-rotating gears,
+/// and 2 motorized articulated 3-link arms into `world`.
+pub fn build_cascade_machine(mut world: osteon.PhysicsWorld2DRot) {
+    // Wide bottom containment bin floor and vertical side walls.
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(-16.8f32, -9.72f32, 16.8f32, -9.72f32, 0.34f32, 0.35f32, 0.42f32))
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(-16.82f32, -9.7f32, -16.82f32, 10.2f32, 0.34f32, 0.45f32, 0.25f32))
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(16.82f32, -9.7f32, 16.82f32, 10.2f32, 0.34f32, 0.45f32, 0.25f32))
 
     // Upper dispenser chute angled walls directing the stream cleanly onto the upper gears.
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(-3.8f32, 7.6f32, -1.9f32, 6.2f32, 0.18f32, 0.20f32, 0.30f32))
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(3.8f32, 7.6f32, 1.9f32, 6.2f32, 0.18f32, 0.20f32, 0.30f32))
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(-4.4f32, 9.2f32, -2.2f32, 7.6f32, 0.20f32, 0.30f32, 0.25f32))
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(4.4f32, 9.2f32, 2.2f32, 7.6f32, 0.20f32, 0.30f32, 0.25f32))
 
-    // Side deflectors funneling outer flung coins cleanly back onto the lower gears.
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(-12.8f32, 4.4f32, -9.4f32, 2.3f32, 0.20f32, 0.30f32, 0.30f32))
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(12.8f32, 4.4f32, 9.4f32, 2.3f32, 0.20f32, 0.30f32, 0.30f32))
+    // Side deflectors funneling outer flung coins cleanly back into the open central arena.
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(-16.6f32, 5.4f32, -12.6f32, 3.0f32, 0.22f32, 0.50f32, 0.22f32))
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(16.6f32, 5.4f32, 12.6f32, 3.0f32, 0.22f32, 0.50f32, 0.22f32))
 
-    // Lower angled corner bevels so coins pile gracefully toward the center.
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(-12.8f32, -5.8f32, -10.4f32, -7.85f32, 0.22f32, 0.16f32, 0.45f32))
-    let _ = world.add_segment(vein_physics.SegmentCollider2D.new(12.8f32, -5.8f32, 10.4f32, -7.85f32, 0.22f32, 0.16f32, 0.45f32))
+    // Lower angled corner bevels so coins bounce and cascade dynamically toward the center.
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(-16.6f32, -7.2f32, -13.6f32, -9.45f32, 0.24f32, 0.35f32, 0.35f32))
+    let _ = world.add_segment(osteon.SegmentCollider2D.new(16.6f32, -7.2f32, 13.6f32, -9.45f32, 0.24f32, 0.35f32, 0.35f32))
 
-    // 5 counter-rotating machined gears spaced wide enough for jam-free cascading.
-    let g0 = vein_physics.Gear2D.new(-3.10f32, 3.35f32, 1.24f32, 0.38f32, 0.17f32, 12u32, 2.30f32)
-    let g1 = vein_physics.Gear2D.new(3.10f32, 3.35f32, 1.24f32, 0.38f32, 0.17f32, 12u32, -2.40f32)
-    let g2 = vein_physics.Gear2D.new(0.0f32, 0.65f32, 0.88f32, 0.30f32, 0.15f32, 8u32, 3.20f32)
-    let g3 = vein_physics.Gear2D.new(-6.40f32, 0.15f32, 1.48f32, 0.42f32, 0.19f32, 14u32, -1.95f32)
-    let g4 = vein_physics.Gear2D.new(6.40f32, 0.15f32, 1.48f32, 0.42f32, 0.19f32, 14u32, 1.95f32)
+    // 5 high-energy counter-rotating machined gears spaced across the wider arena.
+    let g0 = osteon.Gear2D.new(-4.10f32, 4.35f32, 1.38f32, 0.44f32, 0.19f32, 12u32, 4.20f32)
+    let g1 = osteon.Gear2D.new(4.10f32, 4.35f32, 1.38f32, 0.44f32, 0.19f32, 12u32, -4.40f32)
+    let g2 = osteon.Gear2D.new(0.0f32, 1.10f32, 1.05f32, 0.36f32, 0.17f32, 8u32, 5.80f32)
+    let g3 = osteon.Gear2D.new(-8.60f32, 0.85f32, 1.62f32, 0.48f32, 0.21f32, 14u32, -3.60f32)
+    let g4 = osteon.Gear2D.new(8.60f32, 0.85f32, 1.62f32, 0.48f32, 0.21f32, 14u32, 3.60f32)
     let _ = world.add_gear(g0)
     let _ = world.add_gear(g1)
     let _ = world.add_gear(g2)
     let _ = world.add_gear(g3)
     let _ = world.add_gear(g4)
 
-    // 2 cantilevered 3-link articulated arms high enough to swing freely above the bin floor.
-    add_articulated_arm(mut world, -9.8f32, -1.8f32, -0.14f32, 0.90f32, 0.22f32, 1.8f32)
-    add_articulated_arm(mut world, 9.8f32, -1.8f32, 3.14159265f32 + 0.14f32, 0.90f32, 0.22f32, 1.8f32)
+    // 2 cantilevered 3-link motorized articulated arms with wide open clearance for flinging coins.
+    add_articulated_arm(mut world, -11.4f32, -2.4f32, -0.10f32, 1.18f32, 0.25f32, 2.4f32)
+    add_articulated_arm(mut world, 11.4f32, -2.4f32, 3.14159265f32 + 0.10f32, 1.18f32, 0.25f32, 2.4f32)
 }
 
-/// Spawns one batch of spinning metallic coins from the top dispenser hopper nozzle.
+/// Spawns one batch of bouncy spinning metallic coins from the top dispenser hopper nozzle.
 pub fn spawn_coin_batch(
-    mut world: vein_physics.PhysicsWorld2DRot,
+    mut world: osteon.PhysicsWorld2DRot,
     mut rng: CascadeRng,
     count: u64,
     next_kind: u64,
@@ -176,15 +176,15 @@ pub fn spawn_coin_batch(
         let u_y = rng.next_f32()
         let u_r = rng.next_f32()
         let u_w = rng.next_f32()
-        let x = (u_x - 0.5f32) * 3.1f32
-        let y = 6.25f32 + u_y * 0.80f32
-        let r = 0.148f32 + u_r * 0.044f32
-        let mass = 0.8f32 + r * 3.2f32
+        let x = (u_x - 0.5f32) * 3.8f32
+        let y = 7.75f32 + u_y * 0.90f32
+        let r = 0.165f32 + u_r * 0.048f32
+        let mass = 0.75f32 + r * 3.0f32
         let kind = ((next_kind + i) % 5u64).to_u32()
-        let coin = vein_physics.DiskBody2D.dynamic(x, y, r, mass, 0.24f32, 0.36f32, kind)
-        coin.vx = (rng.next_f32() - 0.5f32) * 3.0f32
-        coin.vy = -2.2f32 - rng.next_f32() * 1.6f32
-        coin.omega = (u_w - 0.5f32) * 11.0f32
+        let coin = osteon.DiskBody2D.dynamic(x, y, r, mass, 0.54f32, 0.24f32, kind)
+        coin.vx = (rng.next_f32() - 0.5f32) * 4.2f32
+        coin.vy = -2.8f32 - rng.next_f32() * 1.8f32
+        coin.omega = (u_w - 0.5f32) * 14.0f32
         let _ = world.add_disk(coin)
     }
     next_kind + count
@@ -192,7 +192,7 @@ pub fn spawn_coin_batch(
 
 /// Copies the current physics state into `ichor.Ichor2DScene` (geometry + 2025 HRC 2D lights).
 pub fn sync_render_buffers(
-    world: vein_physics.PhysicsWorld2DRot,
+    world: osteon.PhysicsWorld2DRot,
     mut buf: ichor.Ichor2DScene,
 ) {
     buf.disks.clear()

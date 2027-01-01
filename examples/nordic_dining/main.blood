@@ -158,12 +158,53 @@ pub fn run_dining_walkthrough(
     }
 }
 
+pub fn run_dining_walkthrough_range(
+    width: u32,
+    height: u32,
+    total_frames: u64,
+    start_f: u64,
+    end_f: u64,
+) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+    let scene = build_dining_room_scene(width, height)
+    let cfg = ichor.Src3DConfig {
+        exposure: 1.18f32,
+        sun_intensity: 5.2f32,
+        portal_intensity: 3.4f32,
+        gi_intensity: 1.45f32,
+        workers: 0u32,
+        ..ichor.Src3DConfig.default_for(width, height)
+    }
+    let cache = ichor.Src3DRadianceCache.new()
+    let gbuf = ichor.Src3DGBuffer.new()
+    let output = ichor.Src3DOutput.new()
+    ichor.ichor_3d_src_build_cache_system(scene, cfg, mut cache)
+    let rig = WalkthroughRig { frame_idx: start_f, total_frames, stream: true }
+    let fi = start_f
+    while fi < end_f {
+        walkthrough_camera_system(cfg, mut rig, mut scene)
+        ichor.ichor_3d_src_primary_system(scene, cfg, mut gbuf, mut output)
+        ichor.ichor_3d_src_shade_system(scene, cfg, gbuf, cache, mut output)
+        ichor.ichor_3d_src_gt7_resolve_system(cfg, mut output)
+        stream_video_frame_system(rig, output)
+        fi = fi + 1u64
+    }
+}
+
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
+        let p1 = try { std.sys.Fs.exists("/tmp/vein_dining_4k_p1.flag")? } catch { std.sys.IoError { .. } => false }
+        let p2 = try { std.sys.Fs.exists("/tmp/vein_dining_4k_p2.flag")? } catch { std.sys.IoError { .. } => false }
+        let p3 = try { std.sys.Fs.exists("/tmp/vein_dining_4k_p3.flag")? } catch { std.sys.IoError { .. } => false }
+        if p1 || p2 || p3 {
+            let sf = if p1 { 0u64 } else if p2 { 60u64 } else { 120u64 }
+            let ef = if p1 { 60u64 } else if p2 { 120u64 } else { 180u64 }
+            run_dining_walkthrough_range(3840u32, 2160u32, 180u64, sf, ef)
+            return
+        }
         let video_4k = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
         if video_4k {
-            // Stream 36 frames (1.5 s @ 24 FPS) of native 3840x2160 raw RGB24 directly to stdout for ffmpeg
-            let _ = run_dining_walkthrough(3840u32, 2160u32, 36u64, true, 0u32)
+            // Stream 180 frames (15.0 s @ 12 FPS) of native 3840x2160 raw RGB24 directly to stdout for ffmpeg
+            let _ = run_dining_walkthrough(3840u32, 2160u32, 180u64, true, 0u32)
             return
         }
         let video_mode = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_video.flag")? } catch { std.sys.IoError { .. } => false }

@@ -1,0 +1,274 @@
+namespace osteon
+
+priv fn bvh_box(cx: f32, cy: f32, cz: f32, hx: f32, hy: f32, hz: f32) -> vein_math.Aabb3 {
+    vein_math.Aabb3.from_center_half(vein_math.vec3(cx, cy, cz), vein_math.vec3(hx, hy, hz))
+}
+
+priv fn bvh_draw_f32(mut t: std.Tape, lo: i64, hi: i64, scale: f32) -> f32 {
+    t.int_span(lo, hi).to_f32() * scale
+}
+
+priv fn assert_avl_balanced(bvh: Bvh3D) {
+    for i in 0..bvh.nodes.len() {
+        let n = bvh.nodes[i]
+        if n.height > 0 {
+            let h1 = bvh.nodes[n.child1].height
+            let h2 = bvh.nodes[n.child2].height
+            let diff = if h1 >= h2 { h1 - h2 } else { h2 - h1 }
+            assert diff <= 1
+            assert n.height == (if h1 >= h2 { h1 } else { h2 }) + 1
+        }
+    }
+}
+
+priv fn brute_force_pairs(boxes: Vec<vein_math.Aabb3>, ids: Vec<u64>) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    let n = boxes.len()
+    for i in 0..n {
+        for j in (i + 1u64)..n {
+            if vein_math.Aabb3.intersects(boxes[i], boxes[j]) {
+                let a = ids[i]
+                let b = ids[j]
+                if a <= b {
+                    out.push((a, b))
+                } else {
+                    out.push((b, a))
+                }
+            }
+        }
+    }
+    heapsort_pairs(mut out)
+    out
+}
+
+priv fn brute_force_ray_hits(
+    boxes: Vec<vein_math.Aabb3>,
+    ids: Vec<u64>,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    max_dist: f32,
+) -> Vec<(f32, u64)> {
+    let out = Vec.new<(f32, u64)>()
+    let nd = match bvh_normalize_ray(dx, dy, dz) {
+        .Some(v) => v,
+        .None => return out,
+    }
+    let zx = std.f32.abs(nd.0) < 1.0e-12f32
+    let zy = std.f32.abs(nd.1) < 1.0e-12f32
+    let zz = std.f32.abs(nd.2) < 1.0e-12f32
+    let ix = if zx { 0.0f32 } else { 1.0f32 / nd.0 }
+    let iy = if zy { 0.0f32 } else { 1.0f32 / nd.1 }
+    let iz = if zz { 0.0f32 } else { 1.0f32 / nd.2 }
+    for i in 0..boxes.len() {
+        match bvh_ray_aabb(boxes[i], ox, oy, oz, zx, zy, zz, ix, iy, iz, max_dist) {
+            .Some(t) => out.push((t, ids[i])),
+            .None => {}
+        }
+    }
+    heapsort_hits(mut out)
+    out
+}
+
+test "bvh3d insert update fat margin shrink remove and free-list reuse" {
+    let bvh = Bvh3D.with_margin(0.5f32)
+    assert bvh.len() == 0u64
+    assert bvh.tree_height() == -1
+    assert bvh.query_pairs().len() == 0u64
+
+    let n0 = bvh.insert(bvh_box(0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32), 10u64)
+    let n1 = bvh.insert(bvh_box(5.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32), 20u64)
+    assert bvh.len() == 2u64
+    assert bvh.tree_height() == 1
+    assert bvh.query_pairs().len() == 0u64
+
+    // Small shift within fat margin skips reinsert and returns false, but updates tight query.
+    assert !bvh.update(n0, bvh_box(0.2f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32))
+
+    // Large shift exits fat margin, triggers reinsert, and creates overlap with n1.
+    assert bvh.update(n0, bvh_box(3.5f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32))
+    let pairs = bvh.query_pairs()
+    assert pairs.len() == 1u64
+    assert pairs[0].0 == 10u64 && pairs[0].1 == 20u64
+
+    // Drastic shrink triggers reinsert so bloated fat bounds are reclaimed.
+    let huge = bvh.insert(bvh_box(50.0f32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, 10.0f32), 40u64)
+    assert bvh.update(huge, bvh_box(50.0f32, 0.0f32, 0.0f32, 0.5f32, 0.5f32, 0.5f32))
+
+    let hits = bvh.query_aabb(bvh_box(4.2f32, 0.0f32, 0.0f32, 0.2f32, 0.2f32, 0.2f32))
+    assert hits.len() == 2u64
+    assert hits[0] == 10u64 && hits[1] == 20u64
+
+    assert bvh.remove(n0)
+    assert !bvh.remove(n0)
+    assert !bvh.update(n0, bvh_box(0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32))
+    assert bvh.len() == 2u64
+    assert_avl_balanced(bvh)
+
+    let n2 = bvh.insert(bvh_box(20.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32), 30u64)
+    assert n2 == n0
+    assert bvh.remove(n1)
+    assert bvh.remove(n2)
+    assert bvh.remove(huge)
+    assert bvh.len() == 0u64
+    assert bvh.tree_height() == -1
+}
+
+test "bvh3d stays avl-balanced on increasingly large enclosing boxes" {
+    let bvh = Bvh3D.new()
+    for i in 0..24u64 {
+        let half = (i + 1u64).to_f32() * 4.0f32
+        let _ = bvh.insert(bvh_box(0.0f32, 0.0f32, 0.0f32, half, half, half), i)
+        assert_avl_balanced(bvh)
+    }
+    assert bvh.len() == 24u64
+    assert bvh.tree_height() <= 6
+}
+
+test "bvh3d raycast normalized distance closest hit and invalid guards" {
+    let bvh = Bvh3D.new()
+    let _ = bvh.insert(bvh_box(0.0f32, 0.0f32, 15.0f32, 1.0f32, 1.0f32, 1.0f32), 3u64)
+    let _ = bvh.insert(bvh_box(0.0f32, 0.0f32, 5.0f32, 1.0f32, 1.0f32, 1.0f32), 1u64)
+    let _ = bvh.insert(bvh_box(0.0f32, 0.0f32, 10.0f32, 1.0f32, 1.0f32, 1.0f32), 2u64)
+    let _ = bvh.insert(bvh_box(8.0f32, 0.0f32, 5.0f32, 1.0f32, 1.0f32, 1.0f32), 99u64)
+
+    // Non-unit direction (0, 0, 10) still uses world-space max_dist.
+    let hits = bvh.raycast_bvh_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 10.0f32, 20.0f32)
+    assert hits.len() == 3u64
+    assert hits[0] == 1u64
+    assert hits[1] == 2u64
+    assert hits[2] == 3u64
+
+    let closest = bvh.raycast_closest_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 10.0f32, 20.0f32)
+    match closest {
+        .Some((id, dist)) => {
+            assert id == 1u64
+            assert std.f32.abs(dist - 4.0f32) < 1.0e-4f32
+        }
+        .None => assert false,
+    }
+
+    // Large finite direction does not overflow dx*dx + dy*dy + dz*dz.
+    let big_dir = bvh.raycast_closest_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0e25f32, 8.0f32)
+    assert big_dir is .Some((1u64, _))
+
+    let short_hits = bvh.raycast_bvh_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 8.0f32)
+    assert short_hits.len() == 1u64
+    assert short_hits[0] == 1u64
+
+    assert bvh.raycast_bvh_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 20.0f32).len() == 0u64
+    assert bvh.raycast_bvh_3d(std.f32.NAN, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 20.0f32).len() == 0u64
+    assert bvh.raycast_bvh_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, -1.0f32).len() == 0u64
+    assert bvh.raycast_closest_3d(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, std.f32.INFINITY) is .None
+}
+
+test "property: bvh3d exact parity for pairs queries raycasts removals and avl balance" (seed: u64, mut random: std.Tape) {
+    let count = random.uint_span(4, 20)
+    let bvh = Bvh3D.with_margin(0.25f32)
+    let boxes = Vec.with_capacity<vein_math.Aabb3>(count)
+    let ids = Vec.with_capacity<u64>(count)
+    let nodes = Vec.with_capacity<u64>(count)
+    let alive = Vec.with_capacity<bool>(count)
+
+    for i in 0..count {
+        let b = bvh_box(
+            bvh_draw_f32(mut random, -20, 20, 0.5f32),
+            bvh_draw_f32(mut random, -20, 20, 0.5f32),
+            bvh_draw_f32(mut random, -20, 20, 0.5f32),
+            bvh_draw_f32(mut random, 1, 8, 0.5f32),
+            bvh_draw_f32(mut random, 1, 8, 0.5f32),
+            bvh_draw_f32(mut random, 1, 8, 0.5f32),
+        )
+        let uid = (i + 1u64) * 3u64
+        nodes.push(bvh.insert(b, uid))
+        boxes.push(b)
+        ids.push(uid)
+        alive.push(true)
+    }
+    assert_avl_balanced(bvh)
+
+    let moves = random.uint_span(1, count)
+    for _ in 0..moves {
+        let idx = random.uint_span(0, count - 1u64)
+        let b = bvh_box(
+            bvh_draw_f32(mut random, -20, 20, 0.5f32),
+            bvh_draw_f32(mut random, -20, 20, 0.5f32),
+            bvh_draw_f32(mut random, -20, 20, 0.5f32),
+            bvh_draw_f32(mut random, 1, 8, 0.5f32),
+            bvh_draw_f32(mut random, 1, 8, 0.5f32),
+            bvh_draw_f32(mut random, 1, 8, 0.5f32),
+        )
+        let _ = bvh.update(nodes[idx], b)
+        boxes[idx] = b
+    }
+
+    let removals = random.uint_span(1, count / 2u64)
+    for _ in 0..removals {
+        let idx = random.uint_span(0, count - 1u64)
+        if alive[idx] {
+            assert bvh.remove(nodes[idx])
+            alive[idx] = false
+        }
+    }
+    assert_avl_balanced(bvh)
+
+    let live_boxes = Vec.new<vein_math.Aabb3>()
+    let live_ids = Vec.new<u64>()
+    for i in 0..count {
+        if alive[i] {
+            live_boxes.push(boxes[i])
+            live_ids.push(ids[i])
+        }
+    }
+
+    let actual = bvh.query_pairs()
+    let expected = brute_force_pairs(live_boxes, live_ids)
+    assert actual.len() == expected.len()
+    for i in 0..actual.len() {
+        assert actual[i].0 == expected[i].0
+        assert actual[i].1 == expected[i].1
+    }
+
+    let q = bvh_box(0.0f32, 0.0f32, 0.0f32, 5.0f32, 5.0f32, 5.0f32)
+    let qa = bvh.query_aabb(q)
+    let qe = Vec.new<u64>()
+    for i in 0..live_boxes.len() {
+        if vein_math.Aabb3.intersects(live_boxes[i], q) {
+            qe.push(live_ids[i])
+        }
+    }
+    heapsort_u64(mut qe)
+    assert qa.len() == qe.len()
+    for i in 0..qa.len() {
+        assert qa[i] == qe[i]
+    }
+
+    let ox = bvh_draw_f32(mut random, -15, 15, 0.5f32)
+    let oy = bvh_draw_f32(mut random, -15, 15, 0.5f32)
+    let oz = bvh_draw_f32(mut random, -15, 15, 0.5f32)
+    let dx = bvh_draw_f32(mut random, -10, 10, 0.5f32)
+    let dy = bvh_draw_f32(mut random, -10, 10, 0.5f32)
+    let dz = bvh_draw_f32(mut random, -10, 10, 0.5f32)
+    let max_d = 40.0f32
+    let ra = bvh.raycast_bvh_3d(ox, oy, oz, dx, dy, dz, max_d)
+    let re = brute_force_ray_hits(live_boxes, live_ids, ox, oy, oz, dx, dy, dz, max_d)
+    assert ra.len() == re.len()
+    for i in 0..ra.len() {
+        assert ra[i] == re[i].1
+    }
+    let rc = bvh.raycast_closest_3d(ox, oy, oz, dx, dy, dz, max_d)
+    if re.len() == 0u64 {
+        assert rc is .None
+    } else {
+        match rc {
+            .Some((cid, cdist)) => {
+                assert cid == re[0].1
+                assert std.f32.abs(cdist - re[0].0) < 1.0e-5f32
+            }
+            .None => assert false,
+        }
+    }
+}

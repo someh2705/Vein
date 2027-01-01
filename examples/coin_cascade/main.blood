@@ -31,16 +31,18 @@ pub struct CascadeWorld {
     pub coins: Coin.SoA,
     pub gears: Gear.SoA,
     pub disp: Dispenser,
-    pub physics: vein_physics.PhysicsWorld2DRot,
+    pub physics: osteon.PhysicsWorld2DRot,
+    pub avbd_cfg: osteon.AvbdConfig2D,
+    pub avbd_dual: osteon.AvbdJointDualState,
     pub rng: CascadeRng,
-    pub cfg: vein_physics.RotStepConfig2D,
+    pub cfg: osteon.RotStepConfig2D,
     pub spec: CascadeSpec,
     pub scene: ichor.Ichor2DScene,
     pub render_cfg: ichor.Ichor2DConfig,
     pub sdf: ichor.Ichor2DSdfBuffer,
     pub hrc: ichor.Ichor2DHrcBuffer,
     pub output: ichor.Ichor2DOutput,
-    pub stats: vein_physics.RotStepStats2D,
+    pub stats: osteon.RotStepStats2D,
     pub timings: CascadeTimings,
     pub stream: bool,
 }
@@ -50,7 +52,7 @@ pub struct CascadeWorld {
 pub fn coin_dispenser_system(
     mut coins: Coin.SoA,
     mut disp: Dispenser,
-    mut physics: vein_physics.PhysicsWorld2DRot,
+    mut physics: osteon.PhysicsWorld2DRot,
     mut rng: CascadeRng,
 ) {
     if disp.spawned >= disp.target_total { return }
@@ -65,7 +67,7 @@ pub fn coin_dispenser_system(
 }
 
 @derive(vein_ecs.System)
-pub fn gear_motor_system(gears: Gear.SoA, mut physics: vein_physics.PhysicsWorld2DRot) {
+pub fn gear_motor_system(gears: Gear.SoA, mut physics: osteon.PhysicsWorld2DRot) {
     let gv = gears.view_of()
     let gm = physics.gears.view_of_mut()
     for i in 0u64..gears.len() {
@@ -76,10 +78,10 @@ pub fn gear_motor_system(gears: Gear.SoA, mut physics: vein_physics.PhysicsWorld
 
 @derive(vein_ecs.System)
 pub fn physics_2d_system(
-    mut physics: vein_physics.PhysicsWorld2DRot,
-    cfg: vein_physics.RotStepConfig2D,
+    mut physics: osteon.PhysicsWorld2DRot,
+    cfg: osteon.RotStepConfig2D,
     spec: CascadeSpec,
-    mut stats: vein_physics.RotStepStats2D,
+    mut stats: osteon.RotStepStats2D,
     mut timings: CascadeTimings,
 ) needs { std.sys.Clock } {
     let t0 = std.sys.Clock.now()
@@ -89,7 +91,7 @@ pub fn physics_2d_system(
 
 @derive(vein_ecs.System)
 pub fn sync_2d_scene_system(
-    physics: vein_physics.PhysicsWorld2DRot,
+    physics: osteon.PhysicsWorld2DRot,
     mut scene: ichor.Ichor2DScene,
 ) {
     sync_render_buffers(physics, mut scene)
@@ -143,9 +145,9 @@ pub enum CascadeMode { HeroPpm, StreamVideo }
 
 pub struct CascadeResult {
     pub coins: Coin.SoA,
-    pub world: vein_physics.PhysicsWorld2DRot,
+    pub world: osteon.PhysicsWorld2DRot,
     pub rgb: Vec<u8>,
-    pub stats: vein_physics.RotStepStats2D,
+    pub stats: osteon.RotStepStats2D,
     pub physics_ns: u64,
     pub render_ns: u64,
 }
@@ -155,7 +157,7 @@ pub fn run_cascade_sim(
     spec: CascadeSpec,
     mode: CascadeMode,
 ) -> CascadeResult needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    let physics = vein_physics.PhysicsWorld2DRot.new()
+    let physics = osteon.PhysicsWorld2DRot.new()
     build_cascade_machine(mut physics)
     let gears = Gear.SoA.new()
     for i in 0u64..physics.gear_count() {
@@ -166,11 +168,22 @@ pub fn run_cascade_sim(
         show_grid: true,
         ..ichor.Ichor2DConfig.default_for(spec.width, spec.height, spec.world_height)
     }
+    let avbd_dual = osteon.AvbdJointDualState.new()
+    // Vigorous counter-whipping motorized torque on both 3-link articulated arms
+    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 0u64, base_omega: 1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 0.0f32, max_torque: 95.0f32 })
+    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 1u64, base_omega: 0.0f32, swing_amp: 9.2f32, swing_freq: 5.2f32, phase: 1.1f32, max_torque: 85.0f32 })
+    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 2u64, base_omega: 0.0f32, swing_amp: 11.0f32, swing_freq: 6.4f32, phase: 2.2f32, max_torque: 75.0f32 })
+    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 3u64, base_omega: -1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 3.14f32, max_torque: 95.0f32 })
+    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 4u64, base_omega: 0.0f32, swing_amp: 9.2f32, swing_freq: 5.2f32, phase: 4.24f32, max_torque: 85.0f32 })
+    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 5u64, base_omega: 0.0f32, swing_amp: 11.0f32, swing_freq: 6.4f32, phase: 5.34f32, max_torque: 75.0f32 })
+
     let world = CascadeWorld {
         coins: Coin.SoA.new(),
         gears: move gears,
         disp: Dispenser { spawned: 0u64, target_total: spec.total_coins, rate_per_tick: spec.coins_per_tick },
         physics: move physics,
+        avbd_cfg: osteon.AvbdConfig2D.default_stiff(),
+        avbd_dual: move avbd_dual,
         rng: CascadeRng { state: spec.seed },
         cfg: CascadeSpec.physics_config(),
         spec,
@@ -179,7 +192,7 @@ pub fn run_cascade_sim(
         sdf: ichor.Ichor2DSdfBuffer.new(),
         hrc: ichor.Ichor2DHrcBuffer.new(),
         output: ichor.Ichor2DOutput.new(),
-        stats: vein_physics.RotStepStats2D {
+        stats: osteon.RotStepStats2D {
             disk_count: 0u64, active_disk_pairs: 0u64, gear_hits: 0u64,
             capsule_hits: 0u64, segment_hits: 0u64, max_joint_error: 0.0f32, max_speed: 0.0f32,
         },
@@ -192,7 +205,9 @@ pub fn run_cascade_sim(
         { mut w, move _time => {
             coin_dispenser_system(mut w.coins, mut w.disp, mut w.physics, mut w.rng)
             gear_motor_system(w.gears, mut w.physics)
+            osteon.osteon_avbd_motor_system(w.avbd_cfg, mut w.avbd_dual, mut w.physics)
             physics_2d_system(mut w.physics, w.cfg, w.spec, mut w.stats, mut w.timings)
+            osteon.osteon_avbd_joints_system(w.avbd_cfg, mut w.avbd_dual, mut w.physics)
         } },
         { mut w, move _time, move frame, mut _ctrl => {
             if !w.stream && !frame.is_last { return }
@@ -223,7 +238,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let hero_4k = try { std.sys.Fs.exists("/tmp/vein_coin_cascade_4k.flag")? } catch { std.sys.IoError { .. } => false }
         let stream_mode = video_4k || (try { std.sys.Fs.exists("/tmp/vein_coin_cascade_video.flag")? } catch { std.sys.IoError { .. } => false })
         let spec = if video_4k {
-            CascadeSpec { width: 3840u32, height: 2160u32, total_ticks: 180u64, coins_per_tick: 12u64, ..base_spec }
+            CascadeSpec { width: 3840u32, height: 2160u32, total_ticks: 360u64, coins_per_tick: 6u64, ..base_spec }
         } else if hero_4k {
             CascadeSpec { width: 3840u32, height: 2160u32, ..base_spec }
         } else {

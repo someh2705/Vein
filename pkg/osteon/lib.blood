@@ -1,0 +1,15 @@
+namespace osteon
+
+/// Unified 2025-2026 ECS-native 2D/3D physics engine for Vein (`caps: []`).
+///
+/// Foundations (2025-2026 research cutoff):
+/// - Giles, Diaz, Yuksel (SIGGRAPH 2025), "Augmented Vertex Block Descent" (AVBD)
+/// - Chen, Hsu, Liu, Macklin, Yang, Yuksel (SIGGRAPH 2025), "Offset Geometric Contact" (OGC)
+/// - SCA 2026, "A Splitting Architecture for Exact Reduced Coulomb Friction"
+/// - SCA 2026, "Primal SPH Solver for Strongly Coupled Multiphase Simulations with High Density Ratios"
+pub const OSTEON_VERSION: str = "5.0.0"
+
+/// Returns the Osteon physics engine version string.
+pub fn version() -> str {
+    OSTEON_VERSION
+}

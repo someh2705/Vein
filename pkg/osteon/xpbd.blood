@@ -1,0 +1,266 @@
+namespace osteon
+
+/// Distance constraint for Extended Position-Based Dynamics (XPBD).
+///
+/// `compliance` is inverse stiffness (`1 / k`); `0.0` produces an infinitely stiff constraint.
+@derive(Copy, Show)
+pub struct XpbdDistanceConstraint2D {
+    pub idx_a: u64,
+    pub idx_b: u64,
+    pub rest_length: f32,
+    pub compliance: f32,
+}
+
+/// Reusable scratch buffers for zero-allocation sub-stepped XPBD solving.
+pub struct XpbdSolver2D {
+    priv prev_x: Vec<f32>,
+    priv prev_y: Vec<f32>,
+    priv body_active: Vec<bool>,
+    priv lambdas: Vec<f32>,
+    priv last_constraint_count: u64,
+}
+
+/// Creates a new `XpbdSolver2D` with empty reusable scratch buffers.
+pub fn XpbdSolver2D.new() -> XpbdSolver2D {
+    XpbdSolver2D {
+        prev_x: Vec.new<f32>(),
+        prev_y: Vec.new<f32>(),
+        body_active: Vec.new<bool>(),
+        lambdas: Vec.new<f32>(),
+        last_constraint_count: 0u64,
+    }
+}
+
+/// Returns the Lagrange multiplier accumulated during the most recent substep for `index`,
+/// or `0.0` when out of bounds or beyond the previous step's constraint count.
+pub fn XpbdSolver2D.last_lambda(solver: XpbdSolver2D, index: u64) -> f32 {
+    if index < solver.last_constraint_count && index < solver.lambdas.len() {
+        solver.lambdas[index]
+    } else {
+        0.0f32
+    }
+}
+
+/// Converts a positive Hooke stiffness `k` into XPBD compliance `1 / k`.
+///
+/// Returns `.None` for non-positive or `NaN` stiffness (never silently maps `k = 0` to rigid
+/// `0.0`), and `.Some(0.0)` for `+inf` stiffness.
+pub fn xpbd_compliance_from_stiffness(stiffness: f32) -> Option<f32> {
+    if std.f32.is_nan(stiffness) || stiffness <= 0.0f32 {
+        return .None
+    }
+    if !std.f32.is_finite(stiffness) {
+        return .Some(0.0f32)
+    }
+    let alpha = 1.0f32 / stiffness
+    if std.f32.is_finite(alpha) {
+        .Some(alpha)
+    } else {
+        .None
+    }
+}
+
+priv fn xpbd_ensure_f32_len(mut buf: Vec<f32>, target: u64) {
+    if buf.len() < target {
+        buf.reserve(target - buf.len())
+        while buf.len() < target {
+            buf.push(0.0f32)
+        }
+    }
+}
+
+priv fn xpbd_ensure_bool_len(mut buf: Vec<bool>, target: u64) {
+    if buf.len() < target {
+        buf.reserve(target - buf.len())
+        while buf.len() < target {
+            buf.push(false)
+        }
+    }
+}
+
+/// Advances `bodies` over `dt` seconds using `substeps` sub-steps (`h = dt / substeps`)
+/// and `iterations` Gauss-Seidel XPBD distance projections per substep.
+///
+/// Lagrange multipliers `lambda` are reset once per substep (outside the `iterations` loop)
+/// so compliant constraints converge to the same physical stiffness `k = 1 / compliance`
+/// regardless of iteration count. Returns `false` when `dt <= 0`, `dt` is non-finite,
+/// `substeps == 0`, or `h * h <= 1e-12`.
+pub fn XpbdSolver2D.step_distance_soa(
+    mut solver: XpbdSolver2D,
+    mut bodies: RigidBody2D.SoA,
+    constraints: [XpbdDistanceConstraint2D],
+    dt: f32,
+    gravity_x: f32,
+    gravity_y: f32,
+    substeps: u32,
+    iterations: u32,
+) -> bool {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 || substeps == 0u32 {
+        solver.last_constraint_count = 0u64
+        return false
+    }
+    let h = dt / substeps.to_f32()
+    let h_sq = h * h
+    if !std.f32.is_finite(h) || !std.f32.is_finite(h_sq) || h_sq <= CONSTRAINT_EPS {
+        solver.last_constraint_count = 0u64
+        return false
+    }
+    let inv_h = 1.0f32 / h
+    let inv_h_sq = 1.0f32 / h_sq
+    if !std.f32.is_finite(inv_h) || !std.f32.is_finite(inv_h_sq) {
+        solver.last_constraint_count = 0u64
+        return false
+    }
+    let gx = if std.f32.is_finite(gravity_x) { gravity_x } else { 0.0f32 }
+    let gy = if std.f32.is_finite(gravity_y) { gravity_y } else { 0.0f32 }
+
+    let n = bodies.len()
+    let m = constraints.len()
+    xpbd_ensure_f32_len(mut solver.prev_x, n)
+    xpbd_ensure_f32_len(mut solver.prev_y, n)
+    xpbd_ensure_bool_len(mut solver.body_active, n)
+    xpbd_ensure_f32_len(mut solver.lambdas, m)
+    solver.last_constraint_count = m
+
+    let cols = bodies.view_of_mut()
+    for _ in 0..substeps {
+        // 1. Save previous positions and predict dynamic positions (velocities are recovered
+        //    once at step 4 to avoid redundant SoA stores and overflow zeroing).
+        for i in 0..n {
+            let cur_x = cols.x[i]
+            let cur_y = cols.y[i]
+            solver.prev_x[i] = cur_x
+            solver.prev_y[i] = cur_y
+            solver.body_active[i] = false
+            let im = effective_inv_mass(cols.inv_mass[i])
+            if im <= 0.0f32 {
+                continue
+            }
+            let cur_vx = cols.vx[i]
+            let cur_vy = cols.vy[i]
+            if !std.f32.is_finite(cur_x)
+                || !std.f32.is_finite(cur_y)
+                || !std.f32.is_finite(cur_vx)
+                || !std.f32.is_finite(cur_vy)
+            {
+                continue
+            }
+            let next_vx = cur_vx + gx * h
+            let next_vy = cur_vy + gy * h
+            let next_x = cur_x + next_vx * h
+            let next_y = cur_y + next_vy * h
+            if std.f32.is_finite(next_vx)
+                && std.f32.is_finite(next_vy)
+                && std.f32.is_finite(next_x)
+                && std.f32.is_finite(next_y)
+            {
+                cols.x[i] = next_x
+                cols.y[i] = next_y
+                solver.body_active[i] = true
+            }
+        }
+
+        // 2. Reset accumulated Lagrange multipliers ONCE per substep (NOT per iteration).
+        for c_idx in 0..m {
+            solver.lambdas[c_idx] = 0.0f32
+        }
+
+        // 3. Gauss-Seidel XPBD distance projections.
+        for _ in 0..iterations {
+            for c_idx in 0..m {
+                let c = constraints[c_idx]
+                if c.idx_a == c.idx_b || c.idx_a >= n || c.idx_b >= n {
+                    continue
+                }
+                if !std.f32.is_finite(c.rest_length) || c.rest_length < 0.0f32 {
+                    continue
+                }
+                if !std.f32.is_finite(c.compliance) || c.compliance < 0.0f32 {
+                    continue
+                }
+                let w_a = effective_inv_mass(cols.inv_mass[c.idx_a])
+                let w_b = effective_inv_mass(cols.inv_mass[c.idx_b])
+                let w_sum = w_a + w_b
+                if w_sum <= 0.0f32 || !std.f32.is_finite(w_sum) {
+                    continue
+                }
+                let ax = cols.x[c.idx_a]
+                let ay = cols.y[c.idx_a]
+                let bx = cols.x[c.idx_b]
+                let by = cols.y[c.idx_b]
+                if !std.f32.is_finite(ax)
+                    || !std.f32.is_finite(ay)
+                    || !std.f32.is_finite(bx)
+                    || !std.f32.is_finite(by)
+                {
+                    continue
+                }
+                // Compute separation and unit direction in f64 so large finite spans never overflow.
+                let dx_d = bx.to_f64() - ax.to_f64()
+                let dy_d = by.to_f64() - ay.to_f64()
+                let dist_sq_d = dx_d * dx_d + dy_d * dy_d
+                if !std.f64.is_finite(dist_sq_d) || dist_sq_d <= 1.0e-12 {
+                    continue
+                }
+                let dist_d = std.f64.sqrt(dist_sq_d)
+                let nx = (dx_d / dist_d).to_f32()
+                let ny = (dy_d / dist_d).to_f32()
+                let cap_c = (dist_d - c.rest_length.to_f64()).to_f32()
+                let tilde_alpha = c.compliance * inv_h_sq
+                if !std.f32.is_finite(cap_c) || !std.f32.is_finite(tilde_alpha) {
+                    continue
+                }
+                let denom = w_sum + tilde_alpha
+                if denom <= 0.0f32 || !std.f32.is_finite(denom) {
+                    continue
+                }
+                let lam = solver.lambdas[c_idx]
+                let delta_lambda = -(cap_c + tilde_alpha * lam) / denom
+                let next_lam = lam + delta_lambda
+                if !std.f32.is_finite(delta_lambda) || !std.f32.is_finite(next_lam) {
+                    continue
+                }
+                let px = delta_lambda * nx
+                let py = delta_lambda * ny
+                let nx_a = ax - w_a * px
+                let ny_a = ay - w_a * py
+                let nx_b = bx + w_b * px
+                let ny_b = by + w_b * py
+                if !std.f32.is_finite(nx_a)
+                    || !std.f32.is_finite(ny_a)
+                    || !std.f32.is_finite(nx_b)
+                    || !std.f32.is_finite(ny_b)
+                {
+                    continue
+                }
+                solver.lambdas[c_idx] = next_lam
+                if w_a > 0.0f32 {
+                    cols.x[c.idx_a] = nx_a
+                    cols.y[c.idx_a] = ny_a
+                }
+                if w_b > 0.0f32 {
+                    cols.x[c.idx_b] = nx_b
+                    cols.y[c.idx_b] = ny_b
+                }
+            }
+        }
+
+        // 4. Recover velocities only for dynamic bodies that integrated cleanly this substep.
+        for i in 0..n {
+            if !solver.body_active[i] {
+                continue
+            }
+            let cur_x = cols.x[i]
+            let cur_y = cols.y[i]
+            let prev_x = solver.prev_x[i]
+            let prev_y = solver.prev_y[i]
+            let next_vx = (cur_x - prev_x) * inv_h
+            let next_vy = (cur_y - prev_y) * inv_h
+            if std.f32.is_finite(next_vx) && std.f32.is_finite(next_vy) {
+                cols.vx[i] = next_vx
+                cols.vy[i] = next_vy
+            }
+        }
+    }
+    true
+}

@@ -1,0 +1,187 @@
+namespace osteon
+
+/// Default linear velocity damping applied by `Physics2D.new()`.
+priv const DEFAULT_DAMPING: f32 = 0.01f32
+
+/// Fluent value-type builder describing a 2D rigid body before adding it to `Physics2D`.
+///
+/// Implements `Copy` so configured presets can be reused across multiple `Physics2D.add` calls.
+@derive(Copy, Show)
+pub struct Body2D {
+    pub pos: vein_math.Vec2,
+    pub vel: vein_math.Vec2,
+    pub mass: f32,
+    pub restitution: f32,
+}
+
+/// Stable index handle referencing a body stored inside a `Physics2D` simulation.
+@derive(Copy, Eq, Show)
+pub struct BodyHandle {
+    pub index: u64,
+}
+
+/// High-level 2D physics simulation facade wrapping `RigidBody2D.SoA` with vector getters.
+pub struct Physics2D {
+    pub gravity_y: f32,
+    pub damping: f32,
+    priv bodies: RigidBody2D.SoA,
+}
+
+priv fn sanitize_finite(v: f32) -> f32 {
+    if std.f32.is_finite(v) {
+        v
+    } else {
+        0.0f32
+    }
+}
+
+priv fn sanitize_mass(m: f32) -> f32 {
+    if std.f32.is_finite(m) && m > 0.0f32 {
+        m
+    } else {
+        0.0f32
+    }
+}
+
+priv fn sanitize_bounce(r: f32) -> f32 {
+    if std.f32.is_finite(r) {
+        std.f32.clamp(r, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+}
+
+priv fn sanitize_damping(d: f32) -> f32 {
+    if std.f32.is_finite(d) && d > 0.0f32 {
+        d
+    } else {
+        0.0f32
+    }
+}
+
+/// Creates a dynamic `Body2D` at `pos` with unit mass, zero velocity, and zero restitution.
+pub fn Body2D.dynamic_at(pos: vein_math.Vec2) -> Body2D {
+    Body2D {
+        pos: vein_math.Vec2.new(sanitize_finite(pos.x), sanitize_finite(pos.y)),
+        vel: vein_math.Vec2.zero(),
+        mass: 1.0f32,
+        restitution: 0.0f32,
+    }
+}
+
+/// Creates a static `Body2D` at `pos` (`mass = 0.0`, zero velocity, zero restitution).
+pub fn Body2D.static_at(pos: vein_math.Vec2) -> Body2D {
+    Body2D {
+        pos: vein_math.Vec2.new(sanitize_finite(pos.x), sanitize_finite(pos.y)),
+        vel: vein_math.Vec2.zero(),
+        mass: 0.0f32,
+        restitution: 0.0f32,
+    }
+}
+
+/// Sets the initial linear velocity of `body`. Non-finite components become `0.0`.
+pub fn Body2D.velocity(body: Body2D, vel: vein_math.Vec2) -> Body2D {
+    Body2D {
+        pos: body.pos,
+        vel: vein_math.Vec2.new(sanitize_finite(vel.x), sanitize_finite(vel.y)),
+        mass: body.mass,
+        restitution: body.restitution,
+    }
+}
+
+/// Sets the mass of `body`. Non-positive or non-finite values produce a static body (`mass = 0.0`).
+pub fn Body2D.mass(body: Body2D, m: f32) -> Body2D {
+    Body2D {
+        pos: body.pos,
+        vel: body.vel,
+        mass: sanitize_mass(m),
+        restitution: body.restitution,
+    }
+}
+
+/// Sets the restitution (bounciness) of `body`, clamped to `[0.0, 1.0]`.
+pub fn Body2D.bounce(body: Body2D, r: f32) -> Body2D {
+    Body2D {
+        pos: body.pos,
+        vel: body.vel,
+        mass: body.mass,
+        restitution: sanitize_bounce(r),
+    }
+}
+
+priv fn body_to_rigid(body: Body2D) -> RigidBody2D {
+    let m = sanitize_mass(body.mass)
+    let e = sanitize_bounce(body.restitution)
+    if m <= 0.0f32 {
+        RigidBody2D.static_body(sanitize_finite(body.pos.x), sanitize_finite(body.pos.y), e)
+    } else {
+        RigidBody2D.dynamic(
+            sanitize_finite(body.pos.x),
+            sanitize_finite(body.pos.y),
+            sanitize_finite(body.vel.x),
+            sanitize_finite(body.vel.y),
+            m,
+            e,
+        )
+    }
+}
+
+/// Creates an empty `Physics2D` world with zero gravity and default damping (`0.01`).
+pub fn Physics2D.new() -> Physics2D {
+    Physics2D {
+        gravity_y: 0.0f32,
+        damping: DEFAULT_DAMPING,
+        bodies: RigidBody2D.SoA.new(),
+    }
+}
+
+/// Configures vertical gravity acceleration `gy` (non-finite values become `0.0`).
+pub fn Physics2D.with_gravity(move p: Physics2D, gy: f32) -> Physics2D {
+    Physics2D {
+        gravity_y: sanitize_finite(gy),
+        damping: p.damping,
+        bodies: move p.bodies,
+    }
+}
+
+/// Configures linear damping rate (negative or non-finite values become `0.0`).
+pub fn Physics2D.with_damping(move p: Physics2D, damping: f32) -> Physics2D {
+    Physics2D {
+        gravity_y: p.gravity_y,
+        damping: sanitize_damping(damping),
+        bodies: move p.bodies,
+    }
+}
+
+/// Adds `body` to the simulation and returns its `BodyHandle`.
+pub fn Physics2D.add(mut p: Physics2D, body: Body2D) -> BodyHandle {
+    let index = p.bodies.len()
+    p.bodies.push(body_to_rigid(body))
+    BodyHandle { index }
+}
+
+/// Advances all dynamic bodies by `dt` seconds via `step_physics_soa`.
+pub fn Physics2D.step(mut p: Physics2D, dt: f32) {
+    step_physics_soa(mut p.bodies, dt, p.gravity_y, p.damping)
+}
+
+/// Returns the position of `h`, or `Vec2.zero()` if `h` is out of bounds.
+pub fn Physics2D.pos(p: Physics2D, h: BodyHandle) -> vein_math.Vec2 {
+    match p.bodies.get_view(h.index) {
+        .Some(row) => vein_math.Vec2.new(row.x, row.y),
+        .None => vein_math.Vec2.zero(),
+    }
+}
+
+/// Returns the velocity of `h`, or `Vec2.zero()` if `h` is out of bounds.
+pub fn Physics2D.vel(p: Physics2D, h: BodyHandle) -> vein_math.Vec2 {
+    match p.bodies.get_view(h.index) {
+        .Some(row) => vein_math.Vec2.new(row.vx, row.vy),
+        .None => vein_math.Vec2.zero(),
+    }
+}
+
+/// Returns the number of bodies stored in `p`.
+pub fn Physics2D.body_count(p: Physics2D) -> u64 {
+    p.bodies.len()
+}

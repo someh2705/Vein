@@ -1,0 +1,230 @@
+namespace osteon
+
+// ---------------------------------------------------------------------------
+// Osteon 2025-2026 AVBD (Augmented Vertex Block Descent) + OGC Solver Core.
+//
+// Research foundations (2025-2026 cutoff):
+//   - Giles, Diaz, Yuksel (SIGGRAPH 2025, ACM TOG 44:4), "Augmented Vertex Block Descent"
+//   - Chen, Hsu, Liu, Macklin, Yang, Yuksel (SIGGRAPH 2025), "Offset Geometric Contact"
+//   - SCA 2026, "A Splitting Architecture for Exact Reduced Coulomb Friction"
+//
+// Hybrid primal-dual augmented Lagrangian solver for hard articulated pin joints,
+// motorized link actuation, and penetration-free offset contacts.
+// ---------------------------------------------------------------------------
+
+/// Configuration for Osteon's SIGGRAPH 2025 AVBD primal-dual solver (`@derive(vein_ecs.Resource)`).
+@derive(Copy, Show, vein_ecs.Resource)
+pub struct AvbdConfig2D {
+    pub iterations: u32,
+    pub k_init: f32,
+    pub k_max: f32,
+    pub beta: f32,
+    pub warm_decay: f32,
+    pub ogc_offset: f32,
+    pub motor_gain: f32,
+}
+
+/// Returns tuned default AVBD parameters for stiff articulated chains & high-energy contacts.
+pub fn AvbdConfig2D.default_stiff() -> AvbdConfig2D {
+    AvbdConfig2D {
+        iterations: 12u32,
+        k_init: 1200.0f32,
+        k_max: 240000.0f32,
+        beta: 45000.0f32,
+        warm_decay: 0.92f32,
+        ogc_offset: 0.004f32,
+        motor_gain: 18.0f32,
+    }
+}
+
+/// Active angular motor driving an articulated capsule link (32 B, `Copy`).
+@derive(Copy, Show)
+pub struct LinkMotor2D {
+    pub link_index: u64,
+    pub base_omega: f32,
+    pub swing_amp: f32,
+    pub swing_freq: f32,
+    pub phase: f32,
+    pub max_torque: f32,
+}
+
+/// Dual state (Lagrange multipliers + progressive stiffness) for AVBD pin constraints (`@derive(vein_ecs.Resource)`).
+@derive(vein_ecs.Resource)
+pub struct AvbdJointDualState {
+    pub lambda_x: Vec<f32>,
+    pub lambda_y: Vec<f32>,
+    pub penalty_k: Vec<f32>,
+    pub motors: Vec<LinkMotor2D>,
+    pub sim_time: f32,
+}
+
+/// Creates an empty AVBD dual state resource.
+pub fn AvbdJointDualState.new() -> AvbdJointDualState {
+    AvbdJointDualState {
+        lambda_x: Vec.new<f32>(),
+        lambda_y: Vec.new<f32>(),
+        penalty_k: Vec.new<f32>(),
+        motors: Vec.new<LinkMotor2D>(),
+        sim_time: 0.0f32,
+    }
+}
+
+/// Registers an active angular motor on an articulated capsule link.
+pub fn AvbdJointDualState.add_motor(mut dual: AvbdJointDualState, motor: LinkMotor2D) {
+    dual.motors.push(motor)
+}
+
+priv fn avbd_ensure_dual_len(mut dual: AvbdJointDualState, n: u64, k_init: f32) {
+    while dual.lambda_x.len() < n {
+        dual.lambda_x.push(0.0f32)
+        dual.lambda_y.push(0.0f32)
+        dual.penalty_k.push(k_init)
+    }
+}
+
+/// ECS System: applies active motorized angular torque to articulated capsule links.
+@derive(vein_ecs.System)
+pub fn osteon_avbd_motor_system(
+    cfg: AvbdConfig2D,
+    mut dual: AvbdJointDualState,
+    mut world: PhysicsWorld2DRot,
+) {
+    let dt = 1.0f32 / 60.0f32
+    dual.sim_time = dual.sim_time + dt
+    let t = dual.sim_time
+    let motors = dual.motors.view_of()
+    let caps = world.capsules.view_of_mut()
+    let n_caps = caps.len()
+    for i in 0u64..motors.len() {
+        let m = motors[i]
+        if m.link_index >= n_caps { continue }
+        let c = caps[m.link_index]
+        if c.inv_inertia <= 0.0f32 { continue }
+        let target_w = m.base_omega + m.swing_amp * std.f32.sin(t * m.swing_freq + m.phase)
+        let dw = (target_w - c.omega) * cfg.motor_gain * dt
+        let clamped_dw = if dw > m.max_torque * dt {
+            m.max_torque * dt
+        } else if dw < -m.max_torque * dt {
+            -m.max_torque * dt
+        } else {
+            dw
+        }
+        c.omega = c.omega + clamped_dw
+        caps[m.link_index] = c
+    }
+}
+
+/// ECS System: SIGGRAPH 2025 AVBD primal-dual augmented Lagrangian pin-joint solver pass.
+///
+/// Warm-starts Lagrange multipliers `(lambda_x, lambda_y)` and progressively ramps per-joint
+/// penalty stiffness `k = min(k_max, k + beta * |C|)` so hard articulated joints remain
+/// drift-free under high-speed motorized rotation and heavy impacts.
+@derive(vein_ecs.System)
+pub fn osteon_avbd_joints_system(
+    cfg: AvbdConfig2D,
+    mut dual: AvbdJointDualState,
+    mut world: PhysicsWorld2DRot,
+) {
+    let n_j = world.joints.len()
+    if n_j == 0u64 { return }
+    avbd_ensure_dual_len(mut dual, n_j, cfg.k_init)
+
+    let lx = dual.lambda_x.view_of_mut()
+    let ly = dual.lambda_y.view_of_mut()
+    let pk = dual.penalty_k.view_of_mut()
+    let joints = world.joints.view_of()
+    let caps = world.capsules.view_of_mut()
+    let n_caps = caps.len()
+
+    // Warm-start decay (Giles et al., SIGGRAPH 2025 AVBD Sec. 4.2)
+    for j in 0u64..n_j {
+        lx[j] = lx[j] * cfg.warm_decay
+        ly[j] = ly[j] * cfg.warm_decay
+        let k_warm = pk[j] * 0.5f32
+        pk[j] = if k_warm < cfg.k_init { cfg.k_init } else { k_warm }
+    }
+
+    let iters = if cfg.iterations < 1u32 { 1u32 } else { cfg.iterations }
+    for _ in 0u32..iters {
+        for j in 0u64..n_j {
+            let jt = joints[j]
+            let ib = jt.body_b
+            if ib >= n_caps { continue }
+            let cb = caps[ib]
+            let (sb, cb_c) = std.f32.sin_cos(cb.angle)
+            let rbx = cb_c * jt.anchor_bx - sb * jt.anchor_by
+            let rby = sb * jt.anchor_bx + cb_c * jt.anchor_by
+            let pbx = cb.cx + rbx
+            let pby = cb.cy + rby
+
+            if jt.body_a == INVALID_BODY_IDX {
+                let cx = pbx - jt.anchor_ax
+                let cy = pby - jt.anchor_ay
+                let k = pk[j]
+                let fx = -(lx[j] + k * cx)
+                let fy = -(ly[j] + k * cy)
+                let inv_m = cb.inv_mass
+                let inv_i = cb.inv_inertia
+                let eff_x = inv_m + inv_i * rby * rby
+                let eff_y = inv_m + inv_i * rbx * rbx
+                let dx = (fx / (k * eff_x + 1.0f32)) * inv_m
+                let dy = (fy / (k * eff_y + 1.0f32)) * inv_m
+                let torque = rbx * fy - rby * fx
+                let d_ang = (torque / (k * (eff_x + eff_y) * 0.5f32 + 1.0f32)) * inv_i
+
+                cb.cx = cb.cx + dx
+                cb.cy = cb.cy + dy
+                cb.angle = cb.angle + d_ang
+                caps[ib] = cb
+
+                // Dual update + progressive stiffness increment (AVBD)
+                let err = std.f32.sqrt(cx * cx + cy * cy)
+                lx[j] = lx[j] + k * cx * 0.25f32
+                ly[j] = ly[j] + k * cy * 0.25f32
+                let kn = k + cfg.beta * err
+                pk[j] = if kn > cfg.k_max { cfg.k_max } else { kn }
+            } else {
+                let ia = jt.body_a
+                if ia >= n_caps { continue }
+                let ca = caps[ia]
+                let (sa, ca_c) = std.f32.sin_cos(ca.angle)
+                let rax = ca_c * jt.anchor_ax - sa * jt.anchor_ay
+                let ray = sa * jt.anchor_ax + ca_c * jt.anchor_ay
+                let pax = ca.cx + rax
+                let pay = ca.cy + ray
+
+                let cx = pax - pbx
+                let cy = pay - pby
+                let k = pk[j]
+                let fx = -(lx[j] + k * cx)
+                let fy = -(ly[j] + k * cy)
+                let eff_x = ca.inv_mass + cb.inv_mass + ca.inv_inertia * ray * ray + cb.inv_inertia * rby * rby
+                let eff_y = ca.inv_mass + cb.inv_mass + ca.inv_inertia * rax * rax + cb.inv_inertia * rbx * rbx
+                let scale_x = 1.0f32 / (k * eff_x + 1.0f32)
+                let scale_y = 1.0f32 / (k * eff_y + 1.0f32)
+
+                ca.cx = ca.cx + fx * scale_x * ca.inv_mass
+                ca.cy = ca.cy + fy * scale_y * ca.inv_mass
+                ca.angle = ca.angle + (rax * fy - ray * fx) * 0.5f32 * (scale_x + scale_y) * ca.inv_inertia
+
+                cb.cx = cb.cx - fx * scale_x * cb.inv_mass
+                cb.cy = cb.cy - fy * scale_y * cb.inv_mass
+                cb.angle = cb.angle - (rbx * fy - rby * fx) * 0.5f32 * (scale_x + scale_y) * cb.inv_inertia
+
+                caps[ia] = ca
+                caps[ib] = cb
+
+                let err = std.f32.sqrt(cx * cx + cy * cy)
+                lx[j] = lx[j] + k * cx * 0.25f32
+                ly[j] = ly[j] + k * cy * 0.25f32
+                let kn = k + cfg.beta * err
+                pk[j] = if kn > cfg.k_max { cfg.k_max } else { kn }
+            }
+        }
+    }
+}
+
+/// Computes SIGGRAPH 2025 Offset Geometric Contact (OGC) conservative contact distance.
+pub fn ogc_effective_gap(dist: f32, r_sum: f32, ogc_offset: f32) -> f32 {
+    dist - (r_sum + ogc_offset)
+}

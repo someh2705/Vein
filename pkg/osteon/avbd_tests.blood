@@ -1,0 +1,65 @@
+namespace osteon
+
+priv struct TestOsteonWorld {
+    cfg: AvbdConfig2D,
+    dual: AvbdJointDualState,
+    world: PhysicsWorld2DRot,
+}
+
+@derive(PhysicsPipeline)
+priv struct TestOsteonPipeline {
+    world: TestOsteonWorld,
+    stages: (
+        osteon_avbd_motor_system.System,
+        osteon_avbd_joints_system.System,
+    ),
+}
+
+test "PhysicsPipeline derive validates Osteon ECS physics stages at compile time" {
+    assert TestOsteonPipeline.stage_count() == 2u64
+    let plan = TestOsteonPipeline.physics_plan()
+    assert plan.contains("osteon_avbd_motor_system")
+    assert plan.contains("osteon_avbd_joints_system")
+    assert plan.contains("writes:[ dual world ]")
+}
+
+test "AVBD 2025 motorized articulated pin joint holds tight error under high angular drive" {
+    let w = PhysicsWorld2DRot.new()
+    let link = CapsuleBody2D.dynamic(0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.12f32, 2.0f32, 0.3f32, 0.2f32)
+    let idx = w.add_capsule(link)
+    let _ = w.add_joint(RevoluteJoint2D.world_pin(-1.0f32, 0.0f32, idx, -1.0f32, 0.0f32, 0.05f32))
+
+    let cfg = AvbdConfig2D.default_stiff()
+    let dual = AvbdJointDualState.new()
+    dual.add_motor(LinkMotor2D {
+        link_index: idx,
+        base_omega: 6.0f32,
+        swing_amp: 3.0f32,
+        swing_freq: 4.0f32,
+        phase: 0.0f32,
+        max_torque: 45.0f32,
+    })
+
+    for _ in 0u32..30u32 {
+        osteon_avbd_motor_system(cfg, mut dual, mut w)
+        // Perturb link slightly and verify AVBD pulls pin back tightly
+        let cv = w.capsules.view_of_mut()
+        cv[idx].cx = cv[idx].cx + 0.03f32
+        cv[idx].cy = cv[idx].cy - 0.02f32
+        osteon_avbd_joints_system(cfg, mut dual, mut w)
+    }
+
+    let c = w.capsules[idx]
+    assert std.f32.is_finite(c.cx) && std.f32.is_finite(c.cy) && std.f32.is_finite(c.omega)
+    assert c.omega > 1.0f32
+    let (s, co) = std.f32.sin_cos(c.angle)
+    let px = c.cx - co
+    let py = c.cy - s
+    let err = std.f32.sqrt((px + 1.0f32) * (px + 1.0f32) + py * py)
+    assert err < 0.02f32
+}
+
+test "OGC effective gap reserves offset contact margin" {
+    assert ogc_effective_gap(1.002f32, 1.0f32, 0.004f32) < 0.0f32
+    assert ogc_effective_gap(1.010f32, 1.0f32, 0.004f32) > 0.0f32
+}

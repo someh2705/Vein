@@ -62,8 +62,8 @@ priv fn must_kind(c: std.json.Cursor) -> std.json.Kind {
     } }
 }
 
-priv fn sample_body(entity_raw: u64, x: f32, y: f32, layer_mask: u32) -> vein_physics.PhysicsBody {
-    vein_physics.PhysicsBody {
+priv fn sample_body(entity_raw: u64, x: f32, y: f32, layer_mask: u32) -> osteon.PhysicsBody {
+    osteon.PhysicsBody {
         entity_raw,
         x,
         y,
@@ -93,7 +93,7 @@ test "count_script_ticks sums WaitTicks and ignores other actions" {
 }
 
 test "evaluate_scenario passing scenario meets all expectations" {
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     bodies.push(sample_body(10u64, 5.0f32, 0.0f32, 1u32))
     bodies.push(sample_body(20u64, 2.0f32, 3.0f32, 2u32))
 
@@ -143,7 +143,7 @@ test "evaluate_scenario passing scenario meets all expectations" {
 }
 
 test "evaluate_scenario captures exact kind tick and message on failures" {
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     bodies.push(sample_body(1u64, 50.0f32, -2.0f32, 1u32))
 
     let scenario = PlaytestScenario.new("all_fail", 99u64)
@@ -221,7 +221,7 @@ test "evaluate_scenario captures exact kind tick and message on failures" {
 }
 
 test "evaluate_scenario handles raycast errors gracefully without panicking" {
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     bodies.push(sample_body(1u64, 5.0f32, 0.0f32, 1u32))
 
     let scenario = PlaytestScenario.new("bad_rays", 3u64)
@@ -269,7 +269,7 @@ test "to_json round-trips passing report through std.json.Cursor" {
     let scenario = PlaytestScenario.new("pass_json", 123u64)
         .with_expect(.EntityCountAtLeast(1u64))
         .with_expect(.NoHierarchyCycles)
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     let snap = PlaytestSnapshot {
         entity_count: 4u64,
         has_cycles: false,
@@ -310,7 +310,7 @@ test "to_json round-trips failing report and escapes special chars in name" {
         .with_expect(.UiAuditClean)
         .with_expect(.FrameHashChanged)
 
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     let snap = PlaytestSnapshot {
         entity_count: 1u64,
         has_cycles: false,
@@ -366,7 +366,7 @@ test "prop assertions_passed plus assertions_failed equals expectations len" (
     mut random: std.Tape,
 ) {
     let body_count = random.uint_span(0u64, 6u64)
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     for i in 0..body_count {
         let bx = random.uint_span(0u64, 40u64).to_f32() - 20.0f32
         let by = random.uint_span(0u64, 40u64).to_f32() - 20.0f32

@@ -1,0 +1,11 @@
+/// osteon: Unified 2025-2026 ECS-native 2D/3D real-time physics engine for Vein (AVBD + OGC + Parallel SoA Buoyancy).
+Package {
+    name: "osteon"
+    version: "1.0.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+    ]
+}

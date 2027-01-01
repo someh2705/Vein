@@ -95,7 +95,7 @@ pub fn build_coastal_palette() -> Vec<ichor.RtMaterial> {
     mats
 }
 
-priv fn pick_material(slot: u64) -> vein_physics3d.FluidMaterial {
+priv fn pick_material(slot: u64) -> osteon.FluidMaterial {
     match (slot % 20u64) {
         0u64 => .HollowPlastic,
         1u64 => .HollowPlastic,
@@ -120,10 +120,10 @@ priv fn pick_material(slot: u64) -> vein_physics3d.FluidMaterial {
     }
 }
 
-/// Builds the default `vein_physics3d.BuoyancyConfig` from `sim`.
-pub fn to_buoyancy_config(sim: OceanSimSpec) -> vein_physics3d.BuoyancyConfig {
-    let base = vein_physics3d.BuoyancyConfig.default_config()
-    vein_physics3d.BuoyancyConfig {
+/// Builds the default `osteon.BuoyancyConfig` from `sim`.
+pub fn to_buoyancy_config(sim: OceanSimSpec) -> osteon.BuoyancyConfig {
+    let base = osteon.BuoyancyConfig.default_config()
+    osteon.BuoyancyConfig {
         arena_half_extent: sim.arena_half_extent,
         seabed_y: sim.seabed_y,
         cell_size: sim.cell_size,
@@ -158,8 +158,8 @@ pub fn to_ocean_render_config(r: OceanRenderSpec, sim_time: f32) -> ichor.OceanR
 pub fn spawn_ocean_bodies(
     sim: OceanSimSpec,
     waves: vein_math.OceanWaveField,
-) -> vein_physics3d.BuoyancyWorld3D {
-    let world = vein_physics3d.BuoyancyWorld3D.with_capacity(sim.ball_count)
+) -> osteon.BuoyancyWorld3D {
+    let world = osteon.BuoyancyWorld3D.with_capacity(sim.ball_count)
     if sim.ball_count == 0u64 { return world }
     let rng = DemoRng { state: sim.seed }
     let safe_span = std.f32.max(1.0f32, sim.arena_half_extent - sim.max_radius - 0.5f32)
@@ -171,7 +171,7 @@ pub fn spawn_ocean_bodies(
         let col = h_idx % 6u64
         let x = -7.5f32 + col.to_f32() * 3.0f32 + (rng_next_f32(mut rng) - 0.5f32) * 1.4f32
         let z = 15.5f32 - row.to_f32() * 3.2f32 + (rng_next_f32(mut rng) - 0.5f32) * 1.6f32
-        let mat: vein_physics3d.FluidMaterial = match (h_idx % 10u64) {
+        let mat: osteon.FluidMaterial = match (h_idx % 10u64) {
             0u64 => .HollowPlastic, 1u64 => .Ice, 2u64 => .Cork, 3u64 => .Pine,
             4u64 => .Oak, 5u64 => .HollowPlastic, 6u64 => .Ice, 7u64 => .Rubber,
             8u64 => .Glass, _ => .Steel,
@@ -203,7 +203,7 @@ pub fn spawn_ocean_bodies(
 
 /// Runs a head-to-head `XzCsrGrid` vs cold-rebuild `Bvh3D` parity benchmark on `world`.
 pub fn benchmark_broadphase(
-    world: vein_physics3d.BuoyancyWorld3D,
+    world: osteon.BuoyancyWorld3D,
     sim: OceanSimSpec,
 ) -> BroadphaseComparison needs { std.sys.Clock } {
     let n = world.body_count()
@@ -213,7 +213,7 @@ pub fn benchmark_broadphase(
     }
     let hr = world.hot.view_of()
     let cr = world.cold.view_of()
-    let grid = vein_physics3d.XzCsrGrid.with_capacity(n, 4096u64)
+    let grid = osteon.XzCsrGrid.with_capacity(n, 4096u64)
     let pairs = Vec.with_capacity<(u64, u64)>(n)
     grid.rebuild(hr.x, hr.z, cr.radius, sim.arena_half_extent, sim.cell_size)
     grid.query_pairs_into(hr.x, hr.y, hr.z, cr.radius, mut pairs)
@@ -230,7 +230,7 @@ pub fn benchmark_broadphase(
     let bvh_pairs = 0u64
     let tb0 = std.sys.Clock.now()
     for _ in 0u32..bvh_iters {
-        let bvh = vein_physics3d.Bvh3D.with_margin(0.05f32)
+        let bvh = osteon.Bvh3D.with_margin(0.05f32)
         for i in 0u64..n {
             let x = hr.x[i]
             let y = hr.y[i]
@@ -258,7 +258,7 @@ pub fn benchmark_broadphase(
 
 /// Computes per-material floating vs sunken statistics at the world's current `sim_time`.
 pub fn summarize_materials(
-    world: vein_physics3d.BuoyancyWorld3D,
+    world: osteon.BuoyancyWorld3D,
     waves: vein_math.OceanWaveField,
 ) -> Vec<MaterialDistribution> {
     let totals = [0u32; 10]
@@ -294,7 +294,7 @@ pub fn summarize_materials(
 }
 
 /// Builds a flat binned-SAH `RtBvh` over every simulated sphere in `world`.
-pub fn build_spheres_bvh(world: vein_physics3d.BuoyancyWorld3D) -> ichor.RtBvh {
+pub fn build_spheres_bvh(world: osteon.BuoyancyWorld3D) -> ichor.RtBvh {
     let n = world.body_count()
     let spheres = Vec.with_capacity<ichor.RtSphere>(n)
     let hr = world.hot.view_of()

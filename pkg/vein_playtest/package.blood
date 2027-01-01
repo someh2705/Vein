@@ -7,7 +7,7 @@ Package {
     deps: [
         Dep { name: "vein_math" }
         Dep { name: "vein_ecs" }
-        Dep { name: "vein_physics" }
+        Dep { name: "osteon" }
         Dep { name: "vein_ui" }
         Dep { name: "vein_inspect" }
     ]

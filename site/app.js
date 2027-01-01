@@ -56,7 +56,7 @@ pub struct Coin { pub kind: u32, pub radius: f32 }
 @derive(vein_ecs.System)
 pub fn coin_dispenser_system(
     mut coins: Coin.SoA, mut disp: Dispenser,
-    mut physics: vein_physics.PhysicsWorld2DRot, mut rng: CascadeRng,
+    mut physics: osteon.PhysicsWorld2DRot, mut rng: CascadeRng,
 ) { ... }
 
 @derive(vein_app.Plugin)

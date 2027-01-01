@@ -299,16 +299,30 @@ priv fn src_eval_surface(mat: Src3DMaterial, p: vein_math.Vec3, n: vein_math.Vec
         return (vein_math.Vec3.new(base.x * mod_v, base.y * mod_v, base.z * mod_v), src_clamp01(rough_mod), bn)
     }
     if mat.pattern_id == 2u32 {
-        // Organic walnut / oak wood grain streaks + satin micro-normal
+        // Rich solid walnut/oak furniture: multi-board planks, cathedral growth rings, fine pores & satin oil bump
         let along = if std.f32.abs(n.y) > 0.6f32 { p.z } else { p.x + p.z }
         let across = if std.f32.abs(n.y) > 0.6f32 { p.x } else { p.y }
-        let n1 = src_value_noise(along * sc * 0.9f32, across * sc * 8.0f32)
-        let n2 = src_value_noise(along * sc * 2.4f32, across * sc * 22.0f32)
-        let ring = 0.5f32 + 0.5f32 * std.f32.sin(across * sc * 20.0f32 + n1 * 4.5f32)
-        let mod_v = 0.76f32 + 0.28f32 * (0.55f32 * n1 + 0.30f32 * ring + 0.15f32 * n2)
-        let b_amt = (n2 - 0.5f32) * 0.07f32
-        let bn = vein_math.Vec3.new(n.x + b_amt, n.y, n.z - b_amt).normalize_or_zero()
-        return (vein_math.Vec3.new(base.x * mod_v, base.y * mod_v, base.z * mod_v), src_clamp01(r + (0.5f32 - ring) * 0.09f32), bn)
+        let board_coord = across * sc * 2.2f32
+        let board_id = std.f32.floor(board_coord).to_i32()
+        let board_f = src_fract(board_coord)
+        let board_tone = 0.86f32 + 0.24f32 * src_hash2(board_id, 13i32)
+        let board_off = src_hash2(board_id, 29i32) * 5.0f32
+        let seam_d = std.f32.min(board_f, 1.0f32 - board_f)
+        let seam = 0.80f32 + 0.20f32 * src_clamp01(seam_d / 0.025f32)
+        let n1 = src_value_noise((along + board_off) * sc * 0.85f32, across * sc * 6.5f32)
+        let n2 = src_value_noise((along + board_off) * sc * 2.8f32, across * sc * 24.0f32)
+        let n3 = src_value_noise((along + board_off) * sc * 7.5f32, across * sc * 52.0f32)
+        let cathedral = 0.5f32 + 0.5f32 * std.f32.sin((across * sc * 22.0f32 + n1 * 6.8f32 + 0.6f32 * std.f32.sin(along * sc * 1.4f32 + board_off)))
+        let ring_sharp = cathedral * cathedral
+        let pores = 1.0f32 - 0.26f32 * (n3 * n3 * n3)
+        let mod_r = board_tone * seam * pores * (0.72f32 + 0.34f32 * (0.48f32 * ring_sharp + 0.34f32 * n1 + 0.18f32 * n2))
+        let mod_g = board_tone * seam * pores * (0.68f32 + 0.36f32 * (0.50f32 * ring_sharp + 0.32f32 * n1 + 0.18f32 * n2))
+        let mod_b = board_tone * seam * pores * (0.62f32 + 0.38f32 * (0.52f32 * ring_sharp + 0.30f32 * n1 + 0.18f32 * n2))
+        let b_grain = ((n2 - 0.5f32) * 0.11f32 + (ring_sharp - 0.5f32) * 0.08f32)
+        let b_seam = if board_f < 0.025f32 { -0.14f32 } else if board_f > 0.975f32 { 0.14f32 } else { 0.0f32 }
+        let bn = vein_math.Vec3.new(n.x + b_grain + b_seam, n.y, n.z - b_grain * 0.6f32).normalize_or_zero()
+        let rough_v = src_clamp01(r + (0.5f32 - ring_sharp) * 0.14f32 + (1.0f32 - pores) * 0.35f32)
+        return (vein_math.Vec3.new(base.x * mod_r, base.y * mod_g, base.z * mod_b), rough_v, bn)
     }
     if mat.pattern_id == 3u32 {
         // Quilted diamond woven area rug with tactile 3D pillow dome micro-normals!
@@ -333,10 +347,19 @@ priv fn src_eval_surface(mat: Src3DMaterial, p: vein_math.Vec3, n: vein_math.Vec
         return (vein_math.Vec3.new(base.x * m, base.y * m, base.z * m), r, bn)
     }
     if mat.pattern_id == 5u32 {
-        // Botanical striated foliage
-        let stripe = 0.5f32 + 0.5f32 * std.f32.sin(p.y * sc * 15.0f32 + src_value_noise(p.x * 8.0f32, p.y * 6.0f32) * 3.0f32)
-        let m = 0.68f32 + 0.48f32 * stripe
-        return (vein_math.Vec3.new(base.x * m, base.y * m, base.z * m), r, n)
+        // Botanical foliage: chevron leaf veins, chlorophyll tip-to-base hue shift & waxy leaf micro-normals
+        let f1 = src_value_noise(p.x * sc * 9.0f32 + p.z * sc * 7.0f32, p.y * sc * 11.0f32)
+        let f2 = src_value_noise(p.x * sc * 26.0f32, p.z * sc * 26.0f32 + p.y * sc * 18.0f32)
+        let vein = 0.5f32 + 0.5f32 * std.f32.sin((p.y * sc * 28.0f32 + std.f32.abs(p.x + p.z) * sc * 18.0f32) + f1 * 3.2f32)
+        let vein_ridge = vein * vein
+        let tip = src_clamp01(0.45f32 + 0.55f32 * f1)
+        let mr = (0.62f32 + 0.52f32 * tip) * (0.82f32 + 0.24f32 * vein_ridge)
+        let mg = (0.72f32 + 0.44f32 * tip) * (0.84f32 + 0.22f32 * vein_ridge)
+        let mb = (0.54f32 + 0.34f32 * tip) * (0.80f32 + 0.20f32 * vein_ridge)
+        let bv = (vein - 0.5f32) * 0.16f32 + (f2 - 0.5f32) * 0.08f32
+        let bn = vein_math.Vec3.new(n.x + bv, n.y + bv * 0.5f32, n.z - bv).normalize_or_zero()
+        let rough_v = src_clamp01(0.28f32 + 0.22f32 * (1.0f32 - vein_ridge))
+        return (vein_math.Vec3.new(base.x * mr, base.y * mg, base.z * mb), rough_v, bn)
     }
     if mat.pattern_id == 6u32 {
         // Subtle monochrome architectural sketch print
@@ -360,8 +383,8 @@ priv fn src_eval_sky(dir: vein_math.Vec3, l: Src3DLighting) -> vein_math.Vec3 {
     )
 }
 
-/// Evaluates IGN-rotated 6-tap Vogel disk soft directional sun visibility (zero double-shadow banding).
-priv fn src_sun_visibility(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, l: Src3DLighting, rot: f32) -> f32 {
+/// Evaluates IGN-rotated Vogel disk soft directional sun visibility (zero double-shadow banding).
+priv fn src_sun_visibility(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, l: Src3DLighting, rot: f32, taps: u32) -> f32 {
     let ndotl = vein_math.Vec3.dot(n, l.sun_dir)
     if ndotl <= 1.0e-4f32 { return 0.0f32 }
     let orig = vein_math.Vec3.add(p, vein_math.Vec3.mul_scalar(n, 2.5e-3f32))
@@ -374,9 +397,9 @@ priv fn src_sun_visibility(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, l: 
     let b = vein_math.Vec3.cross(l.sun_dir, t)
     let rad = l.sun_angular_radius
     let lit = 0.0f32
-    let inv6 = 1.0f32 / 6.0f32
-    for i in 0u32..6u32 {
-        let r = std.f32.sqrt((i.to_f32() + 0.5f32) * inv6) * rad
+    let inv_n = 1.0f32 / taps.to_f32()
+    for i in 0u32..taps {
+        let r = std.f32.sqrt((i.to_f32() + 0.5f32) * inv_n) * rad
         let ang = i.to_f32() * SRC_GOLDEN_ANGLE + rot
         let sc = std.f32.sin_cos(ang)
         let ox = r * sc.1
@@ -387,7 +410,7 @@ priv fn src_sun_visibility(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, l: 
             l.sun_dir.z + t.z * ox + b.z * oy,
         ).normalize_or_zero()
         let ray = RtRay.new(orig, dir, 1.0e-4f32, 100.0f32)
-        if !is_occluded(bvh, ray) { lit = lit + inv6 }
+        if !is_occluded(bvh, ray) { lit = lit + inv_n }
     }
     lit
 }
@@ -442,8 +465,8 @@ priv fn src_portal_irradiance(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, 
     vein_math.Vec3.new(l.portal_color.x * scale, l.portal_color.y * scale, l.portal_color.z * scale)
 }
 
-/// IGN-rotated 6-ray short-range Fibonacci hemisphere contact AO (eliminates fixed-lobe wall banding).
-priv fn src_contact_ao(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, radius: f32, rot: f32) -> f32 {
+/// IGN-rotated short-range Fibonacci hemisphere contact AO (eliminates fixed-lobe wall banding).
+priv fn src_contact_ao(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, radius: f32, rot: f32, rays_n: u32) -> f32 {
     if radius <= 1.0e-4f32 { return 1.0f32 }
     let orig = vein_math.Vec3.add(p, vein_math.Vec3.mul_scalar(n, 2.5e-3f32))
     let up = if std.f32.abs(n.y) < 0.95f32 {
@@ -454,9 +477,9 @@ priv fn src_contact_ao(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, radius:
     let t = vein_math.Vec3.cross(up, n).normalize_or_zero()
     let b = vein_math.Vec3.cross(n, t)
     let open = 0.0f32
-    let inv6 = 1.0f32 / 6.0f32
-    for i in 0u32..6u32 {
-        let fi = (i.to_f32() + 0.5f32) * inv6
+    let inv_n = 1.0f32 / rays_n.to_f32()
+    for i in 0u32..rays_n {
+        let fi = (i.to_f32() + 0.5f32) * inv_n
         let cos_th = std.f32.sqrt(1.0f32 - fi * 0.85f32)
         let sin_th = std.f32.sqrt(src_clamp01(1.0f32 - cos_th * cos_th))
         let phi = i.to_f32() * SRC_GOLDEN_ANGLE + rot
@@ -474,7 +497,7 @@ priv fn src_contact_ao(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, radius:
             .Some(hit) => open = open + src_clamp01(hit.t / radius) * 0.72f32,
         }
     }
-    open * inv6
+    open * inv_n
 }
 
 /// Evaluates GGX microfacet specular BRDF for directional/point light `wi`.
@@ -947,8 +970,9 @@ priv fn src_shade_sample(
     let (alb, rough, bn) = src_eval_surface(mat, pt, gn)
     let kd = 1.0f32 - mat.metallic
 
-    // 1. Direct IGN-rotated 6-tap Vogel soft-disk sun + GGX specular
-    let sun_vis = src_sun_visibility(scene.bvh, pt, gn, l, rot)
+    // 1. Direct IGN-rotated Vogel soft-disk sun + GGX specular
+    let taps = if cfg.width >= 2560u32 { 1u32 } else { 6u32 }
+    let sun_vis = src_sun_visibility(scene.bvh, pt, gn, l, rot, taps)
     let ndotl = src_clamp01(vein_math.Vec3.dot(bn, l.sun_dir))
     let sun_diff = ndotl * sun_vis * cfg.sun_intensity * SRC_INV_PI * kd
     let sun_sp = if sun_vis > 0.0f32 {
@@ -969,8 +993,8 @@ priv fn src_shade_sample(
     g_c = g_c + alb.y * kd * port.y
     b = b + alb.z * kd * port.z
 
-    // 3. O(1) 2026 Split Radiance Cascades GI + IGN-rotated 6-ray contact AO
-    let ao_raw = src_contact_ao(scene.bvh, pt, gn, cfg.ao_radius, rot)
+    // 3. O(1) 2026 Split Radiance Cascades GI + IGN-rotated contact AO
+    let ao_raw = src_contact_ao(scene.bvh, pt, gn, cfg.ao_radius, rot, taps)
     let ao = 1.0f32 - cfg.ao_strength * (1.0f32 - ao_raw)
     let gi = src_sample_gi(cache, l, pt, bn)
     let gi_s = cfg.gi_intensity * ao

@@ -47,9 +47,9 @@ pub struct OceanMetrics {
 
 /// World owning all ocean simulation bodies, wave field, materials, and metrics.
 pub struct OceanWorld {
-    pub physics: vein_physics3d.BuoyancyWorld3D,
+    pub physics: osteon.BuoyancyWorld3D,
     pub waves: vein_math.OceanWaveField,
-    pub cfg: vein_physics3d.BuoyancyConfig,
+    pub cfg: osteon.BuoyancyConfig,
     pub sim: OceanSimSpec,
     pub render: OceanRenderSpec,
     pub materials: Vec<ichor.RtMaterial>,
@@ -61,9 +61,9 @@ pub struct OceanWorld {
 // Systems declare exact read/write parameters; `@derive(vein_ecs.System)` infers access.
 @derive(vein_ecs.System)
 pub fn ocean_physics_system(
-    mut physics: vein_physics3d.BuoyancyWorld3D,
+    mut physics: osteon.BuoyancyWorld3D,
     waves: vein_math.OceanWaveField,
-    cfg: vein_physics3d.BuoyancyConfig,
+    cfg: osteon.BuoyancyConfig,
     sim: OceanSimSpec,
     mut metrics: OceanMetrics,
 ) needs { std.sys.Clock, std.tasks.Tasks } {
@@ -87,7 +87,7 @@ pub fn ocean_physics_system(
 
 @derive(vein_ecs.System)
 pub fn broadphase_bench_system(
-    physics: vein_physics3d.BuoyancyWorld3D,
+    physics: osteon.BuoyancyWorld3D,
     sim: OceanSimSpec,
     frame: vein_app.Frame,
     mut bp_cmp: Option<BroadphaseComparison>,
@@ -99,7 +99,7 @@ pub fn broadphase_bench_system(
 
 @derive(vein_ecs.System)
 pub fn ocean_render_system(
-    physics: vein_physics3d.BuoyancyWorld3D,
+    physics: osteon.BuoyancyWorld3D,
     waves: vein_math.OceanWaveField,
     materials: Vec<ichor.RtMaterial>,
     render: OceanRenderSpec,
@@ -138,7 +138,7 @@ pub struct OceanSchedule {
 }
 
 pub struct OceanOutput {
-    pub world: vein_physics3d.BuoyancyWorld3D,
+    pub world: osteon.BuoyancyWorld3D,
     pub waves: vein_math.OceanWaveField,
     pub sim: OceanSimSpec,
     pub render: OceanRenderSpec,
@@ -213,22 +213,49 @@ pub fn run_ocean_app(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let video_4k = try { std.sys.Fs.exists("/tmp/vein_ocean_balls_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
+        let p1 = try { std.sys.Fs.exists("/tmp/vein_ocean_4k_p1.flag")? } catch { std.sys.IoError { .. } => false }
+        let p2 = try { std.sys.Fs.exists("/tmp/vein_ocean_4k_p2.flag")? } catch { std.sys.IoError { .. } => false }
+        let p3 = try { std.sys.Fs.exists("/tmp/vein_ocean_4k_p3.flag")? } catch { std.sys.IoError { .. } => false }
+        let video_4k = p1 || p2 || p3 || (try { std.sys.Fs.exists("/tmp/vein_ocean_balls_4k_video.flag")? } catch { std.sys.IoError { .. } => false })
         if video_4k {
+            let start_f = if p1 { 0u32 } else if p2 { 60u32 } else if p3 { 120u32 } else { 0u32 }
+            let end_f = if p1 { 60u32 } else if p2 { 120u32 } else { 180u32 }
             let base = OceanDemoSpec.flagship()
-            let rspec = OceanRenderSpec { width: 3840u32, height: 2160u32, spp: 1u32, fast_mode: true, ..base.render }
             let physics = spawn_ocean_bodies(base.sim, base.waves)
             let cfg = to_buoyancy_config(base.sim)
             let cam = build_ocean_camera(3840u32, 2160u32)
             let mats = base.materials.view_of()
             let rgb = Vec.with_capacity<u8>(3840u64 * 2160u64 * 3u64)
-            let ticks = 60u32
-            for _ in 0u32..ticks {
-                let h = base.sim.dt
-                for _ in 0u32..2u32 {
+            let frame_dt = 1.0f32 / 12.0f32
+            for fi in 0u32..end_f {
+                let h = frame_dt * 0.25f32
+                for _ in 0u32..4u32 {
                     physics.sim_time = physics.sim_time + h
                     let _ = physics.step_buoyancy_stage(base.waves, h, cfg)
                     let _ = physics.step_contacts_stage(cfg)
+                }
+                if fi < start_f { continue }
+                // Sunrise (u=0) -> Midday (u=0.5) -> Golden Sunset (u=1.0)
+                let u = fi.to_f32() / 179.0f32
+                let arc = std.f32.sin(u * std.f32.PI)
+                let sun_x = -0.68f32 + 1.36f32 * u
+                let sun_y = 0.035f32 + 0.52f32 * arc
+                let sun_z = -0.78f32
+                let sun_dir = vein_math.Vec3.new(sun_x, sun_y, sun_z).normalize_or_zero()
+                let warm = 1.0f32 - arc
+                let sun_r = 11.6f32 + 2.8f32 * warm
+                let sun_g = 10.6f32 - 5.2f32 * warm
+                let sun_b = 9.2f32 - 6.8f32 * warm
+                let exp = 0.74f32 + 0.20f32 * warm
+                let rspec = OceanRenderSpec {
+                    width: 3840u32,
+                    height: 2160u32,
+                    spp: 1u32,
+                    fast_mode: true,
+                    exposure: exp,
+                    sun_dir,
+                    sun_radiance: vein_math.Vec3.new(sun_r, sun_g, sun_b),
+                    ..base.render
                 }
                 let bvh = build_spheres_bvh(physics)
                 let rcfg = to_ocean_render_config(rspec, physics.sim_time)

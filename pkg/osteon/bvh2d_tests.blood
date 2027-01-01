@@ -1,0 +1,187 @@
+namespace osteon
+
+priv fn bvh_test_box(cx: f32, cy: f32, hx: f32, hy: f32) -> Aabb2D {
+    Aabb2D.from_center_half(cx, cy, hx, hy)
+}
+
+priv fn bvh_sort_pairs_ref(mut items: Vec<(u64, u64)>) {
+    let n = items.len()
+    for i in 0u64..n {
+        for j in (i + 1u64)..n {
+            let a = items[i]
+            let b = items[j]
+            if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) {
+                items[i] = b
+                items[j] = a
+            }
+        }
+    }
+}
+
+test "Bvh2D insert update fat margin skip shrink remove and reuse free-list" {
+    let tree = Bvh2D.new(1.0f32)
+    let id0 = tree.insert(bvh_test_box(0.0f32, 0.0f32, 1.0f32, 1.0f32), 10u64)
+    let id1 = tree.insert(bvh_test_box(10.0f32, 0.0f32, 1.0f32, 1.0f32), 20u64)
+    assert tree.leaf_count() == 2u64
+    assert tree.is_balanced()
+
+    // Small move inside fat margin ([-2, 2]) skips reinsertion, but still updates tight_bounds.
+    assert !tree.update(id0, bvh_test_box(0.5f32, 0.25f32, 1.0f32, 1.0f32))
+    let .Some(tb) = tree.tight_bounds_of(id0) else {
+        assert false
+        return
+    }
+    assert std.f32.abs(tb.min_x - (-0.5f32)) <= 1.0e-5f32
+
+    // Large move outside fat margin triggers reinsertion and keeps node_id stable.
+    assert tree.update(id0, bvh_test_box(9.5f32, 0.0f32, 1.0f32, 1.0f32))
+    let pairs = tree.query_pairs()
+    assert pairs.len() == 1u64
+    assert pairs[0u64].0 == 10u64 && pairs[0u64].1 == 20u64
+
+    // Drastic shrink triggers fat-bound refit rather than keeping permanent bloat.
+    let id_big = tree.insert(bvh_test_box(-50.0f32, 0.0f32, 20.0f32, 20.0f32), 40u64)
+    assert tree.update(id_big, bvh_test_box(-50.0f32, 0.0f32, 0.5f32, 0.5f32))
+
+    tree.remove(id1)
+    assert tree.leaf_count() == 2u64
+    assert tree.query_pairs().len() == 0u64
+    tree.remove(id1)
+    tree.remove(999u64)
+    assert tree.leaf_count() == 2u64
+    assert tree.is_balanced()
+}
+
+test "Bvh2D raycast_bvh and raycast_closest ignore fat margin phantom hits" {
+    let tree = Bvh2D.new(2.0f32)
+    let _ = tree.insert(bvh_test_box(12.0f32, 0.0f32, 1.0f32, 1.0f32), 300u64)
+    let _ = tree.insert(bvh_test_box(4.0f32, 0.0f32, 1.0f32, 1.0f32), 100u64)
+    let _ = tree.insert(bvh_test_box(8.0f32, 0.0f32, 1.0f32, 1.0f32), 200u64)
+    // Fat margin reaches down to y = 0.0, but tight box is at y = 2.0..4.0 -> must NOT hit!
+    let _ = tree.insert(bvh_test_box(6.0f32, 3.0f32, 1.0f32, 1.0f32), 999u64)
+
+    let hits = tree.raycast_bvh(0.0f32, 0.0f32, 1.0f32, 0.0f32, 20.0f32)
+    assert hits.len() == 3u64
+    assert hits[0u64] == 100u64
+    assert hits[1u64] == 200u64
+    assert hits[2u64] == 300u64
+
+    let .Some((cid, cdist)) = tree.raycast_closest(0.0f32, 0.0f32, 1.0f32, 0.0f32, 20.0f32) else {
+        assert false
+        return
+    }
+    assert cid == 100u64
+    assert std.f32.abs(cdist - 3.0f32) <= 1.0e-5f32
+
+    // Zero direction, negative max_dist, and extreme finite direction are safe.
+    assert tree.raycast_bvh(0.0f32, 0.0f32, 0.0f32, 0.0f32, 10.0f32).len() == 0u64
+    assert tree.raycast_bvh(0.0f32, 0.0f32, 1.0f32, 0.0f32, -1.0f32).len() == 0u64
+    let huge_hits = tree.raycast_bvh(0.0f32, 0.0f32, 1.0e20f32, 0.0f32, 20.0f32)
+    assert huge_hits.len() == 3u64
+}
+
+test "Bvh2D stays AVL-balanced under nested growing insertions" {
+    let tree = Bvh2D.new(0.1f32)
+    for i in 1u64..32u64 {
+        let s = i.to_f32() * 2.0f32
+        let _ = tree.insert(bvh_test_box(0.0f32, 0.0f32, s, s), i)
+        assert tree.is_balanced()
+    }
+    assert tree.height() <= 8i32
+}
+
+test "prop Bvh2D exact tight parity for pairs query and raycast" (seed: u64, mut random: std.Tape) {
+    let margin = random.uint_span(1, 4).to_f32() * 0.25f32
+    let tree = Bvh2D.new(margin)
+    let n = random.uint_span(2, 20)
+    let ids = Vec.new<u64>()
+    let boxes = Vec.new<Aabb2D>()
+    let alive = Vec.new<bool>()
+
+    for i in 0u64..n {
+        let cx = random.int_span(-20, 20).to_f32() * 0.5f32
+        let cy = random.int_span(-20, 20).to_f32() * 0.5f32
+        let hx = random.uint_span(1, 5).to_f32() * 0.5f32
+        let hy = random.uint_span(1, 5).to_f32() * 0.5f32
+        let b = bvh_test_box(cx, cy, hx, hy)
+        let id = tree.insert(b, i)
+        ids.push(id)
+        boxes.push(b)
+        alive.push(true)
+    }
+
+    let ops = random.uint_span(0, 12)
+    for _ in 0u64..ops {
+        let idx = random.uint_span(0, n - 1u64)
+        if !alive[idx] {
+            continue
+        }
+        if random.uint_span(0, 3) == 0u64 {
+            tree.remove(ids[idx])
+            alive[idx] = false
+        } else {
+            let cx = random.int_span(-20, 20).to_f32() * 0.5f32
+            let cy = random.int_span(-20, 20).to_f32() * 0.5f32
+            let hx = random.uint_span(1, 5).to_f32() * 0.5f32
+            let hy = random.uint_span(1, 5).to_f32() * 0.5f32
+            let nb = bvh_test_box(cx, cy, hx, hy)
+            let _ = tree.update(ids[idx], nb)
+            boxes[idx] = nb
+        }
+    }
+    assert tree.is_balanced()
+
+    // Exact parity against caller's tight `boxes` (NOT fat bounds).
+    let expected = Vec.new<(u64, u64)>()
+    for i in 0u64..n {
+        if !alive[i] { continue }
+        for j in (i + 1u64)..n {
+            if !alive[j] { continue }
+            if Aabb2D.overlaps(boxes[i], boxes[j]) {
+                expected.push((i, j))
+            }
+        }
+    }
+    bvh_sort_pairs_ref(mut expected)
+
+    let got = tree.query_pairs()
+    assert got.len() == expected.len()
+    for k in 0u64..got.len() {
+        assert got[k].0 == expected[k].0
+        assert got[k].1 == expected[k].1
+    }
+
+    let q = bvh_test_box(
+        random.int_span(-20, 20).to_f32() * 0.5f32,
+        random.int_span(-20, 20).to_f32() * 0.5f32,
+        random.uint_span(1, 10).to_f32() * 0.5f32,
+        random.uint_span(1, 10).to_f32() * 0.5f32,
+    )
+    let exp_q = Vec.new<u64>()
+    for i in 0u64..n {
+        if !alive[i] { continue }
+        if Aabb2D.overlaps(boxes[i], q) {
+            exp_q.push(i)
+        }
+    }
+    let got_q = tree.query_aabb(q)
+    assert got_q.len() == exp_q.len()
+    for k in 0u64..got_q.len() {
+        assert got_q[k] == exp_q[k]
+    }
+
+    // Raycast parity: closest hit matches first element of raycast_bvh.
+    let ox = random.int_span(-24, 24).to_f32() * 0.5f32
+    let oy = random.int_span(-24, 24).to_f32() * 0.5f32
+    let dx = random.int_span(-10, 10).to_f32()
+    let dy = random.int_span(-10, 10).to_f32()
+    let all_hits = tree.raycast_bvh(ox, oy, dx, dy, 40.0f32)
+    let closest = tree.raycast_closest(ox, oy, dx, dy, 40.0f32)
+    match closest {
+        .Some((cid, _)) => {
+            assert all_hits.len() > 0u64
+            assert all_hits[0u64] == cid
+        }
+        .None => assert all_hits.len() == 0u64,
+    }
+}

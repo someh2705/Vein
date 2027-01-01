@@ -86,7 +86,7 @@ pub struct PlaytestSnapshot {
     pub entity_count: u64,
     pub has_cycles: bool,
     pub ui_issue_count: u64,
-    pub bodies: [vein_physics.PhysicsBody],
+    pub bodies: [osteon.PhysicsBody],
     pub initial_frame_hash: u64,
     pub current_frame_hash: u64,
     pub world_hash: u64,
@@ -325,8 +325,8 @@ pub fn evaluate_scenario(scenario: PlaytestScenario, snap: PlaytestSnapshot) -> 
                 }
             }
             .RaycastHits { ox, oy, dx, dy, max_dist, layer_mask } => {
-                let ray_err: Option<vein_physics.PhysicsError> = .None
-                let hit_opt = vein_physics.raycast_2d(
+                let ray_err: Option<osteon.PhysicsError> = .None
+                let hit_opt = osteon.raycast_2d(
                     snap.bodies,
                     ox,
                     oy,
@@ -341,7 +341,7 @@ pub fn evaluate_scenario(scenario: PlaytestScenario, snap: PlaytestSnapshot) -> 
                     }
                 }
                 match ray_err {
-                    .Some(vein_physics.PhysicsError.ZeroDirectionRay) => {
+                    .Some(osteon.PhysicsError.ZeroDirectionRay) => {
                         failed_count = failed_count + 1u32
                         failures.push(make_failure(
                             "ZeroDirectionRay",
@@ -349,7 +349,7 @@ pub fn evaluate_scenario(scenario: PlaytestScenario, snap: PlaytestSnapshot) -> 
                             "raycast failed: zero or non-finite ray direction",
                         ))
                     }
-                    .Some(vein_physics.PhysicsError.NegativeMaxDist) => {
+                    .Some(osteon.PhysicsError.NegativeMaxDist) => {
                         failed_count = failed_count + 1u32
                         failures.push(make_failure(
                             "NegativeMaxDist",
@@ -357,7 +357,7 @@ pub fn evaluate_scenario(scenario: PlaytestScenario, snap: PlaytestSnapshot) -> 
                             "raycast failed: negative or non-finite max_dist",
                         ))
                     }
-                    .Some(vein_physics.PhysicsError.InvalidCellSize) => {
+                    .Some(osteon.PhysicsError.InvalidCellSize) => {
                         failed_count = failed_count + 1u32
                         failures.push(make_failure(
                             "InvalidCellSize",

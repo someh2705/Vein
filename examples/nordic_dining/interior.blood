@@ -151,27 +151,39 @@ pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
     push_cone(mut prims, -0.34f32, 0.02f32, 0.845f32, 0.915f32, 0.078f32, 0.076f32, p.glossy_white, 1u32)
     push_cone(mut prims, -0.34f32, 0.02f32, 0.915f32, 0.985f32, 0.076f32, 0.042f32, p.glossy_white, 1u32)
     push_cone(mut prims, -0.34f32, 0.02f32, 0.985f32, 1.035f32, 0.042f32, 0.032f32, p.glossy_white, 1u32)
-    // Delicate thin botanical stems + slender leaf sprays
-    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.29f32, 1.44f32, 0.05f32, 0.0035f32, p.leaf_green)
-    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.40f32, 1.38f32, -0.04f32, 0.0035f32, p.leaf_green)
-    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.32f32, 1.32f32, -0.07f32, 0.0030f32, p.leaf_green)
-    for li in 0u32..14u32 {
-        let ang = li.to_f32() * 1.15f32
+    // Sculpted eucalyptus branches with layered botanical leaf blades
+    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.27f32, 1.46f32, 0.06f32, 0.0040f32, p.leaf_green)
+    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.42f32, 1.41f32, -0.05f32, 0.0040f32, p.leaf_green)
+    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.31f32, 1.35f32, -0.09f32, 0.0035f32, p.leaf_green)
+    for li in 0u32..24u32 {
+        let ang = li.to_f32() * 1.18f32
         let sc = std.f32.sin_cos(ang)
-        let ly = 1.06f32 + li.to_f32() * 0.026f32
-        let bx = -0.34f32 + sc.1 * 0.02f32
-        let bz = 0.02f32 + sc.0 * 0.02f32
-        push_cap(mut prims, bx, ly, bz, bx + sc.1 * 0.085f32, ly + 0.032f32, bz + sc.0 * 0.085f32, 0.0065f32, p.leaf_green)
+        let frac = li.to_f32() / 24.0f32
+        let ly = 1.04f32 + frac * 0.40f32
+        let bx = -0.34f32 + sc.1 * (0.018f32 + frac * 0.028f32)
+        let bz = 0.02f32 + sc.0 * (0.018f32 + frac * 0.028f32)
+        let reach = 0.065f32 + (1.0f32 - frac) * 0.045f32
+        let ex = bx + sc.1 * reach
+        let ey = ly + 0.022f32 - frac * 0.012f32
+        let ez = bz + sc.0 * reach
+        // Sleek slender botanical leaf blade angling gracefully upward
+        push_cap(mut prims, bx, ly, bz, ex, ey + 0.025f32, ez, 0.0042f32, p.leaf_green)
+        push_cap(mut prims, bx + sc.1 * (reach * 0.25f32), ly + 0.008f32, bz + sc.0 * (reach * 0.25f32), ex, ey + 0.028f32, ez, 0.0085f32, p.leaf_green)
     }
-    // Small white ceramic planter with delicate spider-plant arches
-    push_cone(mut prims, -0.57f32, -0.10f32, 0.796f32, 0.895f32, 0.058f32, 0.070f32, p.matte_white, 1u32)
-    for li in 0u32..10u32 {
-        let ang = li.to_f32() * 0.628f32
+    // Small white ceramic planter with potting soil and lush arching spider-plant fronds
+    push_cone(mut prims, -0.57f32, -0.10f32, 0.796f32, 0.895f32, 0.058f32, 0.072f32, p.matte_white, 1u32)
+    push_cyl(mut prims, -0.57f32, -0.10f32, 0.885f32, 0.898f32, 0.064f32, p.walnut)
+    for li in 0u32..16u32 {
+        let ang = li.to_f32() * 0.3927f32
         let sc = std.f32.sin_cos(ang)
-        let mx = -0.57f32 + sc.1 * 0.08f32
-        let mz = -0.10f32 + sc.0 * 0.08f32
-        push_cap(mut prims, -0.57f32, 0.89f32, -0.10f32, mx, 1.00f32, mz, 0.0045f32, p.leaf_green)
-        push_cap(mut prims, mx, 1.00f32, mz, -0.57f32 + sc.1 * 0.145f32, 0.96f32, -0.10f32 + sc.0 * 0.145f32, 0.0035f32, p.leaf_green)
+        let tier = (li % 2u32).to_f32()
+        let mid_r = 0.072f32 + tier * 0.022f32
+        let tip_r = 0.145f32 + tier * 0.030f32
+        let peak_y = 0.995f32 + tier * 0.035f32
+        let mx = -0.57f32 + sc.1 * mid_r
+        let mz = -0.10f32 + sc.0 * mid_r
+        push_cap(mut prims, -0.57f32, 0.892f32, -0.10f32, mx, peak_y, mz, 0.0095f32, p.leaf_green)
+        push_cap(mut prims, mx, peak_y, mz, -0.57f32 + sc.1 * tip_r, peak_y - 0.055f32, -0.10f32 + sc.0 * tip_r, 0.0070f32, p.leaf_green)
     }
     push_box(mut prims, -0.40f32, 0.78f32, 0.56f32, -0.08f32, 0.790f32, 0.82f32, p.paper_white)
 

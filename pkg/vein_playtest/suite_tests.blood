@@ -63,7 +63,7 @@ priv fn suite_must_kind(c: std.json.Cursor) -> std.json.Kind {
 }
 
 priv fn suite_make_passing_report(name: str, seed: u64, ticks_run: u64) -> PlaytestReport {
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     let scenario = PlaytestScenario.new(name, seed)
         .with_expect(.EntityCountAtLeast(1u64))
         .with_expect(.NoHierarchyCycles)
@@ -81,7 +81,7 @@ priv fn suite_make_passing_report(name: str, seed: u64, ticks_run: u64) -> Playt
 }
 
 priv fn suite_make_failing_report(name: str, seed: u64, ticks_run: u64) -> PlaytestReport {
-    let bodies = Vec.new<vein_physics.PhysicsBody>()
+    let bodies = Vec.new<osteon.PhysicsBody>()
     let scenario = PlaytestScenario.new(name, seed)
         .with_expect(.UiAuditClean)
     let snap = PlaytestSnapshot {
