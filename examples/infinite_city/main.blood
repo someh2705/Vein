@@ -551,6 +551,8 @@ priv fn spawn_human_mesh(
     let raz = z - rz * 0.34f32 + dz * swing * 0.85f32
     let _ = render.spawn_box(mut rw, vein_math.Vec3.new(rax - 0.08f32, base_y + 0.86f32, raz - 0.08f32), vein_math.Vec3.new(rax + 0.08f32, base_y + 1.50f32, raz + 0.08f32), m_jacket)
 
+    // White shoulder band separates the avatar from vehicles of the same peer.
+    let _ = render.spawn_box(mut rw, vein_math.vec3(x - 0.27f32, 1.47f32, z - 0.22f32), vein_math.vec3(x + 0.27f32, 1.55f32, z + 0.22f32), m_skin)
     // Head + hair cap
     let _ = render.spawn_box(mut rw, vein_math.Vec3.new(x - 0.19f32, base_y + 1.58f32, z - 0.19f32), vein_math.Vec3.new(x + 0.19f32, base_y + 1.98f32, z + 0.19f32), m_skin)
     let _ = render.spawn_box(mut rw, vein_math.Vec3.new(x - 0.20f32, base_y + 1.92f32, z - 0.20f32), vein_math.Vec3.new(x + 0.20f32, base_y + 2.06f32, z + 0.20f32), m_hair)
@@ -660,7 +662,7 @@ priv fn build_city_scene(
                 },
                 .PlotLow | .PlotMid | .PlotHigh => {
                     let mat_b = match cell.tile { .PlotHigh => m_high, .PlotMid => m_mid, _ => m_low }
-                    let pad = 0.25f32
+                    let pad = 0.25f32 + cell.variant.to_f32() * 0.17f32
                     let _ = render.spawn_box(mut render_world, vein_math.Vec3.new(x0 + pad, 0.0f32, z0 + pad), vein_math.Vec3.new(x1 - pad, cell.height, z1 - pad), mat_b)
                 },
             }
@@ -698,106 +700,6 @@ priv fn build_city_scene(
     render.compile_rt_scene(render_world)
 }
 
-/// Draws compact live in-engine HUD overlays directly into the RGB8 framebuffer:
-///   - Top-Left: Network RTT (with color-coded latency bar), Peer 1-4 status, Chunks/Unloaded/Handoffs
-///   - Top-Right: Live WASD + SHIFT keycaps synced to Player 1's actual HumanPlayer input state
-///   - Split-Screen camera badges when `split_mode == true`
-priv fn draw_live_hud(
-    mut rgb: Vec<u8>,
-    w: u32,
-    h: u32,
-    p1: HumanPlayer,
-    clock: ScenarioClock,
-    streaming: vein_ecs.StreamingState,
-    cap: capillary.CapillaryState,
-    split_mode: bool,
-    right_is_p3: bool,
-    show_wasd: bool,
-) {
-    // 1. Top-Left Network & Capillary Telemetry Card
-    ichor.hud_fill_rect_alpha(mut rgb, w, h, 16u32, 14u32, 376u32, 86u32, 10u8, 15u8, 24u8, 212u8)
-    let rtt = clock.current_rtt_ms
-    let (rr, rg, rb) = if rtt >= 120u32 {
-        (248u8, 113u8, 113u8)
-    } else if rtt >= 60u32 {
-        (251u8, 191u8, 36u8)
-    } else {
-        (52u8, 211u8, 153u8)
-    }
-    ichor.hud_stroke_rect(mut rgb, w, h, 16u32, 14u32, 376u32, 86u32, rr, rg, rb)
-    ichor.hud_draw_text(mut rgb, w, h, 26u32, 22u32, 2u32, "RTT ${rtt}MS", rr, rg, rb)
-    ichor.hud_draw_bar(mut rgb, w, h, 162u32, 24u32, 218u32, 12u32, rtt.to_f32() / 200.0f32, rr, rg, rb)
-
-    // Peer 1-4 live status indicators
-    ichor.hud_draw_text(mut rgb, w, h, 26u32, 46u32, 2u32, "P1:ON", 248u8, 113u8, 113u8)
-    if clock.peer2_crashed {
-        ichor.hud_draw_text(mut rgb, w, h, 104u32, 46u32, 2u32, "P2:OFF", 239u8, 68u8, 68u8)
-    } else {
-        ichor.hud_draw_text(mut rgb, w, h, 104u32, 46u32, 2u32, "P2:ON", 56u8, 189u8, 248u8)
-    }
-    ichor.hud_draw_text(mut rgb, w, h, 194u32, 46u32, 2u32, "P3:ON", 250u8, 204u8, 21u8)
-    ichor.hud_draw_text(mut rgb, w, h, 272u32, 46u32, 2u32, "P4:ON", 52u8, 211u8, 153u8)
-
-    // Live Streaming & Handoff counters
-    let loaded = streaming.world.chunks.len()
-    let unloaded = streaming.totals.unloaded
-    let ho = cap.handoffs_completed
-    ichor.hud_draw_text(mut rgb, w, h, 26u32, 72u32, 2u32, "CHK:${loaded} UNL:${unloaded} HO:${ho}", 226u8, 232u8, 240u8)
-
-    // 2. Top-Right Live WASD + SHIFT Keycaps (synced to Player 1's actual input!)
-    if show_wasd {
-        let bx = w - 210u32
-        let by = 14u32
-        ichor.hud_fill_rect_alpha(mut rgb, w, h, bx, by, 194u32, 92u32, 10u8, 15u8, 24u8, 210u8)
-        ichor.hud_stroke_rect(mut rgb, w, h, bx, by, 194u32, 92u32, 71u8, 85u8, 105u8)
-        draw_keycap(mut rgb, w, h, bx + 52u32, by + 10u32, 32u32, 28u32, "W", p1.key_w)
-        draw_keycap(mut rgb, w, h, bx + 14u32, by + 44u32, 32u32, 28u32, "A", p1.key_a)
-        draw_keycap(mut rgb, w, h, bx + 52u32, by + 44u32, 32u32, 28u32, "S", p1.key_s)
-        draw_keycap(mut rgb, w, h, bx + 90u32, by + 44u32, 32u32, 28u32, "D", p1.key_d)
-        draw_keycap(mut rgb, w, h, bx + 130u32, by + 44u32, 54u32, 28u32, "RUN", p1.key_shift)
-    }
-
-    // 3. Split-Screen Viewport Badges
-    if split_mode {
-        let mid = w / 2u32
-        ichor.hud_fill_rect_alpha(mut rgb, w, h, 16u32, 108u32, 244u32, 28u32, 15u8, 23u8, 42u8, 215u8)
-        ichor.hud_stroke_rect(mut rgb, w, h, 16u32, 108u32, 244u32, 28u32, 248u8, 113u8, 113u8)
-        ichor.hud_draw_text(mut rgb, w, h, 26u32, 115u32, 2u32, "PEER 1 - PLAYER 1", 248u8, 113u8, 113u8)
-
-        if right_is_p3 {
-            ichor.hud_fill_rect_alpha(mut rgb, w, h, mid + 16u32, 108u32, 344u32, 28u32, 42u8, 15u8, 18u8, 225u8)
-            ichor.hud_stroke_rect(mut rgb, w, h, mid + 16u32, 108u32, 344u32, 28u32, 250u8, 204u8, 21u8)
-            ichor.hud_draw_text(mut rgb, w, h, mid + 26u32, 115u32, 2u32, "P2 DOWN > PEER 3 LIVE", 250u8, 204u8, 21u8)
-        } else {
-            ichor.hud_fill_rect_alpha(mut rgb, w, h, mid + 16u32, 108u32, 244u32, 28u32, 15u8, 23u8, 42u8, 215u8)
-            ichor.hud_stroke_rect(mut rgb, w, h, mid + 16u32, 108u32, 244u32, 28u32, 56u8, 189u8, 248u8)
-            ichor.hud_draw_text(mut rgb, w, h, mid + 26u32, 115u32, 2u32, "PEER 2 - PLAYER 2", 56u8, 189u8, 248u8)
-        }
-    }
-}
-
-priv fn draw_keycap(
-    mut rgb: Vec<u8>,
-    img_w: u32,
-    img_h: u32,
-    x: u32,
-    y: u32,
-    kw: u32,
-    kh: u32,
-    label: str,
-    pressed: bool,
-) {
-    if pressed {
-        ichor.hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y, kw, kh, 56u8, 189u8, 248u8, 240u8)
-        ichor.hud_stroke_rect(mut rgb, img_w, img_h, x, y, kw, kh, 224u8, 242u8, 254u8)
-        ichor.hud_draw_text(mut rgb, img_w, img_h, x + 8u32, y + 7u32, 2u32, label, 10u8, 15u8, 24u8)
-    } else {
-        ichor.hud_fill_rect_alpha(mut rgb, img_w, img_h, x, y, kw, kh, 30u8, 41u8, 59u8, 200u8)
-        ichor.hud_stroke_rect(mut rgb, img_w, img_h, x, y, kw, kh, 100u8, 116u8, 139u8)
-        ichor.hud_draw_text(mut rgb, img_w, img_h, x + 8u32, y + 7u32, 2u32, label, 148u8, 163u8, 184u8)
-    }
-}
-
 /// Renders a single high-quality sunlit overview frame (used for 4K hero & unit tests).
 pub fn render_city_frame(
     grid: CityGrid,
@@ -818,12 +720,9 @@ pub fn render_city_frame(
             f1z = h0.z + h0.dir_z * h0.speed * sub_dt
         }
     }
-    let cam = ichor.Camera3D.new(
-        vein_math.Vec3.new(f1x - 16.0f32, 12.0f32, f1z + 20.0f32),
-        vein_math.Vec3.new(f1x + 6.0f32, 1.8f32, f1z + 2.0f32),
-        width.to_f32(),
-        height.to_f32(),
-    )
+    let players = fleet.humans.values_view()
+    if players.is_empty() { return .None }
+    let cam = follow_camera(grid, players[0], follow_heading(vein_math.Vec3.zero(), players[0]), width, height, 0.0f32)
     let .Some(sc) = build_city_scene(grid, fleet, streaming, cap, sub_dt, f1x, f1z, f1x, f1z, 22500.0f32, cam) else {
         return .None
     }
@@ -850,14 +749,14 @@ pub fn run_infinite_city(
         .run_headless(ticks, 20u32)
 }
 
-/// Streams a 128-second (2m 08s) HD (`1280x720`) 30fps raw RGB24 video directly to stdout for `ffmpeg`,
-/// featuring 6 slow-paced educational parts, multiple camera angles, true 50/50 split-screen views,
-/// articulated human players with live WASD keycaps, and live RTT / Peer / Streaming telemetry HUD.
+/// Each frame has a newline-terminated telemetry record followed by RGB24.
 pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     let grid = CityGrid.default()
     let chunk_world_size = grid.chunk_tiles.to_f32() * grid.tile_size
-    let w = 960u32
-    let h = 540u32
+    let w = 640u32
+    let h = 360u32
+    let heading = vein_math.Vec3.zero()
+    let second = vein_math.Vec3.zero()
     let cfg = ichor.OutdoorSunConfig.daylight_fast(w, h)
 
     let _ = vein_app.Engine.new(City { grid, fleet: Fleet.new(), clock: ScenarioClock.six_part_showcase() })
@@ -865,85 +764,23 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
         .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 128u64)))
         .install(traffic)
         .run_with(vein_app.Runner.headless(end_tick, 20u32)) { ctx =>
-            if ctx.frame.index < start_tick { return }
             if ctx.streaming is .Some(st) && ctx.capillary is .Some(cap) {
                 let fi = ctx.frame.index
-                let hv = ctx.state.fleet.humans.values_view()
-                let default_h = HumanPlayer { peer_id: 1u64, x: 0.0f32, z: 0.0f32, dir_x: 1.0f32, dir_z: 0.0f32, speed: 0.0f32, walk_phase: 0.0f32, key_w: false, key_a: false, key_s: false, key_d: false, key_shift: false }
-                let p1 = if hv.len() > 0u64 { hv[0] } else { default_h }
-                let p2 = if hv.len() > 1u64 { hv[1] } else { p1 }
-                let p3 = if hv.len() > 2u64 { hv[2] } else { p1 }
-
-                // Determine camera layout per educational part:
-                //   Part 1 (   0..440): Close 3rd-person follow cam on Player 1 + WASD
-                //   Part 2 ( 440..920): 50/50 Split-Screen (Player 1 Left | Player 2 Right)
-                //   Part 3 ( 920..1360): High Sweeping Aerial Streaming Horizon Cam
-                //   Part 4 (1360..1800): Low Street-Level Action Cam + Latency Spike (24ms->185ms)
-                //   Part 5 (1800..2200): Split-Screen Peer 2 Crash (tick 1860) -> Peer 3 Takeover
-                //   Part 6 (2200..2560): Peer 2 Reconnect Split-Screen -> Cinematic Pull-Back
+                let grid_now = ctx.state.grid
+                let players = ctx.state.fleet.humans.values_view()
+                let p1 = players[0]
                 let split_mode = (fi >= 440u64 && fi < 920u64) || (fi >= 1800u64 && fi < 2400u64)
-                let right_is_p3 = fi >= 1860u64 && fi < 2240u64
-                let show_wasd = fi < 920u64 || (fi >= 1360u64 && fi < 1800u64)
-
-                let right_h = if right_is_p3 { p3 } else { p2 }
-
-                let (cam_l, cam_r) = if split_mode {
-                    let cl = ichor.Camera3D.new(
-                        vein_math.Vec3.new(p1.x - 16.0f32, 13.5f32, p1.z + 18.0f32),
-                        vein_math.Vec3.new(p1.x + p1.dir_x * 4.0f32, 1.5f32, p1.z + p1.dir_z * 4.0f32),
-                        (w / 2u32).to_f32(),
-                        h.to_f32(),
-                    )
-                    let cr = ichor.Camera3D.new(
-                        vein_math.Vec3.new(right_h.x - 16.0f32, 13.5f32, right_h.z + 18.0f32),
-                        vein_math.Vec3.new(right_h.x + right_h.dir_x * 4.0f32, 1.5f32, right_h.z + right_h.dir_z * 4.0f32),
-                        (w / 2u32).to_f32(),
-                        h.to_f32(),
-                    )
-                    (cl, cr)
-                } else if fi < 440u64 {
-                    // Part 1: Close 3rd-person follow cam on human Player 1
-                    let orbit = std.f32.sin(fi.to_f32() * 0.008f32) * 5.0f32
-                    let c = ichor.Camera3D.new(
-                        vein_math.Vec3.new(p1.x - 15.0f32 + orbit, 10.5f32, p1.z + 15.0f32),
-                        vein_math.Vec3.new(p1.x + p1.dir_x * 3.5f32, 1.4f32, p1.z + p1.dir_z * 3.5f32),
-                        w.to_f32(),
-                        h.to_f32(),
-                    )
-                    (c, c)
-                } else if fi < 1360u64 {
-                    // Part 3: Sweeping high aerial overview revealing streaming horizon
+                let right_h = if ctx.state.clock.peer2_crashed { players[2] } else { players[1] }
+                heading = follow_heading(heading, p1)
+                second = follow_heading(second, right_h)
+                if fi < start_tick { return }
+                let lift = if fi >= 920u64 && fi < 1360u64 {
                     let u = (fi - 920u64).to_f32() / 440.0f32
-                    let lift = std.f32.sin(u * std.f32.PI)
-                    let c = ichor.Camera3D.new(
-                        vein_math.Vec3.new(p1.x - 34.0f32 - lift * 22.0f32, 32.0f32 + lift * 28.0f32, p1.z + 36.0f32 + lift * 20.0f32),
-                        vein_math.Vec3.new(p1.x + 12.0f32, 2.0f32, p1.z + 4.0f32),
-                        w.to_f32(),
-                        h.to_f32(),
-                    )
-                    (c, c)
-                } else if fi < 1800u64 {
-                    // Part 4: Low dynamic street-level angle for latency spike demo
-                    let c = ichor.Camera3D.new(
-                        vein_math.Vec3.new(p1.x - 13.0f32, 6.8f32, p1.z + 14.0f32),
-                        vein_math.Vec3.new(p1.x + p1.dir_x * 6.0f32, 1.6f32, p1.z + p1.dir_z * 6.0f32),
-                        w.to_f32(),
-                        h.to_f32(),
-                    )
-                    (c, c)
-                } else {
-                    // Part 6 finale: cinematic pull-back over the 4-peer city
-                    let u = (fi - 2400u64).to_f32() / 160.0f32
-                    let c = ichor.Camera3D.new(
-                        vein_math.Vec3.new(p1.x - 24.0f32 - u * 20.0f32, 18.0f32 + u * 22.0f32, p1.z + 26.0f32 + u * 18.0f32),
-                        vein_math.Vec3.new(p1.x + 6.0f32, 2.0f32, p1.z + 2.0f32),
-                        w.to_f32(),
-                        h.to_f32(),
-                    )
-                    (c, c)
-                }
-
-                let cull_r2 = if fi >= 920u64 && fi < 1360u64 { 16000.0f32 } else { 8500.0f32 }
+                    29.0f32 * std.f32.sin(u * std.f32.PI)
+                } else { 0.0f32 }
+                let cam_l = follow_camera(grid_now, p1, heading, if split_mode { w / 2u32 } else { w }, h, lift)
+                let cam_r = follow_camera(grid_now, right_h, second, w / 2u32, h, 0.0f32)
+                let cull_r2 = 4900.0f32
                 let f2x = if split_mode { right_h.x } else { p1.x }
                 let f2z = if split_mode { right_h.z } else { p1.z }
 
@@ -955,7 +792,10 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
                         ichor.render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), cam_l, cfg, 0u32)
                     }
                     let rgb = move img.rgb
-                    draw_live_hud(mut rgb, w, h, p1, ctx.state.clock, st, cap, split_mode, right_is_p3, show_wasd)
+                    let right = if split_mode { right_h.peer_id } else { 0u64 }
+                    let line = "${fi} ${ctx.state.clock.current_rtt_ms} ${cap.authority.peers.len()} ${st.world.chunks.len()} ${st.totals.unloaded} ${cap.handoffs_completed} ${cap.deltas_replicated} ${right} ${p1.key_w} ${p1.key_a} ${p1.key_s} ${p1.key_d} ${p1.key_shift}\n"
+                    let meta = std.bytes.of_str(line)
+                    let _ = try { std.sys.Stdio.write_out(meta.view_of())?; true } catch { std.sys.IoError { .. } => false }
                     let _ = try { std.sys.Stdio.write_out_or_broken_pipe(rgb.view_of())? } catch { std.sys.IoError { .. } => false }
                 }
             }
@@ -964,18 +804,8 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let half1 = try { std.sys.Fs.exists("/tmp/vein_city_half1.flag")? } catch { std.sys.IoError { .. } => false }
-        if half1 {
-            stream_capillary_showcase_video(0u64, 1280u64)
-            return
-        }
-        let half2 = try { std.sys.Fs.exists("/tmp/vein_city_half2.flag")? } catch { std.sys.IoError { .. } => false }
-        if half2 {
-            stream_capillary_showcase_video(1280u64, 2560u64)
-            return
-        }
-        let video_hd = try { std.sys.Fs.exists("/tmp/vein_infinite_city_hd60.flag")? } catch { std.sys.IoError { .. } => false }
-        if video_hd {
+        let capture = try { std.sys.Fs.exists("/tmp/vein_city_capture.flag")? } catch { std.sys.IoError { .. } => false }
+        if capture {
             stream_capillary_showcase_video(0u64, 2560u64)
             return
         }

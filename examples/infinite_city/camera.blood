@@ -1,0 +1,24 @@
+namespace infinite_city
+
+/// Keep the player in the lower center. Pull in before the boom enters a lot.
+priv fn follow_camera(
+    grid: CityGrid, player: HumanPlayer, heading: vein_math.Vec3,
+    w: u32, h: u32, lift: f32,
+) -> ichor.Camera3D {
+    let distance = 0.0f32
+    for i in 1u32..21u32 {
+        let d = i.to_f32() * 0.25f32
+        if !clear_footprint(grid, player.x - heading.x * d, player.z - heading.z * d, 0.24f32) { break }
+        distance = d
+    }
+    let height = 3.3f32 + (5.0f32 - distance) * 0.54f32 + lift
+    let eye = vein_math.vec3(player.x - heading.x * distance, height, player.z - heading.z * distance)
+    let lead = 1.1f32 + lift * 0.18f32
+    let target = vein_math.vec3(player.x + heading.x * lead, 1.35f32, player.z + heading.z * lead)
+    ichor.Camera3D.new(eye, target, w.to_f32(), h.to_f32())
+}
+
+priv fn follow_heading(previous: vein_math.Vec3, player: HumanPlayer) -> vein_math.Vec3 {
+    let next = vein_math.vec3(player.dir_x, 0.0f32, player.dir_z)
+    previous.mul_scalar(0.78f32).add(next.mul_scalar(0.22f32)).normalize_or_zero()
+}
