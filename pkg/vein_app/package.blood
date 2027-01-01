@@ -10,5 +10,6 @@ Package {
         Dep { name: "vein_scene" }
         Dep { name: "osteon" }
         Dep { name: "ichor" }
+        Dep { name: "capillary" }
     ]
 }

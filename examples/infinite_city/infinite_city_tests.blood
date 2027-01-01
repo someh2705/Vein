@@ -1,27 +1,25 @@
 namespace infinite_city
 
-test "infinite_city runs 4-peer Distributed Authority driving with 20Hz->2Hz Tick-LOD and auto-unload" {
+test "infinite_city runs 4-peer Capillary driving with Engine-managed Streaming Tick-LOD and auto-unload" {
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
-        let spec = CitySpec {
-            ticks: 140u64,
-            render_enabled: false,
-            ..CitySpec.flagship()
-        }
-        let done = run_infinite_city(spec)
+        let done = run_infinite_city(CityGrid.default(), 140u64)
 
-        // Multi-World: main + 4 peer worlds = 5 worlds.
         assert done.worlds.world_count() == 5u64
-        // 4 connected Distributed Authority peers.
-        assert done.state.net.peers.len() == 4u64
-        // Distance-scaled Tick-LOD executed across all 4 frequency bands (20Hz, 10Hz, 5Hz, 2Hz).
-        assert done.state.total_full_20hz > 0u64
-        assert done.state.total_half_10hz > 0u64
-        assert done.state.total_quarter_5hz > 0u64
-        assert done.state.total_dormant_2hz > 0u64
-        // As the 4 cars drove across the infinite city for 6 seconds, distant chunks auto-unloaded!
-        assert done.state.total_chunks_spawned > 0u64
-        assert done.state.total_chunks_unloaded > 0u64
-        // Authority deltas replicated for owned cars.
-        assert done.state.deltas_replicated > 0u64
+        if done.streaming is .Some(st) {
+            assert st.totals.full_20hz > 0u64
+            assert st.totals.half_10hz > 0u64
+            assert st.totals.quarter_5hz > 0u64
+            assert st.totals.dormant_2hz > 0u64
+            assert st.totals.spawned > 0u64
+            assert st.totals.unloaded > 0u64
+        } else {
+            assert false
+        }
+        if done.capillary is .Some(cap) {
+            assert cap.authority.peers.len() == 4u64
+            assert cap.deltas_replicated > 0u64
+        } else {
+            assert false
+        }
     }
 }

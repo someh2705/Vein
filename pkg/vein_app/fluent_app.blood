@@ -40,6 +40,8 @@ pub enum EnginePlugin {
     Render2D(ichor.Render2DState),
     Render3D(ichor.Render3DState),
     PathTrace3D(ichor.PathTrace3DState),
+    Streaming(vein_ecs.StreamingState),
+    Capillary(capillary.CapillaryState),
 }
 
 /// Cumulative per-stage timing metrics captured automatically by `Engine<S>`.
@@ -54,8 +56,9 @@ pub struct EngineTimings {
 ///
 /// Owns both the primary `vein_ecs.World` and a Multi-World `vein_ecs.WorldRegistry`
 /// (supporting concurrent peers, shards, and isolated sub-worlds) alongside user
-/// state `S`, optional engine-managed physics (`Osteon`) and rendering (`Ichor`)
-/// states, plus `Time`, `Frame`, `Control`, and `EngineTimings`.
+/// state `S`, optional engine-managed physics (`Osteon`), rendering (`Ichor`),
+/// spatial streaming (`vein_ecs.StreamingState`), and distributed multiplayer (`Capillary`),
+/// plus `Time`, `Frame`, `Control`, and `EngineTimings`.
 pub struct Ctx<S> {
     pub world: vein_ecs.World,
     pub worlds: vein_ecs.WorldRegistry,
@@ -65,6 +68,8 @@ pub struct Ctx<S> {
     pub render_2d: Option<ichor.Render2DState>,
     pub render_3d: Option<ichor.Render3DState>,
     pub pathtrace_3d: Option<ichor.PathTrace3DState>,
+    pub streaming: Option<vein_ecs.StreamingState>,
+    pub capillary: Option<capillary.CapillaryState>,
     pub time: Time,
     pub frame: Frame,
     pub control: Control,
@@ -120,6 +125,8 @@ pub fn Engine.new<S>(move state: S) -> Engine<S> {
             render_2d: .None,
             render_3d: .None,
             pathtrace_3d: .None,
+            streaming: .None,
+            capillary: .None,
             time: Time.new(),
             frame: Frame { index: 0u64, is_last: false },
             control: Control { exit_requested: false },
@@ -138,7 +145,7 @@ pub fn Engine.empty() -> Engine<EmptyState> {
     Engine.new(EmptyState {})
 }
 
-/// Attaches a single built-in engine plugin (`Physics2D`, `Physics3D`, `Render2D`, `Render3D`, `PathTrace3D`).
+/// Attaches a single built-in engine plugin (`Physics2D`, `Physics3D`, `Render2D`, `Render3D`, `PathTrace3D`, `Streaming`, `Capillary`).
 pub fn Engine.add_plugin<S>(move e: Engine<S>, move plugin: EnginePlugin) -> Engine<S> {
     match move plugin {
         .Physics2D(p2) => { e.ctx.physics_2d = .Some(move p2) },
@@ -146,6 +153,8 @@ pub fn Engine.add_plugin<S>(move e: Engine<S>, move plugin: EnginePlugin) -> Eng
         .Render2D(r2) => { e.ctx.render_2d = .Some(move r2) },
         .Render3D(r3) => { e.ctx.render_3d = .Some(move r3) },
         .PathTrace3D(pt) => { e.ctx.pathtrace_3d = .Some(move pt) },
+        .Streaming(st) => { e.ctx.streaming = .Some(move st) },
+        .Capillary(cap) => { e.ctx.capillary = .Some(move cap) },
     }
     e
 }
@@ -322,6 +331,13 @@ priv fn step_engine_fixed<S>(mut ctx: Ctx<S>, fixed: [SystemEntry<S>]) needs { s
             ctx.physics_3d = .Some(move p3)
         },
         .None => { ctx.physics_3d = .None },
+    }
+    match move ctx.streaming {
+        .Some(st) => {
+            st.step(mut ctx.world)
+            ctx.streaming = .Some(move st)
+        },
+        .None => { ctx.streaming = .None },
     }
     let t1 = std.sys.Clock.now()
     if t1 >= t0 { ctx.timings.fixed_ns = ctx.timings.fixed_ns + (t1 - t0) }

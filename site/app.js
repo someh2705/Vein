@@ -80,12 +80,13 @@
     {
       label: "Capillary City",
       file: "examples/infinite_city/main.blood",
-      desc: "Four-player distributed authority, distance-scaled streaming, and automatic chunk unloading.",
-      code: `vein_app.Engine.new(move state)
-    .add_system(.Startup, setup_city_session)
-    .add_systems(.FixedUpdate, [drive_vehicles_system, stream_city_chunks_system])
-    .add_system_if(.Update, vein_app.on_last_frame, render_city_snapshot)
-    .run_headless(spec.ticks, 20u32)`,
+      desc: "Engine-managed Streaming & Capillary plugins with tiny, separated ECS components and resources.",
+      code: `vein_app.Engine.new((grid, Fleet.new()))
+    .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
+    .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 64u64)))
+    .add_system(.Startup, spawn_fleet)
+    .add_systems(.FixedUpdate, [drive_vehicles, handoff_and_replicate])
+    .run_headless(ticks, 20u32)`,
     },
     {
       label: "3D Walkthrough",

@@ -252,3 +252,26 @@ pub fn assign_chunk_authority_peer(
     }
     best_peer
 }
+
+/// Engine-managed Capillary Distributed Authority & Replication Layer plugin state (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct CapillaryState {
+    pub authority: DistributedAuthorityWorld,
+    pub replication: ReplicationLayer,
+    pub handoffs_completed: u64,
+    pub deltas_replicated: u64,
+}
+
+/// Creates a `CapillaryState` ready for `vein_app.Engine.add_plugin(.Capillary(...))`.
+pub fn CapillaryState.new(
+    local_peer: u64,
+    deadband_eps: f32,
+    max_deltas_per_tick: u64,
+) -> CapillaryState {
+    CapillaryState {
+        authority: DistributedAuthorityWorld.new(local_peer),
+        replication: ReplicationLayer.new(deadband_eps, max_deltas_per_tick),
+        handoffs_completed: 0u64,
+        deltas_replicated: 0u64,
+    }
+}

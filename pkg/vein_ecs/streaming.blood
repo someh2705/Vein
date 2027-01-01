@@ -319,3 +319,49 @@ pub fn streaming_tick_lod_system(
         ticked_dormant_2hz: dormant_cnt,
     }
 }
+
+/// Cumulative streaming & Tick-LOD telemetry maintained automatically by `StreamingState`.
+@derive(Copy, Show)
+pub struct StreamingTotals {
+    pub spawned: u64,
+    pub unloaded: u64,
+    pub full_20hz: u64,
+    pub half_10hz: u64,
+    pub quarter_5hz: u64,
+    pub dormant_2hz: u64,
+}
+
+/// Engine-managed spatial chunk streaming & Tick-LOD plugin state (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct StreamingState {
+    pub world: StreamingWorld,
+    pub cfg: StreamingLodConfig,
+    pub totals: StreamingTotals,
+}
+
+/// Creates a 20 Hz `StreamingState` for `Engine.add_plugin(.Streaming(...))`.
+pub fn StreamingState.default_20hz(chunk_size: f32) -> StreamingState {
+    StreamingState {
+        world: StreamingWorld.new(),
+        cfg: StreamingLodConfig.default_20hz(chunk_size),
+        totals: StreamingTotals {
+            spawned: 0u64,
+            unloaded: 0u64,
+            full_20hz: 0u64,
+            half_10hz: 0u64,
+            quarter_5hz: 0u64,
+            dormant_2hz: 0u64,
+        },
+    }
+}
+
+/// Engine-scheduled step: runs `streaming_tick_lod_system` and accumulates `totals`.
+pub fn StreamingState.step(mut st: StreamingState, mut ecs_world: World) {
+    let r = streaming_tick_lod_system(mut ecs_world, mut st.world, st.cfg)
+    st.totals.spawned = st.totals.spawned + r.spawned_this_tick
+    st.totals.unloaded = st.totals.unloaded + r.unloaded_this_tick
+    st.totals.full_20hz = st.totals.full_20hz + r.ticked_full_20hz
+    st.totals.half_10hz = st.totals.half_10hz + r.ticked_half_10hz
+    st.totals.quarter_5hz = st.totals.quarter_5hz + r.ticked_quarter_5hz
+    st.totals.dormant_2hz = st.totals.dormant_2hz + r.ticked_dormant_2hz
+}

@@ -4,6 +4,17 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [8.1.0] — 2027-01-01
+
+### Refactor — True Separation-of-Concerns ECS (Zero `*State` God-Structs, Engine-Managed Streaming & Capillary Plugins)
+- **Promoted `Streaming` & `Capillary` to First-Class `EnginePlugin`s (`pkg/vein_app/fluent_app.blood`, `pkg/vein_ecs/streaming.blood`, `pkg/capillary/dynamic_mesh.blood`):**
+  - Added `vein_ecs.StreamingState` (automatically stepped by `Engine` in `FixedUpdate` with cumulative Tick-LOD totals) and `capillary.CapillaryState` (`DistributedAuthorityWorld` + `ReplicationLayer`) as built-in `EnginePlugin` variants.
+- **Eliminated God-Structs & `*Spec` Blobs in Examples:**
+  - Deleted `CityState` (18-field god-struct) and `CitySpec` from `examples/infinite_city/main.blood`, replacing them with small single-responsibility ECS Components (`Vehicle`, `PlayerLink`) and Resources (`CityGrid`, `Fleet`) + Engine-managed `.Streaming` and `.Capillary` plugins.
+  - Deleted `CascadeState` from `examples/coin_cascade/main.blood` and `GlassRoomQmcState` from `examples/glass_room/main.blood`, passing separated SoC resources directly to `vein_app.Engine.new(...)`.
+
+---
+
 ## [8.0.0] — 2027-01-01
 
 ### Feature — **Capillary** Distributed Authority & Dynamic Server Meshing Engine + Interactive Showcase
