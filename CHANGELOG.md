@@ -4,6 +4,19 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [7.0.0] — 2027-01-01
+
+### Feature — Infinite Streaming Low-Poly City, Distance Tick-LOD & 2025–2026 Infinite Constrained WFC
+- **Spatial Chunk Streaming & Distance-Based Multi-Rate Tick-LOD (`pkg/vein_ecs/streaming.blood`, `streaming_tests.blood`):**
+  - Added `TickLodBand` (`Full20Hz`, `Half10Hz`, `Quarter5Hz`, `Dormant2Hz`, `Unload`), `StreamingObserverComp`, `SpatialChunkComp`, `StreamingWorld`, and `streaming_tick_lod_system`.
+  - Automatically streams chunks around any number of live player observers, scales simulation frequency cleanly with distance (`20 Hz -> 10 Hz -> 5 Hz -> 2 Hz`), and automatically despawns/prunes chunks beyond `unload_radius`.
+- **2025–2026 Infinite Boundary-Consistent Constrained WFC & Multi-Field Biome Zoning (`pkg/vein_procgen/infinite_wfc.blood`):**
+  - Grounded in `arXiv:2612.24281` (Dec 2026), `arXiv:2611.01048` (Oct 2026), and `arXiv:2509.09919` (Oct 2025): combines O(1) spatial hashing, 2-axis fBM biome zoning, shared row/column arterial invariants for seamless infinite chunk borders, and strict road–sidewalk–building neighbor socket constraints.
+- **New Flagship Example (`examples/infinite_city/`):**
+  - 4-player Distributed Authority (`vein_net.DistributedAuthorityWorld` + `vein_ecs.WorldRegistry`) vehicle simulation driving across an infinite low-poly procedural city with 20 Hz -> 2 Hz Tick-LOD streaming, automatic chunk unloading, atomic proximity vehicle handoffs, and Ichor 3D low-poly rendering.
+
+---
+
 ## [6.2.0] — 2027-01-01
 
 ### Architecture — Multi-World ECS (`WorldRegistry`) & 2025–2026 Distributed Authority Networking

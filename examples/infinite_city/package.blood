@@ -1,0 +1,18 @@
+/// infinite_city: Infinite low-poly procedural city (noise + constrained WFC + biomes),
+/// distance-scaled 20Hz->10Hz->5Hz->2Hz streaming with auto-unload, and 4-player
+/// Distributed Authority vehicle simulation.
+Package {
+    name: "infinite_city"
+    version: "1.0.0"
+    src: "."
+    entry: "infinite_city.main"
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vein_procgen" }
+        Dep { name: "vein_net" }
+        Dep { name: "ichor" }
+    ]
+}

@@ -1,0 +1,321 @@
+namespace vein_ecs
+
+// ---------------------------------------------------------------------------
+// Spatial Chunk Streaming & Distance-Based Multi-Rate Tick-LOD (`vein_ecs`).
+//
+// Grounded in 2025-2026 large-scale ECS streaming & server tick-rate scaling:
+//   - Near any live `StreamingObserverComp` (player/peer): full 20 Hz tick (`divisor = 1`).
+//   - Mid distance: 10 Hz (`divisor = 2`) -> 5 Hz (`divisor = 4`) -> 2 Hz (`divisor = 10`).
+//   - Beyond `unload_radius`: automatically despawned from `World` and pruned.
+// ---------------------------------------------------------------------------
+
+/// Distance-based simulation frequency band for streamed chunks and entities.
+@derive(Copy, Eq, Show)
+pub enum TickLodBand {
+    /// Full server tick rate (e.g. 20 Hz, `divisor = 1`).
+    Full20Hz,
+    /// Half rate (e.g. 10 Hz, `divisor = 2`).
+    Half10Hz,
+    /// Quarter rate (e.g. 5 Hz, `divisor = 4`).
+    Quarter5Hz,
+    /// Dormant background rate (e.g. 2 Hz, `divisor = 10`).
+    Dormant2Hz,
+    /// Beyond streaming horizon — eligible for automatic unload/despawn.
+    Unload,
+}
+
+/// Returns the tick divisor for `band` relative to a 20 Hz base server tick.
+pub fn tick_lod_divisor(band: TickLodBand) -> u32 {
+    match band {
+        .Full20Hz => 1u32,
+        .Half10Hz => 2u32,
+        .Quarter5Hz => 4u32,
+        .Dormant2Hz => 10u32,
+        .Unload => 0u32,
+    }
+}
+
+/// Configuration for distance-based streaming and multi-rate tick scaling.
+@derive(Copy, Show)
+pub struct StreamingLodConfig {
+    pub base_hz: u32,
+    pub chunk_size: f32,
+    pub full_radius: f32,
+    pub half_radius: f32,
+    pub quarter_radius: f32,
+    pub dormant_radius: f32,
+    pub unload_radius: f32,
+}
+
+/// Default 20 Hz server streaming configuration.
+pub fn StreamingLodConfig.default_20hz(chunk_size: f32) -> StreamingLodConfig {
+    StreamingLodConfig {
+        base_hz: 20u32,
+        chunk_size,
+        full_radius: chunk_size * 1.6f32,
+        half_radius: chunk_size * 2.6f32,
+        quarter_radius: chunk_size * 3.6f32,
+        dormant_radius: chunk_size * 4.5f32,
+        unload_radius: chunk_size * 5.0f32,
+    }
+}
+
+/// Classifies Euclidean distance `dist` into a `TickLodBand`.
+pub fn classify_tick_lod(dist: f32, cfg: StreamingLodConfig) -> TickLodBand {
+    if dist <= cfg.full_radius {
+        .Full20Hz
+    } else if dist <= cfg.half_radius {
+        .Half10Hz
+    } else if dist <= cfg.quarter_radius {
+        .Quarter5Hz
+    } else if dist <= cfg.dormant_radius {
+        .Dormant2Hz
+    } else if dist <= cfg.unload_radius {
+        .Dormant2Hz
+    } else {
+        .Unload
+    }
+}
+
+/// Spatial observer component attached to each player/peer `Entity` driving chunk streaming.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct StreamingObserverComp {
+    pub x: f32,
+    pub z: f32,
+    pub peer_id: u64,
+}
+
+/// Streamed spatial chunk component attached to every loaded chunk `Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct SpatialChunkComp {
+    pub cx: i32,
+    pub cz: i32,
+    pub center_x: f32,
+    pub center_z: f32,
+    pub band: TickLodBand,
+    pub tick_divisor: u32,
+    pub tick_counter: u32,
+    pub should_tick: bool,
+    pub ticks_executed: u64,
+}
+
+/// Summary metrics returned by each `streaming_tick_lod_system` step.
+@derive(Copy, Show)
+pub struct StreamingStepStats {
+    pub loaded_chunks: u64,
+    pub spawned_this_tick: u64,
+    pub unloaded_this_tick: u64,
+    pub ticked_full_20hz: u64,
+    pub ticked_half_10hz: u64,
+    pub ticked_quarter_5hz: u64,
+    pub ticked_dormant_2hz: u64,
+}
+
+/// Packs signed `(cx, cz)` chunk coordinates into a collision-free `u64` map key.
+pub fn pack_chunk_key(cx: i32, cz: i32) -> u64 {
+    let ux = (cx.to_i64() + 0x8000_0000i64).to_u64() & 0xFFFF_FFFFu64
+    let uz = (cz.to_i64() + 0x8000_0000i64).to_u64() & 0xFFFF_FFFFu64
+    (ux << 32u64) | uz
+}
+
+/// Entity-indexed spatial chunk streaming coordinator (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct StreamingWorld {
+    pub observers: ComponentColumn<StreamingObserverComp>,
+    pub chunks: ComponentColumn<SpatialChunkComp>,
+    priv coord_to_entity: std.Map<u64, Entity>,
+}
+
+/// Creates an empty `StreamingWorld`.
+pub fn StreamingWorld.new() -> StreamingWorld {
+    StreamingWorld {
+        observers: ComponentColumn.new<StreamingObserverComp>(),
+        chunks: ComponentColumn.new<SpatialChunkComp>(),
+        coord_to_entity: std.Map.new<u64, Entity>(),
+    }
+}
+
+/// Spawns a streaming observer `Entity` (e.g. a connected player) at `(x, z)`.
+pub fn StreamingWorld.spawn_observer(
+    mut sw: StreamingWorld,
+    mut world: World,
+    peer_id: u64,
+    x: f32,
+    z: f32,
+) -> Entity {
+    let e = world.spawn()
+    sw.observers.insert(e, StreamingObserverComp { x, z, peer_id }, world.change_tick())
+    e
+}
+
+/// Updates an observer entity's world position `(x, z)`.
+pub fn StreamingWorld.move_observer(
+    mut sw: StreamingWorld,
+    world: World,
+    entity: Entity,
+    x: f32,
+    z: f32,
+) -> bool {
+    sw.observers.update(entity, world.change_tick()) { mut o =>
+        o.x = x
+        o.z = z
+    }
+}
+
+/// Looks up the loaded chunk `Entity` at `(cx, cz)`, if currently streamed in.
+pub fn StreamingWorld.chunk_entity(sw: StreamingWorld, cx: i32, cz: i32) -> Option<Entity> {
+    let key = pack_chunk_key(cx, cz)
+    if sw.coord_to_entity.get_view(key) is .Some(ev) {
+        return Entity.from_raw(ev.raw())
+    }
+    .None
+}
+
+priv fn min_observer_dist(observers: [StreamingObserverComp], x: f32, z: f32) -> f32 {
+    if observers.len() == 0u64 { return 1.0e9f32 }
+    let best = 1.0e9f32
+    for i in 0u64..observers.len() {
+        let dx = x - observers[i].x
+        let dz = z - observers[i].z
+        let d = std.f32.sqrt(dx * dx + dz * dz)
+        if d < best { best = d }
+    }
+    best
+}
+
+priv fn floor_div_chunk(v: f32, chunk_size: f32) -> i32 {
+    let q = v / chunk_size
+    let qi = q.to_i32()
+    if q < qi.to_f32() { qi - 1 } else { qi }
+}
+
+/// Pure ECS streaming + multi-rate tick-LOD system:
+/// 1. Spawns missing chunk entities within `cfg.dormant_radius` of any live observer.
+/// 2. Classifies every loaded chunk's distance into `Full20Hz / Half10Hz / Quarter5Hz / Dormant2Hz / Unload`.
+/// 3. Automatically despawns and prunes chunks beyond `cfg.unload_radius`.
+/// 4. Sets `should_tick` according to each chunk's distance-scaled `tick_divisor`.
+pub fn streaming_tick_lod_system(
+    mut world: World,
+    mut sw: StreamingWorld,
+    cfg: StreamingLodConfig,
+) -> StreamingStepStats {
+    let _ = sw.observers.prune_dead(world)
+    let _ = sw.chunks.prune_dead(world)
+
+    let obs_list = Vec.new<StreamingObserverComp>()
+    let ov = sw.observers.values_view()
+    for i in 0u64..ov.len() {
+        obs_list.push(ov[i])
+    }
+    let obs_view = obs_list.view_of()
+
+    let spawned_count = 0u64
+    let r_cells = (cfg.dormant_radius / cfg.chunk_size).to_i32() + 1
+    let tick = world.change_tick()
+
+    // 1. Spawn missing chunks around every observer.
+    for oi in 0u64..obs_view.len() {
+        let ocx = floor_div_chunk(obs_view[oi].x, cfg.chunk_size)
+        let ocz = floor_div_chunk(obs_view[oi].z, cfg.chunk_size)
+        let dx = -r_cells
+        while dx <= r_cells {
+            let dz = -r_cells
+            while dz <= r_cells {
+                let cx = ocx + dx
+                let cz = ocz + dz
+                let center_x = (cx.to_f32() + 0.5f32) * cfg.chunk_size
+                let center_z = (cz.to_f32() + 0.5f32) * cfg.chunk_size
+                let d = min_observer_dist(obs_view, center_x, center_z)
+                if d <= cfg.dormant_radius {
+                    let key = pack_chunk_key(cx, cz)
+                    if !sw.coord_to_entity.contains(key) {
+                        let band = classify_tick_lod(d, cfg)
+                        let div = tick_lod_divisor(band)
+                        let ce = world.spawn()
+                        sw.chunks.insert(
+                            ce,
+                            SpatialChunkComp {
+                                cx,
+                                cz,
+                                center_x,
+                                center_z,
+                                band,
+                                tick_divisor: div,
+                                tick_counter: 0u32,
+                                should_tick: true,
+                                ticks_executed: 0u64,
+                            },
+                            tick,
+                        )
+                        sw.coord_to_entity.insert(key, ce)
+                        spawned_count = spawned_count + 1u64
+                    }
+                }
+                dz = dz + 1
+            }
+            dx = dx + 1
+        }
+    }
+
+    // 2. Evaluate tick-LOD band & mark out-of-range chunks for automatic unload.
+    let to_unload_ents = Vec.new<Entity>()
+    let to_unload_keys = Vec.new<u64>()
+    let full_cnt = 0u64
+    let half_cnt = 0u64
+    let quarter_cnt = 0u64
+    let dormant_cnt = 0u64
+
+    let c_ents = Vec.new<Entity>()
+    let ev = sw.chunks.entities_view()
+    for i in 0u64..ev.len() {
+        c_ents.push(ev[i])
+    }
+    let cvals = sw.chunks.values_mut_mark(tick)
+    for i in 0u64..cvals.len() {
+        let d = min_observer_dist(obs_view, cvals[i].center_x, cvals[i].center_z)
+        let band = classify_tick_lod(d, cfg)
+        cvals[i].band = band
+        if band == .Unload {
+            cvals[i].should_tick = false
+            cvals[i].tick_divisor = 0u32
+            to_unload_ents.push(c_ents[i])
+            to_unload_keys.push(pack_chunk_key(cvals[i].cx, cvals[i].cz))
+        } else {
+            let div = tick_lod_divisor(band)
+            cvals[i].tick_divisor = div
+            let fire = (cvals[i].tick_counter % div) == 0u32
+            cvals[i].tick_counter = cvals[i].tick_counter + 1u32
+            cvals[i].should_tick = fire
+            if fire {
+                cvals[i].ticks_executed = cvals[i].ticks_executed + 1u64
+                match band {
+                    .Full20Hz => { full_cnt = full_cnt + 1u64 },
+                    .Half10Hz => { half_cnt = half_cnt + 1u64 },
+                    .Quarter5Hz => { quarter_cnt = quarter_cnt + 1u64 },
+                    .Dormant2Hz => { dormant_cnt = dormant_cnt + 1u64 },
+                    .Unload => {},
+                }
+            }
+        }
+    }
+
+    // 3. Automatically despawn unloaded chunk entities and prune their components.
+    let unloaded_count = 0u64
+    for i in 0u64..to_unload_ents.len() {
+        if world.despawn(to_unload_ents[i]) {
+            unloaded_count = unloaded_count + 1u64
+        }
+        let _ = sw.coord_to_entity.remove(to_unload_keys[i])
+    }
+    let _ = sw.chunks.prune_dead(world)
+
+    StreamingStepStats {
+        loaded_chunks: sw.chunks.len(),
+        spawned_this_tick: spawned_count,
+        unloaded_this_tick: unloaded_count,
+        ticked_full_20hz: full_cnt,
+        ticked_half_10hz: half_cnt,
+        ticked_quarter_5hz: quarter_cnt,
+        ticked_dormant_2hz: dormant_cnt,
+    }
+}

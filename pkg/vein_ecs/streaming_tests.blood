@@ -1,0 +1,41 @@
+namespace vein_ecs
+
+test "streaming_tick_lod_system scales 20Hz->10Hz->5Hz->2Hz with distance and auto-unloads far chunks" {
+    let world = World.new()
+    let sw = StreamingWorld.new()
+    let cfg = StreamingLodConfig.default_20hz(16.0f32)
+
+    let obs = sw.spawn_observer(mut world, 1u64, 8.0f32, 8.0f32)
+
+    // Run 20 server ticks (1.0 second at 20 Hz) with observer stationary at chunk (0, 0).
+    for _ in 0u32..20u32 {
+        let _ = world.increment_tick()
+        let _ = streaming_tick_lod_system(mut world, mut sw, cfg)
+    }
+
+    // Chunk (0, 0) is right under the observer -> must execute all 20 ticks (20 Hz).
+    let .Some(c00) = sw.chunk_entity(0, 0) else { assert false; return }
+    if sw.chunks.get_view(c00) is .Some(ch) {
+        assert ch.band == .Full20Hz
+        assert ch.ticks_executed == 20u64
+    } else {
+        assert false
+    }
+
+    // Chunk (2, 0) is at distance 32.0 (in Half10Hz band) -> must execute 10 ticks (10 Hz).
+    let .Some(c20) = sw.chunk_entity(2, 0) else { assert false; return }
+    if sw.chunks.get_view(c20) is .Some(ch2) {
+        assert ch2.band == .Half10Hz
+        assert ch2.ticks_executed == 10u64
+    } else {
+        assert false
+    }
+
+    // Move observer far away (+400m) -> old chunk (0, 0) must automatically unload!
+    let _ = sw.move_observer(world, obs, 400.0f32, 8.0f32)
+    let _ = world.increment_tick()
+    let st = streaming_tick_lod_system(mut world, mut sw, cfg)
+    assert st.unloaded_this_tick > 0u64
+    assert sw.chunk_entity(0, 0) is .None
+    assert !world.is_alive(c00)
+}

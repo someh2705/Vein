@@ -27,6 +27,7 @@ Workspace {
         "examples/ocean_balls",
         "examples/coin_cascade",
         "examples/nordic_dining",
+        "examples/infinite_city",
     ]
     toolchain: "0.0.28"
 }

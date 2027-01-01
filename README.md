@@ -69,6 +69,7 @@ blood run --release glass_room.main
 blood run --release nordic_dining.main
 blood run --release ocean_balls.main
 blood run --release coin_cascade.main
+blood run --release infinite_city.main
 ```
 
 [Live Showcase](https://someh2705.github.io/Vein/) · [Guide](docs/AGENDA.md) · [MIT License](LICENSE)
