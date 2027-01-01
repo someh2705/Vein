@@ -596,6 +596,7 @@ priv fn spawn_vehicle_mesh(
 
 /// Builds the BVH scene once per frame/tick around up to two focus points (`f1` and `f2`) for fast rendering.
 priv fn build_city_scene(
+    pages: vein_app.SceneStream,
     grid: CityGrid,
     fleet: Fleet,
     streaming: vein_ecs.StreamingState,
@@ -644,28 +645,14 @@ priv fn build_city_scene(
         if d1 > cull_r2 && d2 > cull_r2 { continue }
 
         let sw_mat = if ch.band == .Full20Hz { m_sidewalk_20 } else { m_sidewalk_10 }
-        let g = vein_procgen.generate_infinite_chunk(grid.seed, ch.cx, ch.cz, grid.chunk_tiles, grid.arterial_period)
-        for cell in g.cells.view_of() {
-            let x0 = cell.gx.to_f32() * ts
-            let z0 = cell.gz.to_f32() * ts
-            let x1 = x0 + ts
-            let z1 = z0 + ts
-            match cell.tile {
-                .RoadNS | .RoadEW | .RoadCross => {
-                    let _ = render.spawn_box(mut render_world, vein_math.Vec3.new(x0, -0.2f32, z0), vein_math.Vec3.new(x1, 0.0f32, z1), m_road)
-                },
-                .Sidewalk => {
-                    let _ = render.spawn_box(mut render_world, vein_math.Vec3.new(x0, -0.2f32, z0), vein_math.Vec3.new(x1, 0.16f32, z1), sw_mat)
-                },
-                .Plaza => {
-                    let _ = render.spawn_box(mut render_world, vein_math.Vec3.new(x0, -0.2f32, z0), vein_math.Vec3.new(x1, 0.14f32, z1), m_plaza)
-                },
-                .PlotLow | .PlotMid | .PlotHigh => {
-                    let mat_b = match cell.tile { .PlotHigh => m_high, .PlotMid => m_mid, _ => m_low }
-                    let pad = 0.25f32 + cell.variant.to_f32() * 0.17f32
-                    let _ = render.spawn_box(mut render_world, vein_math.Vec3.new(x0 + pad, 0.0f32, z0 + pad), vein_math.Vec3.new(x1 - pad, cell.height, z1 - pad), mat_b)
-                },
+        let .Some(page) = pages.pages.get_view(streaming.world.chunks.entities_view()[ci]) else { return .None }
+        for b in page.boxes.view_of() {
+            let material = match b.slot {
+                0u32 => m_road, 1u32 => sw_mat, 2u32 => m_plaza,
+                3u32 => m_low, 4u32 => m_mid, 5u32 => m_high,
+                _ => { return .None },
             }
+            let _ = render.spawn_box(mut render_world, b.lo, b.hi, material)
         }
     }
 
@@ -702,6 +689,7 @@ priv fn build_city_scene(
 
 /// Renders a single high-quality sunlit overview frame (used for 4K hero & unit tests).
 pub fn render_city_frame(
+    pages: vein_app.SceneStream,
     grid: CityGrid,
     fleet: Fleet,
     streaming: vein_ecs.StreamingState,
@@ -723,7 +711,7 @@ pub fn render_city_frame(
     let players = fleet.humans.values_view()
     if players.is_empty() { return .None }
     let cam = follow_camera(grid, players[0], follow_heading(vein_math.Vec3.zero(), players[0]), width, height, 0.0f32)
-    let .Some(sc) = build_city_scene(grid, fleet, streaming, cap, sub_dt, f1x, f1z, f1x, f1z, 22500.0f32, cam) else {
+    let .Some(sc) = build_city_scene(pages, grid, fleet, streaming, cap, sub_dt, f1x, f1z, f1x, f1z, 22500.0f32, cam) else {
         return .None
     }
     let cfg = ichor.OutdoorSunConfig {
@@ -750,11 +738,12 @@ pub fn run_infinite_city(
 }
 
 /// Each frame has a newline-terminated telemetry record followed by RGB24.
-pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } {
     let grid = CityGrid.default()
     let chunk_world_size = grid.chunk_tiles.to_f32() * grid.tile_size
     let w = 640u32
     let h = 360u32
+    let pages = city_stream(grid)
     let heading = vein_math.Vec3.zero()
     let second = vein_math.Vec3.zero()
     let cfg = ichor.OutdoorSunConfig.daylight_fast(w, h)
@@ -766,6 +755,7 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
         .run_with(vein_app.Runner.headless(end_tick, 20u32)) { ctx =>
             if ctx.streaming is .Some(st) && ctx.capillary is .Some(cap) {
                 let fi = ctx.frame.index
+                if !bake_visible(grid, pages, st.world) || !pages.sync(st.world, fi) { return }
                 let grid_now = ctx.state.grid
                 let players = ctx.state.fleet.humans.values_view()
                 let p1 = players[0]
@@ -785,7 +775,7 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
                 let f2z = if split_mode { right_h.z } else { p1.z }
 
                 // Both views share the same BVH and simulation tick.
-                if build_city_scene(ctx.state.grid, ctx.state.fleet, st, cap, 0.0f32, p1.x, p1.z, f2x, f2z, cull_r2, cam_l) is .Some(sc) {
+                if build_city_scene(pages, ctx.state.grid, ctx.state.fleet, st, cap, 0.0f32, p1.x, p1.z, f2x, f2z, cull_r2, cam_l) is .Some(sc) {
                     let img = if split_mode {
                         ichor.render_outdoor_sunlit_split_parallel(sc.bvh, sc.materials.view_of(), cam_l, cam_r, cfg, 0u32)
                     } else {
@@ -815,7 +805,8 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
 
         let done = run_infinite_city(CityGrid.default(), ScenarioClock.continuous(), 60u64)
         let wrote = if done.streaming is .Some(st) && done.capillary is .Some(cap) {
-            if render_city_frame(done.state.grid, done.state.fleet, st, cap, 0.0f32, w, h, true) is .Some(img) {
+            let pages = city_stream(done.state.grid)
+            if bake_visible(done.state.grid, pages, st.world) && pages.sync(st.world, 60u64) && render_city_frame(pages, done.state.grid, done.state.fleet, st, cap, 0.0f32, w, h, true) is .Some(img) {
                 let ppm = ichor.encode_ppm_p6_image(img)
                 try { std.sys.Fs.write_atomic(OUTPUT_PPM_PATH, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
             } else {

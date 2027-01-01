@@ -1,0 +1,44 @@
+namespace infinite_city
+
+/// Authoring pass. Spatial pages store ready-to-instance bounds, not seeds.
+priv fn bake_district(grid: CityGrid, cx: i32, cz: i32) -> vein_app.ScenePage {
+    let g = vein_procgen.generate_infinite_chunk(grid.seed, cx, cz, grid.chunk_tiles, grid.arterial_period)
+    let boxes = Vec.new<vein_app.SceneBox>()
+    let ts = grid.tile_size
+    for cell in g.cells.view_of() {
+        let x = cell.gx.to_f32() * ts
+        let z = cell.gz.to_f32() * ts
+        let slot = match cell.tile {
+            .RoadNS | .RoadEW | .RoadCross => 0u32,
+            .Sidewalk => 1u32,
+            .Plaza => 2u32,
+            .PlotLow => 3u32,
+            .PlotMid => 4u32,
+            .PlotHigh => 5u32,
+        }
+        let pad = if slot >= 3u32 { 0.25f32 + cell.variant.to_f32() * 0.17f32 } else { 0.0f32 }
+        let bottom = if slot >= 3u32 { 0.0f32 } else { -0.2f32 }
+        let top = match slot { 0u32 => 0.0f32, 1u32 => 0.16f32, 2u32 => 0.14f32, _ => cell.height }
+        boxes.push(vein_app.SceneBox {
+            lo: vein_math.vec3(x + pad, bottom, z + pad),
+            hi: vein_math.vec3(x + ts - pad, top, z + ts - pad),
+            slot,
+        })
+    }
+    vein_app.ScenePage { boxes }
+}
+
+priv fn city_stream(grid: CityGrid) -> vein_app.SceneStream {
+    let size = grid.tile_size.to_bits()
+    vein_app.SceneStream.new("/tmp/vein_city_v1_${grid.seed}_${size}_${grid.chunk_tiles}_${grid.arterial_period}")
+}
+
+priv fn bake_visible(grid: CityGrid, stream: vein_app.SceneStream, world: vein_ecs.StreamingWorld) -> bool needs { std.sys.Fs } {
+    for ch in world.chunks.values_view() {
+        if world.chunk_entity(ch.cx, ch.cz) is .Some(e) && stream.pages.contains(e) { continue }
+        let path = stream.path(ch.cx, ch.cz)
+        let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        if !exists && !stream.bake(ch.cx, ch.cz, bake_district(grid, ch.cx, ch.cz)) { return false }
+    }
+    true
+}
