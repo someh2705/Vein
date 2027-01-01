@@ -1,15 +1,16 @@
 namespace infinite_city
 
-// ---------------------------------------------------------------------------
-// Infinite Low-Poly City — True SoC ECS + Human Players + Smart Traffic AI
-// + Capillary Distributed Authority & Multi-Angle / Split-Screen Showcase.
-//
-// Zero god-structs, zero `*Spec` config blobs:
-//   - Components (`@derive(vein_ecs.Component)`): `HumanPlayer`, `Vehicle`, `PlayerLink`
-//   - Resources (`@derive(vein_ecs.Resource)`): `CityGrid`, `Fleet`, `ScenarioClock`
-//   - Engine Plugins: `.Streaming(...)` (auto 20Hz->2Hz Tick-LOD & unload)
-//                     `.Capillary(...)` (Distributed Authority & Replication Layer)
-// ---------------------------------------------------------------------------
+priv fn traffic(move app: vein_app.Engine<City>) -> vein_app.Engine<City> {
+    app
+        .add_system(.Startup, spawn_fleet)
+        .add_systems(.FixedUpdate, [drive_humans, drive_vehicles, handoff_and_replicate])
+}
+
+pub struct City {
+    pub grid: CityGrid,
+    pub fleet: Fleet,
+    pub clock: ScenarioClock,
+}
 
 /// Default output path for the sunlit low-poly infinite city overview frame.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_infinite_city.ppm"
@@ -161,8 +162,8 @@ priv fn hash_u64(x: u64) -> u64 {
 
 /// Startup system: registers 4 Multi-World peers, spawns 4 articulated human players on sidewalks,
 /// and spawns 144 lane-disciplined two-way ECS traffic vehicles.
-pub fn spawn_fleet(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
-    let grid = ctx.state.0
+pub fn spawn_fleet(mut ctx: vein_app.Ctx<City>) {
+    let grid = ctx.state.grid
     let ts = grid.tile_size
     let p = grid.arterial_period
 
@@ -206,9 +207,8 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
                         let sz = p_starts_z[i]
                         let pe = cap.authority.spawn_networked(mut ctx.world, peer_id, .Locked, sx, 0.16f32, sz)
                         let obs_e = st.world.spawn_observer(mut ctx.world, peer_id, sx, sz)
-                        let tick = ctx.world.change_tick()
-                        ctx.state.1.humans.insert(
-                            pe,
+                        let human_added = ctx.world.attach(
+                            pe, mut ctx.state.fleet.humans,
                             HumanPlayer {
                                 peer_id,
                                 x: sx,
@@ -223,9 +223,9 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
                                 key_d: false,
                                 key_shift: false,
                             },
-                            tick,
                         )
-                        ctx.state.1.players.insert(pe, PlayerLink { observer: obs_e }, tick)
+                        let link_added = ctx.world.attach(pe, mut ctx.state.fleet.players, PlayerLink { observer: obs_e })
+                        assert human_added && link_added
                     }
                     ctx.streaming = .Some(move st)
                 },
@@ -263,8 +263,8 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
                 }
                 let spd = 8.5f32 + (j % 5u64).to_f32() * 1.4f32
                 let te = cap.authority.spawn_networked(mut ctx.world, owner, policy, tx, 0.45f32, tz)
-                ctx.state.1.vehicles.insert(
-                    te,
+                let added = ctx.world.attach(
+                    te, mut ctx.state.fleet.vehicles,
                     Vehicle {
                         peer_id: owner,
                         x: tx,
@@ -276,8 +276,8 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
                         braking: false,
                         turn_cooldown: 10u32 + (j % 15u64).to_u32(),
                     },
-                    ctx.world.change_tick(),
                 )
+                assert added
                 let _ = cap.replication.ingest(capillary.PrioritizedDelta {
                     delta: capillary.AuthorityDelta {
                         entity_raw: te.raw(),
@@ -302,15 +302,15 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
 
 /// FixedUpdate system (20 Hz): advances human players with live simulated WASD + Shift inputs
 /// and updates streaming observers so chunks stream and unload around all 4 human players.
-pub fn drive_humans(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
+pub fn drive_humans(mut ctx: vein_app.Ctx<City>) {
     let dt = 1.0f32 / 20.0f32
     let tick = ctx.world.change_tick()
-    ctx.state.2.server_ticks = ctx.state.2.server_ticks + 1u64
-    let st_tick = ctx.state.2.server_ticks
+    ctx.state.clock.server_ticks = ctx.state.clock.server_ticks + 1u64
+    let st_tick = ctx.state.clock.server_ticks
 
     // Update live simulated network RTT (spikes smoothly 22ms -> 185ms -> 24ms during Part 4).
-    let s0 = ctx.state.2.latency_spike_start
-    let s1 = ctx.state.2.latency_spike_end
+    let s0 = ctx.state.clock.latency_spike_start
+    let s1 = ctx.state.clock.latency_spike_end
     if s0 > 0u64 && st_tick >= s0 && st_tick <= s1 {
         let mid = (s0 + s1) / 2u64
         let dist = if st_tick <= mid { st_tick - s0 } else { s1 - st_tick }
@@ -318,13 +318,13 @@ pub fn drive_humans(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
         let frac = std.f32.clamp(dist.to_f32() / (half.to_f32() * 0.45f32), 0.0f32, 1.0f32)
         let jitter = ((hash_u64(st_tick) % 13u64).to_i32() - 6)
         let base_rtt = 24.0f32 + frac * 161.0f32 + jitter.to_f32()
-        ctx.state.2.current_rtt_ms = std.f32.clamp(base_rtt, 18.0f32, 210.0f32).to_u32()
+        ctx.state.clock.current_rtt_ms = std.f32.clamp(base_rtt, 18.0f32, 210.0f32).to_u32()
     } else {
         let jitter = (hash_u64(st_tick) % 5u64).to_u32()
-        ctx.state.2.current_rtt_ms = 21u32 + jitter
+        ctx.state.clock.current_rtt_ms = 21u32 + jitter
     }
 
-    let hvals = ctx.state.1.humans.values_mut_mark(tick)
+    let hvals = ctx.state.fleet.humans.values_mut_mark(tick)
     for i in 0u64..hvals.len() {
         let phase_tick = (st_tick + i * 73u64) % 240u64
         // Realistic WASD human patrol: walk -> sprint -> turn right -> pause briefly -> turn left -> walk.
@@ -378,8 +378,8 @@ pub fn drive_humans(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
     // Update Streaming observers to track the 4 human players.
     let p_ents = Vec.new<vein_ecs.Entity>()
     let p_obs = Vec.new<vein_ecs.Entity>()
-    let pe = ctx.state.1.players.entities_view()
-    let pv = ctx.state.1.players.values_view()
+    let pe = ctx.state.fleet.players.entities_view()
+    let pv = ctx.state.fleet.players.values_view()
     for i in 0u64..pe.len() {
         p_ents.push(pe[i])
         p_obs.push(pv[i].observer)
@@ -387,7 +387,7 @@ pub fn drive_humans(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
     match move ctx.streaming {
         .Some(st) => {
             for i in 0u64..p_ents.len() {
-                if ctx.state.1.humans.get_view(p_ents[i]) is .Some(h) {
+                if ctx.state.fleet.humans.get_view(p_ents[i]) is .Some(h) {
                     let _ = st.world.move_observer(ctx.world, p_obs[i], h.x, h.z)
                 }
             }
@@ -399,18 +399,18 @@ pub fn drive_humans(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
 
 /// FixedUpdate system (20 Hz): intelligent traffic AI with right-hand lane discipline,
 /// intersection 90-degree turning, vehicle-to-vehicle collision avoidance, and pedestrian yielding.
-pub fn drive_vehicles(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
+pub fn drive_vehicles(mut ctx: vein_app.Ctx<City>) {
     let dt = 1.0f32 / 20.0f32
-    let grid = ctx.state.0
+    let grid = ctx.state.grid
     let ts = grid.tile_size
     let p = grid.arterial_period
     let tick = ctx.world.change_tick()
-    let st_tick = ctx.state.2.server_ticks
+    let st_tick = ctx.state.clock.server_ticks
 
     // Snapshot positions of humans & vehicles for clean O(N) collision avoidance checks.
     let h_xs = Vec.new<f32>()
     let h_zs = Vec.new<f32>()
-    let hview = ctx.state.1.humans.values_view()
+    let hview = ctx.state.fleet.humans.values_view()
     for i in 0u64..hview.len() {
         h_xs.push(hview[i].x)
         h_zs.push(hview[i].z)
@@ -418,14 +418,14 @@ pub fn drive_vehicles(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
 
     let v_xs = Vec.new<f32>()
     let v_zs = Vec.new<f32>()
-    let vview = ctx.state.1.vehicles.values_view()
+    let vview = ctx.state.fleet.vehicles.values_view()
     let nv = vview.len()
     for i in 0u64..nv {
         v_xs.push(vview[i].x)
         v_zs.push(vview[i].z)
     }
 
-    let vvals = ctx.state.1.vehicles.values_mut_mark(tick)
+    let vvals = ctx.state.fleet.vehicles.values_mut_mark(tick)
     for i in 0u64..nv {
         let vx = vvals[i].x
         let vz = vvals[i].z
@@ -526,43 +526,43 @@ pub fn drive_vehicles(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
 
 /// FixedUpdate system (20 Hz): executes Capillary authority sync, proximity handoffs,
 /// and live Peer 2 crash recovery / reconnect events when scheduled.
-pub fn handoff_and_replicate(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)>) {
-    let st_tick = ctx.state.2.server_ticks
+pub fn handoff_and_replicate(mut ctx: vein_app.Ctx<City>) {
+    let st_tick = ctx.state.clock.server_ticks
     let p1_x = 0.0f32
     let p1_z = 0.0f32
-    let pe = ctx.state.1.players.entities_view()
+    let pe = ctx.state.fleet.players.entities_view()
     if pe.len() > 0u64 {
-        if ctx.state.1.humans.get_view(pe[0]) is .Some(h0) {
+        if ctx.state.fleet.humans.get_view(pe[0]) is .Some(h0) {
             p1_x = h0.x
             p1_z = h0.z
         }
     }
 
     let h_ents = Vec.new<vein_ecs.Entity>()
-    let he = ctx.state.1.humans.entities_view()
+    let he = ctx.state.fleet.humans.entities_view()
     for i in 0u64..he.len() { h_ents.push(he[i]) }
 
     let v_ents = Vec.new<vein_ecs.Entity>()
-    let ve = ctx.state.1.vehicles.entities_view()
+    let ve = ctx.state.fleet.vehicles.entities_view()
     for i in 0u64..ve.len() { v_ents.push(ve[i]) }
 
     match move ctx.capillary {
         .Some(cap) => {
             // Live scenario Part 5: Peer 2 crashes -> zero-downtime Capillary crash recovery!
-            if ctx.state.2.crash_peer2_tick > 0u64 && st_tick == ctx.state.2.crash_peer2_tick && !ctx.state.2.peer2_crashed {
+            if ctx.state.clock.crash_peer2_tick > 0u64 && st_tick == ctx.state.clock.crash_peer2_tick && !ctx.state.clock.peer2_crashed {
                 let _ = capillary.recover_crashed_peer(mut cap.replication, mut cap.authority, ctx.world, 2u64)
-                ctx.state.2.peer2_crashed = true
+                ctx.state.clock.peer2_crashed = true
             }
             // Live scenario Part 6: Peer 2 reconnects -> smooth distributable rebalancing!
-            if ctx.state.2.reconnect_peer2_tick > 0u64 && st_tick == ctx.state.2.reconnect_peer2_tick && ctx.state.2.peer2_crashed {
+            if ctx.state.clock.reconnect_peer2_tick > 0u64 && st_tick == ctx.state.clock.reconnect_peer2_tick && ctx.state.clock.peer2_crashed {
                 let _ = cap.authority.join_peer(ctx.world, 2u64)
-                ctx.state.2.peer2_crashed = false
+                ctx.state.clock.peer2_crashed = false
             }
 
             // Replicate human players
             for i in 0u64..h_ents.len() {
                 let e = h_ents[i]
-                if ctx.state.1.humans.get_view(e) is .Some(h) {
+                if ctx.state.fleet.humans.get_view(e) is .Some(h) {
                     let _ = cap.authority.write_local_transform(
                         ctx.world, e, h.x, 0.16f32, h.z, h.dir_x * h.speed, 0.0f32, h.dir_z * h.speed,
                     )
@@ -572,7 +572,7 @@ pub fn handoff_and_replicate(mut ctx: vein_app.Ctx<(CityGrid, Fleet, ScenarioClo
             // Replicate vehicles + proximity authority handoff near Player 1
             for i in 0u64..v_ents.len() {
                 let e = v_ents[i]
-                if ctx.state.1.vehicles.get_view(e) is .Some(v) {
+                if ctx.state.fleet.vehicles.get_view(e) is .Some(v) {
                     let _ = cap.authority.write_local_transform(
                         ctx.world, e, v.x, 0.45f32, v.z, v.dir_x * v.speed, 0.0f32, v.dir_z * v.speed,
                     )
@@ -914,7 +914,7 @@ pub fn render_city_frame(
         }
     }
     let cam = ichor.Camera3D.new(
-        vein_math.Vec3.new(f1x - 28.0f32, 24.0f32, f1z + 30.0f32),
+        vein_math.Vec3.new(f1x - 16.0f32, 12.0f32, f1z + 20.0f32),
         vein_math.Vec3.new(f1x + 6.0f32, 1.8f32, f1z + 2.0f32),
         width.to_f32(),
         height.to_f32(),
@@ -922,7 +922,12 @@ pub fn render_city_frame(
     let .Some(sc) = build_city_scene(grid, fleet, streaming, cap, sub_dt, f1x, f1z, f1x, f1z, 22500.0f32, cam) else {
         return .None
     }
-    let cfg = ichor.OutdoorSunConfig.daylight(width, height, msaa_2x2)
+    let cfg = ichor.OutdoorSunConfig {
+        exposure: 0.72f32,
+        sun_dir: vein_math.vec3(0.80f32, 0.42f32, -0.44f32).normalize_or_zero(),
+        sun_radiance: vein_math.vec3(2.75f32, 1.94f32, 1.30f32),
+        ..ichor.OutdoorSunConfig.daylight(width, height, msaa_2x2)
+    }
     .Some(ichor.render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), sc.camera, cfg, 0u32))
 }
 
@@ -931,13 +936,12 @@ pub fn run_infinite_city(
     grid: CityGrid,
     clock: ScenarioClock,
     ticks: u64,
-) -> vein_app.Ctx<(CityGrid, Fleet, ScenarioClock)> needs { std.sys.Clock, std.tasks.Tasks } {
+) -> vein_app.Ctx<City> needs { std.sys.Clock, std.tasks.Tasks } {
     let chunk_world_size = grid.chunk_tiles.to_f32() * grid.tile_size
-    vein_app.Engine.new((grid, Fleet.new(), clock))
+    vein_app.Engine.new(City { grid, fleet: Fleet.new(), clock: clock })
         .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
         .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 128u64)))
-        .add_system(.Startup, spawn_fleet)
-        .add_systems(.FixedUpdate, [drive_humans, drive_vehicles, handoff_and_replicate])
+        .install(traffic)
         .run_headless(ticks, 20u32)
 }
 
@@ -951,16 +955,15 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
     let h = 540u32
     let cfg = ichor.OutdoorSunConfig.daylight_fast(w, h)
 
-    let _ = vein_app.Engine.new((grid, Fleet.new(), ScenarioClock.six_part_showcase()))
+    let _ = vein_app.Engine.new(City { grid, fleet: Fleet.new(), clock: ScenarioClock.six_part_showcase() })
         .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
         .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 128u64)))
-        .add_system(.Startup, spawn_fleet)
-        .add_systems(.FixedUpdate, [drive_humans, drive_vehicles, handoff_and_replicate])
+        .install(traffic)
         .run_with(vein_app.Runner.headless(end_tick, 20u32)) { ctx =>
             if ctx.frame.index < start_tick { return }
             if ctx.streaming is .Some(st) && ctx.capillary is .Some(cap) {
                 let fi = ctx.frame.index
-                let hv = ctx.state.1.humans.values_view()
+                let hv = ctx.state.fleet.humans.values_view()
                 let default_h = HumanPlayer { peer_id: 1u64, x: 0.0f32, z: 0.0f32, dir_x: 1.0f32, dir_z: 0.0f32, speed: 0.0f32, walk_phase: 0.0f32, key_w: false, key_a: false, key_s: false, key_d: false, key_shift: false }
                 let p1 = if hv.len() > 0u64 { hv[0] } else { default_h }
                 let p2 = if hv.len() > 1u64 { hv[1] } else { p1 }
@@ -1040,14 +1043,14 @@ pub fn stream_capillary_showcase_video(start_tick: u64, end_tick: u64) needs { s
                 let f2z = if split_mode { right_h.z } else { p1.z }
 
                 // Build BVH once per 20Hz tick and emit smooth 30fps stream (3:2 cadence: 1 or 2 frames per tick)
-                if build_city_scene(ctx.state.0, ctx.state.1, st, cap, 0.0f32, p1.x, p1.z, f2x, f2z, cull_r2, cam_l) is .Some(sc) {
+                if build_city_scene(ctx.state.grid, ctx.state.fleet, st, cap, 0.0f32, p1.x, p1.z, f2x, f2z, cull_r2, cam_l) is .Some(sc) {
                     let img = if split_mode {
                         ichor.render_outdoor_sunlit_split_parallel(sc.bvh, sc.materials.view_of(), cam_l, cam_r, cfg, 0u32)
                     } else {
                         ichor.render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), cam_l, cfg, 0u32)
                     }
                     let rgb = move img.rgb
-                    draw_live_hud(mut rgb, w, h, p1, ctx.state.2, st, cap, split_mode, right_is_p3, show_wasd)
+                    draw_live_hud(mut rgb, w, h, p1, ctx.state.clock, st, cap, split_mode, right_is_p3, show_wasd)
                     let _ = try { std.sys.Stdio.write_out_or_broken_pipe(rgb.view_of())? } catch { std.sys.IoError { .. } => false }
                 }
             }
@@ -1077,7 +1080,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
 
         let done = run_infinite_city(CityGrid.default(), ScenarioClock.continuous(), 60u64)
         let wrote = if done.streaming is .Some(st) && done.capillary is .Some(cap) {
-            if render_city_frame(done.state.0, done.state.1, st, cap, 0.0f32, w, h, hero_4k) is .Some(img) {
+            if render_city_frame(done.state.grid, done.state.fleet, st, cap, 0.0f32, w, h, true) is .Some(img) {
                 let ppm = ichor.encode_ppm_p6_image(img)
                 try { std.sys.Fs.write_atomic(OUTPUT_PPM_PATH, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
             } else {

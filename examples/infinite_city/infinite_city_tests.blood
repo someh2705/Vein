@@ -14,8 +14,8 @@ test "infinite_city runs 4 human players, 144 smart ECS vehicles, Capillary cras
         let done = run_infinite_city(CityGrid.default(), fast_clock, 60u64)
 
         assert done.worlds.world_count() == 5u64
-        assert done.state.1.humans.len() == 4u64
-        assert done.state.1.vehicles.len() == 144u64
+        assert done.state.fleet.humans.len() == 4u64
+        assert done.state.fleet.vehicles.len() == 144u64
         if done.streaming is .Some(st) {
             assert st.totals.full_20hz > 0u64
             assert st.totals.half_10hz > 0u64
@@ -26,7 +26,7 @@ test "infinite_city runs 4 human players, 144 smart ECS vehicles, Capillary cras
             assert false
         }
         if done.capillary is .Some(cap) {
-            // Peer 2 crashed at tick 120 (recovered!) and reconnected at tick 180 -> back to 4 peers!
+            // Peer 2 drops at tick 30 and rejoins at tick 50.
             assert cap.replication.crash_recoveries == 1u64
             assert cap.authority.peers.len() == 4u64
             assert cap.deltas_replicated > 0u64
