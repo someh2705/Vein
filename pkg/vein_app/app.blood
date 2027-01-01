@@ -52,10 +52,13 @@ pub struct App {
     pub local_transforms: vein_ecs.ComponentColumn<vein_math.Transform>,
     pub global_transforms: vein_ecs.ComponentColumn<vein_math.GlobalTransform>,
     pub schedules: Vec<vein_ecs.Schedule>,
+    pub run_mode: RunMode,
     pub plugins_loaded: Vec<str>,
     pub startup_done: bool,
     pub frame_limit: Option<u64>,
     pub should_exit: bool,
+    priv access_registry: vein_ecs.AccessRegistry,
+    priv pending_schedule_err: Option<vein_ecs.ScheduleError>,
     priv last_transform_sync_tick: u64,
     priv hierarchy_dirty: bool,
     pub last_propagation_skipped: bool,
@@ -110,10 +113,13 @@ pub fn App.new() -> App {
         local_transforms: vein_ecs.ComponentColumn.new<vein_math.Transform>(),
         global_transforms: vein_ecs.ComponentColumn.new<vein_math.GlobalTransform>(),
         schedules: make_core_schedules(),
+        run_mode: .Headless(HeadlessConfig { max_ticks: 0u64, fixed_hz: DEFAULT_FIXED_HZ }),
         plugins_loaded: Vec.new<str>(),
         startup_done: false,
         frame_limit: .None,
         should_exit: false,
+        access_registry: vein_ecs.AccessRegistry.new(),
+        pending_schedule_err: .None,
         last_transform_sync_tick: 0,
         hierarchy_dirty: false,
         last_propagation_skipped: false,
@@ -144,6 +150,12 @@ pub fn App.add_plugin<P: Plugin>(mut app: App, plugin: P) {
     let pname = plugin.name()
     plugin.build(mut app)
     app.add_plugin_name(pname)
+}
+
+/// Fluent builder variant of `add_plugin` enabling `App.new().with_plugin(...).run_stages(...)`.
+pub fn App.with_plugin<P: Plugin>(move app: App, plugin: P) -> App {
+    app.add_plugin(plugin)
+    app
 }
 
 /// Returns `true` if a plugin with `name` has been recorded.

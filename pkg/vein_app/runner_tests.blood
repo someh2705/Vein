@@ -1,0 +1,340 @@
+namespace vein_app
+
+@derive(Copy, Show)
+priv struct RunnerCompPos {
+    x: f32,
+}
+
+impl vein_ecs.Component for RunnerCompPos {
+    fn type_key() -> str { "runner_tests::Pos" }
+}
+
+@derive(Copy, Show)
+priv struct RunnerResWorld {
+    ticks: u64,
+}
+
+impl vein_ecs.Resource for RunnerResWorld {
+    fn type_key() -> str { "runner_tests::World" }
+}
+
+@derive(Copy, Show)
+priv struct CyclePlugin {}
+
+impl Plugin for CyclePlugin {
+    fn name(_p: CyclePlugin) -> str { "CyclePlugin" }
+    fn build(_p: CyclePlugin, mut app: App) {
+        let s1 = app.register_system(.Update, "sys_a", vein_ecs.Access.new().write<RunnerCompPos>())
+        let s2 = app.register_system(.Update, "sys_b", vein_ecs.Access.new().read<RunnerCompPos>())
+        app.order_before(.Update, s1, s2)
+        app.order_before(.Update, s2, s1)
+    }
+}
+
+@derive(Copy, Show)
+priv struct OverflowKeysPlugin {}
+
+// Registers 65 distinct keys directly via `App.register_system` to prove
+// `pending_schedule_err` surfaces loudly through `validate_schedules` / `run_stages`.
+impl Plugin for OverflowKeysPlugin {
+    fn name(_p: OverflowKeysPlugin) -> str { "OverflowKeysPlugin" }
+    fn build(_p: OverflowKeysPlugin, mut app: App) {
+        let _ = app.register_system(.Update, "k0", vein_ecs.Access.new().read<RK0>())
+        let _ = app.register_system(.Update, "k1", vein_ecs.Access.new().read<RK1>())
+        let _ = app.register_system(.Update, "k2", vein_ecs.Access.new().read<RK2>())
+        let _ = app.register_system(.Update, "k3", vein_ecs.Access.new().read<RK3>())
+        let _ = app.register_system(.Update, "k4", vein_ecs.Access.new().read<RK4>())
+        let _ = app.register_system(.Update, "k5", vein_ecs.Access.new().read<RK5>())
+        let _ = app.register_system(.Update, "k6", vein_ecs.Access.new().read<RK6>())
+        let _ = app.register_system(.Update, "k7", vein_ecs.Access.new().read<RK7>())
+        let _ = app.register_system(.Update, "k8", vein_ecs.Access.new().read<RK8>())
+        let _ = app.register_system(.Update, "k9", vein_ecs.Access.new().read<RK9>())
+        let _ = app.register_system(.Update, "k10", vein_ecs.Access.new().read<RK10>())
+        let _ = app.register_system(.Update, "k11", vein_ecs.Access.new().read<RK11>())
+        let _ = app.register_system(.Update, "k12", vein_ecs.Access.new().read<RK12>())
+        let _ = app.register_system(.Update, "k13", vein_ecs.Access.new().read<RK13>())
+        let _ = app.register_system(.Update, "k14", vein_ecs.Access.new().read<RK14>())
+        let _ = app.register_system(.Update, "k15", vein_ecs.Access.new().read<RK15>())
+        let _ = app.register_system(.Update, "k16", vein_ecs.Access.new().read<RK16>())
+        let _ = app.register_system(.Update, "k17", vein_ecs.Access.new().read<RK17>())
+        let _ = app.register_system(.Update, "k18", vein_ecs.Access.new().read<RK18>())
+        let _ = app.register_system(.Update, "k19", vein_ecs.Access.new().read<RK19>())
+        let _ = app.register_system(.Update, "k20", vein_ecs.Access.new().read<RK20>())
+        let _ = app.register_system(.Update, "k21", vein_ecs.Access.new().read<RK21>())
+        let _ = app.register_system(.Update, "k22", vein_ecs.Access.new().read<RK22>())
+        let _ = app.register_system(.Update, "k23", vein_ecs.Access.new().read<RK23>())
+        let _ = app.register_system(.Update, "k24", vein_ecs.Access.new().read<RK24>())
+        let _ = app.register_system(.Update, "k25", vein_ecs.Access.new().read<RK25>())
+        let _ = app.register_system(.Update, "k26", vein_ecs.Access.new().read<RK26>())
+        let _ = app.register_system(.Update, "k27", vein_ecs.Access.new().read<RK27>())
+        let _ = app.register_system(.Update, "k28", vein_ecs.Access.new().read<RK28>())
+        let _ = app.register_system(.Update, "k29", vein_ecs.Access.new().read<RK29>())
+        let _ = app.register_system(.Update, "k30", vein_ecs.Access.new().read<RK30>())
+        let _ = app.register_system(.Update, "k31", vein_ecs.Access.new().read<RK31>())
+        let _ = app.register_system(.Update, "k32", vein_ecs.Access.new().read<RK32>())
+        let _ = app.register_system(.Update, "k33", vein_ecs.Access.new().read<RK33>())
+        let _ = app.register_system(.Update, "k34", vein_ecs.Access.new().read<RK34>())
+        let _ = app.register_system(.Update, "k35", vein_ecs.Access.new().read<RK35>())
+        let _ = app.register_system(.Update, "k36", vein_ecs.Access.new().read<RK36>())
+        let _ = app.register_system(.Update, "k37", vein_ecs.Access.new().read<RK37>())
+        let _ = app.register_system(.Update, "k38", vein_ecs.Access.new().read<RK38>())
+        let _ = app.register_system(.Update, "k39", vein_ecs.Access.new().read<RK39>())
+        let _ = app.register_system(.Update, "k40", vein_ecs.Access.new().read<RK40>())
+        let _ = app.register_system(.Update, "k41", vein_ecs.Access.new().read<RK41>())
+        let _ = app.register_system(.Update, "k42", vein_ecs.Access.new().read<RK42>())
+        let _ = app.register_system(.Update, "k43", vein_ecs.Access.new().read<RK43>())
+        let _ = app.register_system(.Update, "k44", vein_ecs.Access.new().read<RK44>())
+        let _ = app.register_system(.Update, "k45", vein_ecs.Access.new().read<RK45>())
+        let _ = app.register_system(.Update, "k46", vein_ecs.Access.new().read<RK46>())
+        let _ = app.register_system(.Update, "k47", vein_ecs.Access.new().read<RK47>())
+        let _ = app.register_system(.Update, "k48", vein_ecs.Access.new().read<RK48>())
+        let _ = app.register_system(.Update, "k49", vein_ecs.Access.new().read<RK49>())
+        let _ = app.register_system(.Update, "k50", vein_ecs.Access.new().read<RK50>())
+        let _ = app.register_system(.Update, "k51", vein_ecs.Access.new().read<RK51>())
+        let _ = app.register_system(.Update, "k52", vein_ecs.Access.new().read<RK52>())
+        let _ = app.register_system(.Update, "k53", vein_ecs.Access.new().read<RK53>())
+        let _ = app.register_system(.Update, "k54", vein_ecs.Access.new().read<RK54>())
+        let _ = app.register_system(.Update, "k55", vein_ecs.Access.new().read<RK55>())
+        let _ = app.register_system(.Update, "k56", vein_ecs.Access.new().read<RK56>())
+        let _ = app.register_system(.Update, "k57", vein_ecs.Access.new().read<RK57>())
+        let _ = app.register_system(.Update, "k58", vein_ecs.Access.new().read<RK58>())
+        let _ = app.register_system(.Update, "k59", vein_ecs.Access.new().read<RK59>())
+        let _ = app.register_system(.Update, "k60", vein_ecs.Access.new().read<RK60>())
+        let _ = app.register_system(.Update, "k61", vein_ecs.Access.new().read<RK61>())
+        let _ = app.register_system(.Update, "k62", vein_ecs.Access.new().read<RK62>())
+        let _ = app.register_system(.Update, "k63", vein_ecs.Access.new().read<RK63>())
+        let _ = app.register_system(.Update, "k64", vein_ecs.Access.new().read<RK64>())
+    }
+}
+
+@derive(Copy, Show) priv struct RK0 {} impl vein_ecs.Component for RK0 { fn type_key() -> str { "ov::0" } }
+@derive(Copy, Show) priv struct RK1 {} impl vein_ecs.Component for RK1 { fn type_key() -> str { "ov::1" } }
+@derive(Copy, Show) priv struct RK2 {} impl vein_ecs.Component for RK2 { fn type_key() -> str { "ov::2" } }
+@derive(Copy, Show) priv struct RK3 {} impl vein_ecs.Component for RK3 { fn type_key() -> str { "ov::3" } }
+@derive(Copy, Show) priv struct RK4 {} impl vein_ecs.Component for RK4 { fn type_key() -> str { "ov::4" } }
+@derive(Copy, Show) priv struct RK5 {} impl vein_ecs.Component for RK5 { fn type_key() -> str { "ov::5" } }
+@derive(Copy, Show) priv struct RK6 {} impl vein_ecs.Component for RK6 { fn type_key() -> str { "ov::6" } }
+@derive(Copy, Show) priv struct RK7 {} impl vein_ecs.Component for RK7 { fn type_key() -> str { "ov::7" } }
+@derive(Copy, Show) priv struct RK8 {} impl vein_ecs.Component for RK8 { fn type_key() -> str { "ov::8" } }
+@derive(Copy, Show) priv struct RK9 {} impl vein_ecs.Component for RK9 { fn type_key() -> str { "ov::9" } }
+@derive(Copy, Show) priv struct RK10 {} impl vein_ecs.Component for RK10 { fn type_key() -> str { "ov::10" } }
+@derive(Copy, Show) priv struct RK11 {} impl vein_ecs.Component for RK11 { fn type_key() -> str { "ov::11" } }
+@derive(Copy, Show) priv struct RK12 {} impl vein_ecs.Component for RK12 { fn type_key() -> str { "ov::12" } }
+@derive(Copy, Show) priv struct RK13 {} impl vein_ecs.Component for RK13 { fn type_key() -> str { "ov::13" } }
+@derive(Copy, Show) priv struct RK14 {} impl vein_ecs.Component for RK14 { fn type_key() -> str { "ov::14" } }
+@derive(Copy, Show) priv struct RK15 {} impl vein_ecs.Component for RK15 { fn type_key() -> str { "ov::15" } }
+@derive(Copy, Show) priv struct RK16 {} impl vein_ecs.Component for RK16 { fn type_key() -> str { "ov::16" } }
+@derive(Copy, Show) priv struct RK17 {} impl vein_ecs.Component for RK17 { fn type_key() -> str { "ov::17" } }
+@derive(Copy, Show) priv struct RK18 {} impl vein_ecs.Component for RK18 { fn type_key() -> str { "ov::18" } }
+@derive(Copy, Show) priv struct RK19 {} impl vein_ecs.Component for RK19 { fn type_key() -> str { "ov::19" } }
+@derive(Copy, Show) priv struct RK20 {} impl vein_ecs.Component for RK20 { fn type_key() -> str { "ov::20" } }
+@derive(Copy, Show) priv struct RK21 {} impl vein_ecs.Component for RK21 { fn type_key() -> str { "ov::21" } }
+@derive(Copy, Show) priv struct RK22 {} impl vein_ecs.Component for RK22 { fn type_key() -> str { "ov::22" } }
+@derive(Copy, Show) priv struct RK23 {} impl vein_ecs.Component for RK23 { fn type_key() -> str { "ov::23" } }
+@derive(Copy, Show) priv struct RK24 {} impl vein_ecs.Component for RK24 { fn type_key() -> str { "ov::24" } }
+@derive(Copy, Show) priv struct RK25 {} impl vein_ecs.Component for RK25 { fn type_key() -> str { "ov::25" } }
+@derive(Copy, Show) priv struct RK26 {} impl vein_ecs.Component for RK26 { fn type_key() -> str { "ov::26" } }
+@derive(Copy, Show) priv struct RK27 {} impl vein_ecs.Component for RK27 { fn type_key() -> str { "ov::27" } }
+@derive(Copy, Show) priv struct RK28 {} impl vein_ecs.Component for RK28 { fn type_key() -> str { "ov::28" } }
+@derive(Copy, Show) priv struct RK29 {} impl vein_ecs.Component for RK29 { fn type_key() -> str { "ov::29" } }
+@derive(Copy, Show) priv struct RK30 {} impl vein_ecs.Component for RK30 { fn type_key() -> str { "ov::30" } }
+@derive(Copy, Show) priv struct RK31 {} impl vein_ecs.Component for RK31 { fn type_key() -> str { "ov::31" } }
+@derive(Copy, Show) priv struct RK32 {} impl vein_ecs.Component for RK32 { fn type_key() -> str { "ov::32" } }
+@derive(Copy, Show) priv struct RK33 {} impl vein_ecs.Component for RK33 { fn type_key() -> str { "ov::33" } }
+@derive(Copy, Show) priv struct RK34 {} impl vein_ecs.Component for RK34 { fn type_key() -> str { "ov::34" } }
+@derive(Copy, Show) priv struct RK35 {} impl vein_ecs.Component for RK35 { fn type_key() -> str { "ov::35" } }
+@derive(Copy, Show) priv struct RK36 {} impl vein_ecs.Component for RK36 { fn type_key() -> str { "ov::36" } }
+@derive(Copy, Show) priv struct RK37 {} impl vein_ecs.Component for RK37 { fn type_key() -> str { "ov::37" } }
+@derive(Copy, Show) priv struct RK38 {} impl vein_ecs.Component for RK38 { fn type_key() -> str { "ov::38" } }
+@derive(Copy, Show) priv struct RK39 {} impl vein_ecs.Component for RK39 { fn type_key() -> str { "ov::39" } }
+@derive(Copy, Show) priv struct RK40 {} impl vein_ecs.Component for RK40 { fn type_key() -> str { "ov::40" } }
+@derive(Copy, Show) priv struct RK41 {} impl vein_ecs.Component for RK41 { fn type_key() -> str { "ov::41" } }
+@derive(Copy, Show) priv struct RK42 {} impl vein_ecs.Component for RK42 { fn type_key() -> str { "ov::42" } }
+@derive(Copy, Show) priv struct RK43 {} impl vein_ecs.Component for RK43 { fn type_key() -> str { "ov::43" } }
+@derive(Copy, Show) priv struct RK44 {} impl vein_ecs.Component for RK44 { fn type_key() -> str { "ov::44" } }
+@derive(Copy, Show) priv struct RK45 {} impl vein_ecs.Component for RK45 { fn type_key() -> str { "ov::45" } }
+@derive(Copy, Show) priv struct RK46 {} impl vein_ecs.Component for RK46 { fn type_key() -> str { "ov::46" } }
+@derive(Copy, Show) priv struct RK47 {} impl vein_ecs.Component for RK47 { fn type_key() -> str { "ov::47" } }
+@derive(Copy, Show) priv struct RK48 {} impl vein_ecs.Component for RK48 { fn type_key() -> str { "ov::48" } }
+@derive(Copy, Show) priv struct RK49 {} impl vein_ecs.Component for RK49 { fn type_key() -> str { "ov::49" } }
+@derive(Copy, Show) priv struct RK50 {} impl vein_ecs.Component for RK50 { fn type_key() -> str { "ov::50" } }
+@derive(Copy, Show) priv struct RK51 {} impl vein_ecs.Component for RK51 { fn type_key() -> str { "ov::51" } }
+@derive(Copy, Show) priv struct RK52 {} impl vein_ecs.Component for RK52 { fn type_key() -> str { "ov::52" } }
+@derive(Copy, Show) priv struct RK53 {} impl vein_ecs.Component for RK53 { fn type_key() -> str { "ov::53" } }
+@derive(Copy, Show) priv struct RK54 {} impl vein_ecs.Component for RK54 { fn type_key() -> str { "ov::54" } }
+@derive(Copy, Show) priv struct RK55 {} impl vein_ecs.Component for RK55 { fn type_key() -> str { "ov::55" } }
+@derive(Copy, Show) priv struct RK56 {} impl vein_ecs.Component for RK56 { fn type_key() -> str { "ov::56" } }
+@derive(Copy, Show) priv struct RK57 {} impl vein_ecs.Component for RK57 { fn type_key() -> str { "ov::57" } }
+@derive(Copy, Show) priv struct RK58 {} impl vein_ecs.Component for RK58 { fn type_key() -> str { "ov::58" } }
+@derive(Copy, Show) priv struct RK59 {} impl vein_ecs.Component for RK59 { fn type_key() -> str { "ov::59" } }
+@derive(Copy, Show) priv struct RK60 {} impl vein_ecs.Component for RK60 { fn type_key() -> str { "ov::60" } }
+@derive(Copy, Show) priv struct RK61 {} impl vein_ecs.Component for RK61 { fn type_key() -> str { "ov::61" } }
+@derive(Copy, Show) priv struct RK62 {} impl vein_ecs.Component for RK62 { fn type_key() -> str { "ov::62" } }
+@derive(Copy, Show) priv struct RK63 {} impl vein_ecs.Component for RK63 { fn type_key() -> str { "ov::63" } }
+@derive(Copy, Show) priv struct RK64 {} impl vein_ecs.Component for RK64 { fn type_key() -> str { "ov::64" } }
+
+@derive(Copy, Show)
+priv struct GoodGamePlugin {}
+
+impl Plugin for GoodGamePlugin {
+    fn name(_p: GoodGamePlugin) -> str { "GoodGamePlugin" }
+    fn build(_p: GoodGamePlugin, mut app: App) {
+        let a = app.register_system(
+            .FixedUpdate,
+            "step_pos",
+            vein_ecs.Access.new().write<RunnerCompPos>().res_mut<RunnerResWorld>(),
+        )
+        let b = app.register_system(
+            .FixedUpdate,
+            "render_pos",
+            vein_ecs.Access.new().read<RunnerCompPos>().res<RunnerResWorld>(),
+        )
+        app.order_chain(.FixedUpdate, [a, b])
+    }
+}
+
+test "runner HeadlessPlugin runs exact ticks with 1x FixedUpdate and forwards Tasks" {
+    let startup_hits = 0u64
+    let fixed_hits = 0u64
+    let update_hits = 0u64
+    let last_tick_seen = false
+    let parallel_sum = 0u64
+
+    provide { std.tasks.Tasks.Deterministic } {
+        let app = App.new()
+            .with_plugin(DefaultPlugins {})
+            .with_plugin(HeadlessPlugin.new(5u64, 60u32))
+            .with_plugin(GoodGamePlugin {})
+            .run_stages { ctx, _ctrl =>
+                match ctx.label {
+                    .Startup => { startup_hits = startup_hits + 1u64 },
+                    .FixedUpdate => {
+                        fixed_hits = fixed_hits + 1u64
+                        let buf = [1u64, 2u64, 3u64, 4u64]
+                        std.tasks.par_for_chunks_mut(mut buf, 2u64) { _, mut slice =>
+                            for i in 0u64..slice.len() {
+                                slice[i] = slice[i] * 2u64
+                            }
+                        }
+                        parallel_sum = buf[0u64] + buf[1u64] + buf[2u64] + buf[3u64]
+                    },
+                    .Update => {
+                        update_hits = update_hits + 1u64
+                        if ctx.is_last_tick {
+                            last_tick_seen = true
+                        }
+                    },
+                    _ => {},
+                }
+            }?
+
+        assert app.has_plugin("DefaultPlugins")
+        assert app.has_plugin("HeadlessPlugin")
+        assert app.has_plugin("GoodGamePlugin")
+        assert app.startup_done
+        assert !app.should_exit
+        assert startup_hits == 1u64
+        assert fixed_hits == 5u64
+        assert update_hits == 5u64
+        assert app.fixed_time.total_steps == 5u64
+        assert last_tick_seen
+        assert parallel_sum == 20u64
+    }
+}
+
+test "runner HeadlessPlugin.once and StageControl exit in Startup and mid-run" {
+    let frames = 0u64
+    let app = App.new()
+        .with_plugin(HeadlessPlugin.once())
+        .run_stages { ctx, _ctrl =>
+            if ctx.label == .Update {
+                frames = frames + 1u64
+            }
+        }?
+    assert frames == 1u64
+    assert app.startup_done
+
+    // StageControl.request_exit() inside Startup skips the frame loop and sets app.should_exit.
+    let skipped_frames = 0u64
+    let app_s = App.new()
+        .with_plugin(HeadlessPlugin.once())
+        .run_stages { ctx, mut ctrl =>
+            if ctx.label == .Startup {
+                ctrl.request_exit()
+            } else if ctx.label == .Update {
+                skipped_frames = skipped_frames + 1u64
+            }
+        }?
+    assert skipped_frames == 0u64
+    assert app_s.should_exit
+
+    // StageControl.request_exit() on tick 1 stops a 5-tick run cleanly after 2 ticks.
+    let run_ticks = 0u64
+    let app_m = App.new()
+        .with_plugin(HeadlessPlugin.new(5u64, 60u32))
+        .run_stages { ctx, mut ctrl =>
+            if ctx.label == .Update {
+                run_ticks = run_ticks + 1u64
+                if ctx.tick == 1u64 {
+                    ctrl.request_exit()
+                }
+            }
+        }?
+    assert run_ticks == 2u64
+    assert app_m.should_exit
+}
+
+test "runner validate_schedules surfaces CycleDetected and TooManyAccessKeys loudly" {
+    let app = App.new()
+        .with_plugin(HeadlessPlugin.once())
+        .with_plugin(CyclePlugin {})
+    let saw_cycle = try {
+        let _ = app.run_stages { _, _ => {} }?
+        false
+    } catch {
+        vein_ecs.ScheduleError.CycleDetected { .. } => true,
+        vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => false,
+    }
+    assert saw_cycle
+
+    let app_ov = App.new()
+        .with_plugin(HeadlessPlugin.once())
+        .with_plugin(OverflowKeysPlugin {})
+    let saw_overflow = try {
+        let _ = app_ov.run_stages { _, _ => {} }?
+        false
+    } catch {
+        vein_ecs.ScheduleError.TooManyAccessKeys { max } => max == 64u32,
+        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } => false,
+    }
+    assert saw_overflow
+}
+
+test "runner WindowPlugin paces exact FixedUpdate count with single Clock.now per frame" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.TestControl.reset()
+        std.sys.Clock.TestControl.set_step(std.time.millis(34i64))
+        // Trace (1x Clock.now per frame start, 1x at frame end):
+        // sync=34ms; f0 start=68 (dt=34 -> 2 fixed), end=102;
+        // f1 start=136 (dt=68 -> 4 fixed), end=170; f2 start=204 (dt=68 -> 4 fixed) => 10 exact!
+        let fixed_calls = 0u64
+        let updates = 0u64
+        let app = App.new()
+            .with_plugin(WindowPlugin.new("Demo", 1280u32, 720u32, 60u32).with_vsync(false))
+            .with_frame_limit(3u64)
+            .run_window_stages { ctx, _ctrl =>
+                match ctx.label {
+                    .FixedUpdate => { fixed_calls = fixed_calls + 1u64 },
+                    .Update => { updates = updates + 1u64 },
+                    _ => {},
+                }
+            }?
+        assert updates == 3u64
+        assert fixed_calls == 10u64
+
+        // App stays strictly std.Portable even with RunMode, AccessRegistry, and pending_schedule_err.
+        let m: std.sync.Mutex<App> = std.sync.Mutex.new(app)
+        m.with { a => assert a.has_plugin("WindowPlugin") }
+        let _ = (move m).into_inner()
+    }
+}

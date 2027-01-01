@@ -1,6 +1,6 @@
 namespace vein_app
 
-/// Pointer button identifier for Bevy 0.20 flat pointer events.
+/// Pointer button identifier for flat pointer events.
 @derive(Copy, Eq, Show)
 pub enum PointerButton {
     Left,
