@@ -311,3 +311,22 @@ test "isolated firefly is suppressed while a one pixel wide line survives" {
     let line = resolve_pass(src.view_of(), ids.view_of(), 3u64, 3u64, 1u64)
     assert line[12] > 200u8
 }
+
+test "wide resolve removes chroma variation but retains a reflected edge inside one primitive" {
+    let src = Vec.new<u8>()
+    let ids = Vec.filled<u32>(64u64, 0u32)
+    for x in 0u64..64u64 {
+        let base = if x < 32u64 { 60u8 } else { 180u8 }
+        let wave = if x % 8u64 < 4u64 { 10u8 } else { 0u8 }
+        src.push(base + wave)
+        src.push(base + 10u8 - wave)
+        src.push(base)
+    }
+    for step in [1u64, 2u64, 4u64, 8u64] {
+        src = resolve_pass(src.view_of(), ids.view_of(), 64u64, 1u64, step)
+    }
+    assert src[93] < 75u8 && src[96] > 175u8
+    for i in 12u64..20u64 {
+        assert src[i * 3u64] >= 63u8 && src[i * 3u64] <= 67u8
+    }
+}
