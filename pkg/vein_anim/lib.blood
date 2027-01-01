@@ -1,4 +1,0 @@
-namespace vein_anim
-
-/// Version string for vein_anim.
-pub fn version() -> str { "1.1.0" }

@@ -1,4 +1,0 @@
-namespace vein_ui
-
-/// Version string for vein_ui.
-pub fn version() -> str { "1.0.0" }

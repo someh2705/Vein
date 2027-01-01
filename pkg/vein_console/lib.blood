@@ -1,4 +1,0 @@
-namespace vein_console
-
-/// Version string for vein_console.
-pub fn version() -> str { "1.39.0" }

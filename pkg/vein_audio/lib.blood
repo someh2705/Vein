@@ -1,9 +1,0 @@
-namespace vein_audio
-
-// Modules in this namespace:
-// - audio.blood: AudioBus, Waveform, AudioError, SoundClip, Voice, AudioMixer, PcmProbe, render_samples
-// - dsp.blood: AdsrEnvelope, apply_lowpass, apply_delay, soft_clip, procedural SFX presets
-// - sequencer.blood: midi_to_hz, StepNote, PatternTrack, StepSequencer
-
-/// Version string for vein_audio.
-pub fn version() -> str { "1.0.0" }

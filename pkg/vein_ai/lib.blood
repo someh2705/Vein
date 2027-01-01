@@ -1,4 +1,0 @@
-namespace vein_ai
-
-/// Version string for vein_ai.
-pub fn version() -> str { "1.16.0" }

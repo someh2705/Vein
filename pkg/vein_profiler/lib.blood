@@ -1,4 +1,0 @@
-namespace vein_profiler
-
-/// Version string for vein_profiler.
-pub fn version() -> str { "1.30.0" }

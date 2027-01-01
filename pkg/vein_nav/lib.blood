@@ -1,4 +1,0 @@
-namespace vein_nav
-
-/// Version string for vein_nav.
-pub fn version() -> str { "1.9.0" }
