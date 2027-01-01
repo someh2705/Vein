@@ -47,9 +47,9 @@
   // ---------------------------------------------------------------------------
   const snippets = [
     {
-      label: "coin_cascade",
+      label: "Coin Cascade",
       file: "examples/coin_cascade/main.blood",
-      desc: "Derived SoA Components, compile-time Schedule validation, and zero-match Runner.run_fixed.",
+      desc: "Declarative components, focused update steps, and automatic schedule checks.",
       code: `@derive(Copy, std.SoA, Show, vein_ecs.Component)
 pub struct Coin { pub kind: u32, pub radius: f32 }
 
@@ -81,9 +81,9 @@ let done = vein_app.Runner.headless(spec.total_ticks, 60u32).run_fixed(
 )`,
     },
     {
-      label: "glass_room",
+      label: "Glass Room",
       file: "examples/glass_room/main.blood",
-      desc: "One-shot Runner.once() pipeline for raw unbiased 128 SPP path tracing.",
+      desc: "Composing scene setup, lighting, and output into a single reusable plugin.",
       code: `@derive(vein_app.Plugin)
 pub struct GlassRoomPlugin {
     startup: build_chamber_system.System,
@@ -107,9 +107,9 @@ let done = vein_app.Runner.once().run_stages(
 )`,
     },
     {
-      label: "ocean_balls",
+      label: "Ocean Balls",
       file: "examples/ocean_balls/main.blood",
-      desc: "4,096-ball buoyancy, broadphase benchmark, and parallel ocean rendering.",
+      desc: "Connecting ocean wave physics and rendering inside a clean game loop.",
       code: `@derive(vein_app.Plugin)
 pub struct OceanBallsPlugin {
     fixed_update: ocean_physics_system.System,

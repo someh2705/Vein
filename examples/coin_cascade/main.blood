@@ -218,8 +218,17 @@ pub fn run_cascade_sim(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let spec = CascadeSpec.flagship()
-        let stream_mode = try { std.sys.Fs.exists("/tmp/vein_coin_cascade_video.flag")? } catch { std.sys.IoError { .. } => false }
+        let base_spec = CascadeSpec.flagship()
+        let video_4k = try { std.sys.Fs.exists("/tmp/vein_coin_cascade_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
+        let hero_4k = try { std.sys.Fs.exists("/tmp/vein_coin_cascade_4k.flag")? } catch { std.sys.IoError { .. } => false }
+        let stream_mode = video_4k || (try { std.sys.Fs.exists("/tmp/vein_coin_cascade_video.flag")? } catch { std.sys.IoError { .. } => false })
+        let spec = if video_4k {
+            CascadeSpec { width: 3840u32, height: 2160u32, total_ticks: 180u64, coins_per_tick: 12u64, ..base_spec }
+        } else if hero_4k {
+            CascadeSpec { width: 3840u32, height: 2160u32, ..base_spec }
+        } else {
+            base_spec
+        }
         let mode: CascadeMode = if stream_mode { .StreamVideo } else { .HeroPpm }
         let res = run_cascade_sim(spec, mode)
         if stream_mode { return }
@@ -227,7 +236,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let ppm = ichor.encode_restir_ppm_p6(spec.width, spec.height, res.rgb.view_of())
         let wrote = try { std.sys.Fs.write_atomic(ppm_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
         let s = res.stats
-        let report = "Vein Coin Cascade v4.23.0 (Ichor 2025 HRC 2D GI + GT7 Tonemap, ${CoinCascadeRenderPipeline.pass_count()} ECS passes)\nCoins: ${s.disk_count} | Ticks: ${spec.total_ticks} (6.00 s @ 60 Hz) | Gears: ${res.world.gear_count()} | Articulated links: ${res.world.capsule_count()}\nContacts (final tick): active_pairs=${s.active_disk_pairs} | gear_hits=${s.gear_hits} | link_hits=${s.capsule_hits} | wall_hits=${s.segment_hits}\nStability: max_joint_error=${s.max_joint_error} | max_speed=${s.max_speed}\nTiming: physics=${res.physics_ns.to_f64() / 1.0e6} ms | hero_render=${res.render_ns.to_f64() / 1.0e6} ms | wrote=${wrote} | output=${ppm_path}\n"
+        let report = "Vein Coin Cascade (${spec.width}x${spec.height})\nCoins: ${s.disk_count} | Ticks: ${spec.total_ticks} | physics=${res.physics_ns.to_f64() / 1.0e6} ms | hero_render=${res.render_ns.to_f64() / 1.0e6} ms | wrote=${wrote} | output=${ppm_path}\n"
         let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
     }
 }

@@ -160,14 +160,21 @@ pub fn run_dining_walkthrough(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
+        let video_4k = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
+        if video_4k {
+            // Stream 36 frames (1.5 s @ 24 FPS) of native 3840x2160 raw RGB24 directly to stdout for ffmpeg
+            let _ = run_dining_walkthrough(3840u32, 2160u32, 36u64, true, 0u32)
+            return
+        }
         let video_mode = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_video.flag")? } catch { std.sys.IoError { .. } => false }
         if video_mode {
             // Stream 120 frames (4.0 s @ 30 FPS) of 768x432 raw RGB24 directly to stdout for ffmpeg
             let _ = run_dining_walkthrough(768u32, 432u32, 120u64, true, 0u32)
             return
         }
-        let w = 960u32
-        let h = 540u32
+        let hero_4k = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_4k.flag")? } catch { std.sys.IoError { .. } => false }
+        let w = if hero_4k { 3840u32 } else { 960u32 }
+        let h = if hero_4k { 2160u32 } else { 540u32 }
         let res = run_dining_walkthrough(w, h, 1u64, false, 0u32)
         let ppm_path = "/tmp/vein_nordic_dining.ppm"
         let ppm = ichor.encode_restir_ppm_p6(w, h, res.rgb.view_of())
@@ -175,7 +182,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let cache_ms = res.cache_ns.to_f64() / 1.0e6
         let frame_ms = res.render_ns.to_f64() / 1.0e6
         let fps = if frame_ms > 0.0 { 1000.0 / frame_ms } else { 0.0 }
-        let report = "=== Vein Nordic Dining Room (Ichor 2026 Split Radiance Cascades + Spatial MIS + GT7) ===\nPipeline: ${NordicDiningPipeline.pass_count()} ECS passes | Schedule: ${NordicDiningSchedule.system_count()} systems\nResolution: ${w}x${h} (${res.workers} threads) | Zero-Noise 3D GI Probe Cache: ${cache_ms} ms\nPer-frame render: ${frame_ms} ms/frame (${fps} FPS) | wrote=${wrote} | output=${ppm_path}\n"
+        let report = "=== Vein Nordic Dining Room (${w}x${h}, ${res.workers} threads) ===\nCache: ${cache_ms} ms | Render: ${frame_ms} ms/frame (${fps} FPS) | wrote=${wrote} | output=${ppm_path}\n"
         let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
     }
 }

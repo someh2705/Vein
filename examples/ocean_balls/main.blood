@@ -213,7 +213,41 @@ pub fn run_ocean_app(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let out = run_ocean_app(OceanDemoSpec.flagship())
+        let video_4k = try { std.sys.Fs.exists("/tmp/vein_ocean_balls_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
+        if video_4k {
+            let base = OceanDemoSpec.flagship()
+            let rspec = OceanRenderSpec { width: 3840u32, height: 2160u32, spp: 1u32, fast_mode: true, ..base.render }
+            let physics = spawn_ocean_bodies(base.sim, base.waves)
+            let cfg = to_buoyancy_config(base.sim)
+            let cam = build_ocean_camera(3840u32, 2160u32)
+            let mats = base.materials.view_of()
+            let rgb = Vec.with_capacity<u8>(3840u64 * 2160u64 * 3u64)
+            let ticks = 60u32
+            for _ in 0u32..ticks {
+                let h = base.sim.dt
+                for _ in 0u32..2u32 {
+                    physics.sim_time = physics.sim_time + h
+                    let _ = physics.step_buoyancy_stage(base.waves, h, cfg)
+                    let _ = physics.step_contacts_stage(cfg)
+                }
+                let bvh = build_spheres_bvh(physics)
+                let rcfg = to_ocean_render_config(rspec, physics.sim_time)
+                let _ = ichor.render_ocean_rgb24_into(bvh, mats, base.waves, cam, rcfg, true, rspec.workers, mut rgb)
+                let _ = try { std.sys.Stdio.write_out(rgb.view_of())?; true } catch { std.sys.IoError { .. } => false }
+            }
+            return
+        }
+        let hero_4k = try { std.sys.Fs.exists("/tmp/vein_ocean_balls_4k.flag")? } catch { std.sys.IoError { .. } => false }
+        let base_spec = OceanDemoSpec.flagship()
+        let spec = if hero_4k {
+            OceanDemoSpec {
+                render: OceanRenderSpec { width: 3840u32, height: 2160u32, spp: 2u32, fast_mode: true, ..base_spec.render },
+                ..base_spec
+            }
+        } else {
+            base_spec
+        }
+        let out = run_ocean_app(move spec)
         let img = match out.image { .Some(v) => v, .None => return }
         let bp = match out.bp_cmp { .Some(v) => v, .None => return }
         let ppm = ichor.encode_ppm_p6_image(img)

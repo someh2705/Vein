@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein — Raw Physics &amp; Path Tracing in Blood</title>
-  <meta name="description" content="100% raw engine output in pure Blood: 128 SPP path tracing, 4,096-ball sunlit ocean physics at 1440p60, and 2,048-coin 2D rigid-body cascade at 720p60." />
+  <title>Vein — Real-Time Graphics &amp; Physics in Blood</title>
+  <meta name="description" content="A modern game engine in Blood powered by the Ichor graphics engine — 4K real-time lighting, interior walkthroughs, ocean buoyancy, and 2D physics." />
   <meta name="theme-color" content="#090a0e" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090a0e'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -32,90 +32,72 @@
   <main>
     <section class="hero" aria-labelledby="hero-title">
       <div class="container">
-        <p class="hero-kicker">100% raw Ichor graphics engine output — zero denoiser, zero upscaling</p>
-        <h1 id="hero-title">Raw physics and path tracing in pure Blood.</h1>
+        <p class="hero-kicker">Powered by the Ichor graphics engine — captured directly in 4K</p>
+        <h1 id="hero-title">Real-time lighting and physics in pure Blood.</h1>
         <div class="hero-ctas">
-          <a href="#showcases" class="btn btn-primary">Watch Showcases</a>
+          <a href="#showcases" class="btn btn-primary">Explore Showcases</a>
           <a href="https://github.com/someh2705/Vein" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>
-
-        <dl class="stat-strip">
-          <div>
-            <dt>Glass Room (128 SPP raw)</dt>
-            <dd>6.83 Mrays/s</dd>
-          </div>
-          <div>
-            <dt>Ocean Physics (4,096 balls)</dt>
-            <dd>4.75M steps/s</dd>
-          </div>
-          <div>
-            <dt>XzCsrGrid vs cold Bvh3D</dt>
-            <dd>20.28x faster</dd>
-          </div>
-          <div>
-            <dt>1-line check (Blood 0.0.28)</dt>
-            <dd>192 ms</dd>
-          </div>
-        </dl>
       </div>
     </section>
 
     <section class="section" id="showcases" aria-labelledby="showcases-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="showcases-title">Showcases</h2>
-          <p>Every frame and pixel rendered natively on 4 OS threads in Blood <code>0.0.28</code>.</p>
+          <h2 id="showcases-title">4K Showcases</h2>
+          <p>Every image and video below is rendered directly by Vein with no external post-processing.</p>
         </div>
 
         <div class="showcase-stack">
           <article class="media-card">
             <div class="media-head">
               <div>
-                <h3>ocean_balls</h3>
-                <span class="media-sub">Native 2560x1440 @ 60 fps · 4,096 balls · 10 densities · 8 Gerstner octaves</span>
+                <h3>Nordic Dining</h3>
+                <span class="media-sub">Sunlit Scandinavian interior walkthrough</span>
               </div>
-              <span class="media-pill">1440p60 MP4</span>
+              <span class="media-pill">4K Video</span>
+            </div>
+            <video class="media-frame" autoplay loop muted playsinline controls poster="assets/nordic_dining_render.png">
+              <source src="assets/nordic_dining_walkthrough.mp4" type="video/mp4" />
+            </video>
+          </article>
+
+          <article class="media-card">
+            <div class="media-head">
+              <div>
+                <h3>Ocean Balls</h3>
+                <span class="media-sub">Floating and sinking objects across sunlit ocean waves</span>
+              </div>
+              <span class="media-pill">4K Video</span>
             </div>
             <video class="media-frame" autoplay loop muted playsinline controls poster="assets/ocean_balls_render.png">
-              <source src="assets/ocean_balls_1440p60.mp4" type="video/mp4" />
+              <source src="assets/ocean_balls_4k.mp4" type="video/mp4" />
             </video>
-            <div class="media-foot">
-              <span>Physics: <strong>310.26 ms</strong> (4.75M ball-substeps/s, 1.74 g) · Broadphase: XzCsrGrid 0.23 ms vs cold Bvh3D 4.67 ms (<strong>20.28x</strong>, 256 == 256 pairs)</span>
-              <code>blood run --release ocean_balls.main</code>
-            </div>
           </article>
 
           <div class="media-pair">
             <article class="media-card">
               <div class="media-head">
                 <div>
-                  <h3>coin_cascade</h3>
-                  <span class="media-sub">Native 1280x720 @ 60 fps · 2,048 coins · 5 gears · 2x 3-link arms</span>
+                  <h3>Coin Cascade</h3>
+                  <span class="media-sub">2D coins, spinning gears, and articulated arms with soft lighting</span>
                 </div>
-                <span class="media-pill">720p60 MP4</span>
+                <span class="media-pill">4K Video</span>
               </div>
               <video class="media-frame" autoplay loop muted playsinline controls poster="assets/coin_cascade_render.png">
-                <source src="assets/coin_cascade_60fps.mp4" type="video/mp4" />
+                <source src="assets/coin_cascade_4k.mp4" type="video/mp4" />
               </video>
-              <div class="media-foot">
-                <span>Physics: <strong>946.48 ms</strong> (2.63 ms/tick, ramped 0-&gt;2,048, pin err 0.000263) · SDF render: <strong>12.72 ms</strong> (78.6 FPS)</span>
-                <code>blood run --release coin_cascade.main</code>
-              </div>
             </article>
 
             <article class="media-card">
               <div class="media-head">
                 <div>
-                  <h3>glass_room</h3>
-                  <span class="media-sub">Raw 640x360 @ 128 SPP · 99 prims · 123 BVH nodes · 3 area lights</span>
+                  <h3>Glass Room</h3>
+                  <span class="media-sub">Glass refraction, mirror metals, and soft indirect light</span>
                 </div>
-                <span class="media-pill">Raw Unfiltered</span>
+                <span class="media-pill">4K Render</span>
               </div>
-              <img class="media-frame" src="assets/glass_room_render.png" alt="Glass Room rendered raw at 128 SPP with zero denoiser in pure Blood" />
-              <div class="media-foot">
-                <span>240.97M rays in <strong>35.27 s</strong> · <strong>6.83 Mrays/sec</strong> · zero denoiser, unbiased 2D R2 QMC + NEE/MIS</span>
-                <code>blood run --release glass_room.main</code>
-              </div>
+              <img class="media-frame" src="assets/glass_room_render.png" alt="Glass Room 4K showcase" />
             </article>
           </div>
         </div>
@@ -125,8 +107,8 @@
     <section class="section" id="code" aria-labelledby="code-title">
       <div class="container">
         <div class="section-head">
-          <h2 id="code-title">Real ECS code</h2>
-          <p><code>@derive(Copy, std.SoA)</code> components, conflict-free schedules, and Blood effect DI.</p>
+          <h2 id="code-title">Clean Game Code</h2>
+          <p>Declarative components, focused systems, and compile-time scene scheduling.</p>
         </div>
 
         <div class="code-viewer">
@@ -146,8 +128,8 @@
     <section class="section" id="run" aria-labelledby="run-title">
       <div class="container">
         <div class="section-head compact">
-          <h2 id="run-title">Run locally</h2>
-          <p>Requires Blood <code>0.0.28</code>.</p>
+          <h2 id="run-title">Try It Locally</h2>
+          <p>Clone the repository and run any showcase directly.</p>
         </div>
         <div class="code-panel">
           <div class="code-meta">
@@ -156,6 +138,7 @@
           </div>
           <pre class="code-pre"><code id="runCmds">git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein
 blood run --release glass_room.main
+blood run --release nordic_dining.main
 blood run --release ocean_balls.main
 blood run --release coin_cascade.main</code></pre>
         </div>
@@ -165,7 +148,7 @@ blood run --release coin_cascade.main</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Vein · MIT License · Blood 0.0.28</span>
+      <span>Vein · MIT License</span>
       <div class="footer-links">
         <a href="#showcases">Showcases</a>
         <a href="#code">Code</a>

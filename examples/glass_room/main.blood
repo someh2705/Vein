@@ -286,17 +286,21 @@ pub fn run_glass_room_restir(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let restir_mode = try { std.sys.Fs.exists("/tmp/vein_glass_room_restir.flag")? } catch { std.sys.IoError { .. } => false }
+        let restir_4k = try { std.sys.Fs.exists("/tmp/vein_glass_room_4k.flag")? } catch { std.sys.IoError { .. } => false }
+        let restir_mode = restir_4k || (try { std.sys.Fs.exists("/tmp/vein_glass_room_restir.flag")? } catch { std.sys.IoError { .. } => false })
         if restir_mode {
-            let res = run_glass_room_restir(640u32, 360u32, 16u64)
+            let rw = if restir_4k { 3840u32 } else { 640u32 }
+            let rh = if restir_4k { 2160u32 } else { 360u32 }
+            let rf = if restir_4k { 8u64 } else { 16u64 }
+            let res = run_glass_room_restir(rw, rh, rf)
             let avg_ms = (res.total_ns.to_f64() / 1.0e6) / res.frames.to_f64()
             let total_ms = res.total_ns.to_f64() / 1.0e6
             let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 }
             let mrays_s = (res.total_rays.to_f64() / 1.0e6) / (res.total_ns.to_f64() / 1.0e9)
             let out_path = "/tmp/vein_glass_room_restir.ppm"
-            let ppm = ichor.encode_restir_ppm_p6(640u32, 360u32, res.rgb.view_of())
+            let ppm = ichor.encode_restir_ppm_p6(rw, rh, res.rgb.view_of())
             let wrote = try { std.sys.Fs.write_atomic(out_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
-            let report = "=== Glass Room 2025-2026 ECS ReSTIR-CGNS Path Tracer (Same 640x360 Scene) ===\nPipeline: ${GlassRoomRestirPipeline.pass_count()} ECS passes (SIGGRAPH 2025 Reservoir Splatting + HPG 2026 CGNS + EG 2026 Pairwise MIS + SIGGRAPH 2025 GT7 Tonemap)\nPer-frame (${res.workers} threads): ${avg_ms} ms/frame (${fps} FPS) | ${mrays_s} Mrays/sec\n16-frame converged total: ${total_ms} ms (${res.total_rays} rays) vs Offline 128 SPP (35270 ms): ${35270.0 / avg_ms}x faster/frame (${35270.0 / total_ms}x faster converged)\nOutput: ${out_path} (wrote=${wrote})\n"
+            let report = "=== Glass Room Ichor ECS ReSTIR-CGNS (${rw}x${rh}) ===\nPer-frame (${res.workers} threads): ${avg_ms} ms/frame (${fps} FPS) | ${mrays_s} Mrays/sec | ${rf}-frame total: ${total_ms} ms | Output: ${out_path} (wrote=${wrote})\n"
             let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
             return
         }

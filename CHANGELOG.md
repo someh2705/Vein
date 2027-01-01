@@ -4,6 +4,17 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.27.0] — 2027-01-01
+
+### Showcase & Docs — Native 4K Media Assets & Clean Product-Focused Docs
+- **Native 4K (`3840×2160`) Showcase Images & Videos:**
+  - Re-rendered all 4 showcase images (`glass_room_render.png`, `nordic_dining_render.png`, `ocean_balls_render.png`, `coin_cascade_render.png`) and all 3 showcase videos (`nordic_dining_walkthrough.mp4`, `ocean_balls_4k.mp4`, `coin_cascade_4k.mp4`) directly from the engine at native `3840×2160` resolution.
+  - Added native 4K render/stream flags across `examples/{glass_room,nordic_dining,ocean_balls,coin_cascade}/main.blood` and skipped redundant 4× RGSS supersampling at `>= 2560px` width in `pkg/ichor/src_3d.blood`.
+- **Clean Product-Focused Documentation (`README.md`, `docs/AGENDA.md`, `site/index.html`, `site/app.js`):**
+  - Removed all Markdown tables, benchmark numbers, and internal technical/function jargon from prose; restricted all code identifiers strictly to fenced code blocks.
+
+---
+
 ## [4.26.0] — 2027-01-01
 
 ### Fix & Quality — Complete Ichor ReSTIR-CGNS Blotch & Specular Firefly Elimination

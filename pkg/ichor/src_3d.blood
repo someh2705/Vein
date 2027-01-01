@@ -1088,7 +1088,7 @@ pub fn ichor_3d_src_shade_system(
             for px in 0u32..cfg.width {
                 let idx = row + px.to_u64()
                 let rot = src_ign(px, py) * two_pi
-                if src_is_edge_pixel(gv, cfg.width, cfg.height, px, py) {
+                if cfg.width < 2560u32 && src_is_edge_pixel(gv, cfg.width, cfg.height, px, py) {
                     let ar = 0.0f32
                     let ag = 0.0f32
                     let ab = 0.0f32
