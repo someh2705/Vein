@@ -4,6 +4,18 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.23.0] — 2027-01-01
+
+### Feature — Ichor 3D ReSTIR GI + VMV 2026 Pseudo Caustics & Unified 2025 HRC 2D GI
+- **Ichor 3D Noise & Firefly Elimination (`pkg/ichor/rt_restir.blood`):**
+  - Added **ReSTIR GI** (`RtGiReservoir`, 52 B `Copy`) with full temporal reservoir splatting (**Liu et al., SIGGRAPH 2025**) + **HPG 2026 CGNS** spatial reuse + **EG 2026 Pairwise MIS** + bounded-Jacobian reconnection & luminance-preserving firefly compression (**ReSTIR PT Enhanced, I3D 2026**) + all-light secondary NEE, slashing indirect GI noise on walls and checkered floor.
+  - Added **Deterministic Fresnel Reflection + Refraction Splitting** across both entry and exit glass faces (eliminating stochastic Fresnel sparkle on glass walls, back conservatory panes, glass cube, and crystal sphere) and **Brüll, Kern, Grosch (EG VMV 2026) Fast Pseudo Caustics** (`eval_light_transmittance`) for deterministic refractive caustic transmittance.
+- **Unified 2D/3D Render Graph & 2025 HRC 2D GI (`pkg/ichor/hrc_2d.blood`, `rt_restir_pipeline.blood`):**
+  - Unified `@derive(ichor.RenderPipeline)` compile-time render-graph deriver shared across both 3D (`GlassRoomRestirPipeline`) and 2D (`CoinCascadeRenderPipeline`), sharing `@derive(vein_ecs.System)` passes, `@derive(vein_ecs.Resource)` buffers, and **SIGGRAPH 2025 GT7 Tone Mapping** (`tonemap_gt7_2025`).
+  - Implemented **Freeman, Sannikov, Margel (May 2025, arXiv:2505.02041) Holographic Radiance Cascades (HRC)** 2D Global Illumination across 3 standalone ECS passes (`ichor_2d_sdf_raster_system`, `ichor_2d_hrc_gi_system`, `ichor_2d_gt7_resolve_system`) and migrated `examples/coin_cascade` to the unified pipeline (`68.5 ms` hero render at 1280×720 with 2048 coins + 2D GI).
+
+---
+
 ## [4.22.0] — 2027-01-01
 
 ### Breaking — Unified **Ichor** Graphics Engine (`pkg/ichor`) & Legacy Cleanup

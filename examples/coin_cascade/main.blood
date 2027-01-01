@@ -26,7 +26,7 @@ pub struct CascadeTimings {
     pub render_ns: u64,
 }
 
-/// World owning all Coin Cascade SoA component tables and resources.
+/// World owning all Coin Cascade SoA component tables and unified Ichor 2D ECS resources.
 pub struct CascadeWorld {
     pub coins: Coin.SoA,
     pub gears: Gear.SoA,
@@ -35,7 +35,11 @@ pub struct CascadeWorld {
     pub rng: CascadeRng,
     pub cfg: vein_physics.RotStepConfig2D,
     pub spec: CascadeSpec,
-    pub bufs: CascadeRenderBuffers,
+    pub scene: ichor.Ichor2DScene,
+    pub render_cfg: ichor.Ichor2DConfig,
+    pub sdf: ichor.Ichor2DSdfBuffer,
+    pub hrc: ichor.Ichor2DHrcBuffer,
+    pub output: ichor.Ichor2DOutput,
     pub stats: vein_physics.RotStepStats2D,
     pub timings: CascadeTimings,
     pub stream: bool,
@@ -84,37 +88,47 @@ pub fn physics_2d_system(
 }
 
 @derive(vein_ecs.System)
-pub fn raster_frame_system(
+pub fn sync_2d_scene_system(
     physics: vein_physics.PhysicsWorld2DRot,
-    spec: CascadeSpec,
+    mut scene: ichor.Ichor2DScene,
+) {
+    sync_render_buffers(physics, mut scene)
+}
+
+@derive(vein_ecs.System)
+pub fn stream_2d_frame_system(
     stream: bool,
-    frame: vein_app.Frame,
-    mut bufs: CascadeRenderBuffers,
-    mut timings: CascadeTimings,
-) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    if !stream && !frame.is_last { return }
-    let t0 = std.sys.Clock.now()
-    sync_render_buffers(physics, mut bufs)
-    let view = ichor.Raster2DView {
-        width: spec.width, height: spec.height, center_x: 0.0f32, center_y: 0.0f32,
-        world_height: spec.world_height, workers: spec.workers, show_grid: true,
-    }
-    ichor.render_raster2d_rgb24_into(
-        view, bufs.disks.view_of(), bufs.gears.view_of(),
-        bufs.capsules.view_of(), bufs.pins.view_of(),
-        bufs.segments.view_of(), bufs.rects.view_of(), mut bufs.rgb,
-    )
-    timings.render_ns = timings.render_ns + (std.sys.Clock.now() - t0)
+    output: ichor.Ichor2DOutput,
+) needs { std.sys.Stdio } {
     if stream {
-        let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bufs.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Stdio.write_out_or_broken_pipe(output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
     }
 }
 
-/// Reusable compile-time plugin grouping the Coin Cascade simulation and renderer.
+/// Unified compile-time 2D render graph (`@derive(ichor.RenderPipeline)`) — exact same deriver as Ichor 3D!
+@derive(ichor.RenderPipeline)
+pub struct CoinCascadeRenderPipeline {
+    world: CascadeWorld,
+    passes: (
+        sync_2d_scene_system.System,
+        ichor.ichor_2d_sdf_raster_system.System,
+        ichor.ichor_2d_hrc_gi_system.System,
+        ichor.ichor_2d_gt7_resolve_system.System,
+        stream_2d_frame_system.System,
+    ),
+}
+
+/// Reusable compile-time plugin grouping the Coin Cascade simulation and unified Ichor 2D HRC+GT7 renderer.
 @derive(vein_app.Plugin)
 pub struct CoinCascadePlugin {
     fixed_update: (coin_dispenser_system.System, gear_motor_system.System, physics_2d_system.System),
-    post_update: raster_frame_system.System,
+    post_update: (
+        sync_2d_scene_system.System,
+        ichor.ichor_2d_sdf_raster_system.System,
+        ichor.ichor_2d_hrc_gi_system.System,
+        ichor.ichor_2d_gt7_resolve_system.System,
+        stream_2d_frame_system.System,
+    ),
 }
 
 /// Compile-time validated schedule binding `CascadeWorld` to `CoinCascadePlugin`.
@@ -136,7 +150,7 @@ pub struct CascadeResult {
     pub render_ns: u64,
 }
 
-/// Runs the Coin Cascade simulation via `Runner.headless(...).run_fixed(...)` (zero match dispatch).
+/// Runs the Coin Cascade simulation via `Runner.headless(...).run_fixed(...)` with unified Ichor 2D HRC+GT7 passes.
 pub fn run_cascade_sim(
     spec: CascadeSpec,
     mode: CascadeMode,
@@ -147,6 +161,11 @@ pub fn run_cascade_sim(
     for i in 0u64..physics.gear_count() {
         gears.push(Gear { gear_idx: i, motor_omega: physics.gears[i].motor_omega })
     }
+    let render_cfg = ichor.Ichor2DConfig {
+        workers: spec.workers,
+        show_grid: true,
+        ..ichor.Ichor2DConfig.default_for(spec.width, spec.height, spec.world_height)
+    }
     let world = CascadeWorld {
         coins: Coin.SoA.new(),
         gears: move gears,
@@ -155,7 +174,11 @@ pub fn run_cascade_sim(
         rng: CascadeRng { state: spec.seed },
         cfg: CascadeSpec.physics_config(),
         spec,
-        bufs: CascadeRenderBuffers.new(spec.total_coins),
+        scene: ichor.Ichor2DScene.with_disk_capacity(spec.total_coins),
+        render_cfg,
+        sdf: ichor.Ichor2DSdfBuffer.new(),
+        hrc: ichor.Ichor2DHrcBuffer.new(),
+        output: ichor.Ichor2DOutput.new(),
         stats: vein_physics.RotStepStats2D {
             disk_count: 0u64, active_disk_pairs: 0u64, gear_hits: 0u64,
             capsule_hits: 0u64, segment_hits: 0u64, max_joint_error: 0.0f32, max_speed: 0.0f32,
@@ -171,15 +194,22 @@ pub fn run_cascade_sim(
             gear_motor_system(w.gears, mut w.physics)
             physics_2d_system(mut w.physics, w.cfg, w.spec, mut w.stats, mut w.timings)
         } },
-        { mut w, move _time, move frame, mut _ctrl =>
-            raster_frame_system(w.physics, w.spec, w.stream, frame, mut w.bufs, mut w.timings)
-        },
+        { mut w, move _time, move frame, mut _ctrl => {
+            if !w.stream && !frame.is_last { return }
+            let t0 = std.sys.Clock.now()
+            sync_2d_scene_system(w.physics, mut w.scene)
+            ichor.ichor_2d_sdf_raster_system(w.scene, w.render_cfg, mut w.sdf, mut w.output)
+            ichor.ichor_2d_hrc_gi_system(w.render_cfg, w.sdf, mut w.hrc)
+            ichor.ichor_2d_gt7_resolve_system(w.render_cfg, w.sdf, w.hrc, mut w.output)
+            w.timings.render_ns = w.timings.render_ns + (std.sys.Clock.now() - t0)
+            stream_2d_frame_system(w.stream, w.output)
+        } },
     )
 
     CascadeResult {
         coins: move done.coins,
         world: move done.physics,
-        rgb: move done.bufs.rgb,
+        rgb: move done.output.rgb,
         stats: done.stats,
         physics_ns: done.timings.physics_ns,
         render_ns: done.timings.render_ns,
@@ -194,10 +224,10 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let res = run_cascade_sim(spec, mode)
         if stream_mode { return }
         let ppm_path = "/tmp/vein_coin_cascade.ppm"
-        let ppm = ichor.encode_raster2d_ppm_p6(spec.width, spec.height, res.rgb.view_of())
+        let ppm = ichor.encode_restir_ppm_p6(spec.width, spec.height, res.rgb.view_of())
         let wrote = try { std.sys.Fs.write_atomic(ppm_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
         let s = res.stats
-        let report = "Vein Coin Cascade v4.20.0\nCoins: ${s.disk_count} | Ticks: ${spec.total_ticks} (6.00 s @ 60 Hz) | Gears: ${res.world.gear_count()} | Articulated links: ${res.world.capsule_count()}\nContacts (final tick): active_pairs=${s.active_disk_pairs} | gear_hits=${s.gear_hits} | link_hits=${s.capsule_hits} | wall_hits=${s.segment_hits}\nStability: max_joint_error=${s.max_joint_error} | max_speed=${s.max_speed}\nTiming: physics=${res.physics_ns.to_f64() / 1.0e6} ms | hero_render=${res.render_ns.to_f64() / 1.0e6} ms | wrote=${wrote} | output=${ppm_path}\n"
+        let report = "Vein Coin Cascade v4.23.0 (Ichor 2025 HRC 2D GI + GT7 Tonemap, ${CoinCascadeRenderPipeline.pass_count()} ECS passes)\nCoins: ${s.disk_count} | Ticks: ${spec.total_ticks} (6.00 s @ 60 Hz) | Gears: ${res.world.gear_count()} | Articulated links: ${res.world.capsule_count()}\nContacts (final tick): active_pairs=${s.active_disk_pairs} | gear_hits=${s.gear_hits} | link_hits=${s.capsule_hits} | wall_hits=${s.segment_hits}\nStability: max_joint_error=${s.max_joint_error} | max_speed=${s.max_speed}\nTiming: physics=${res.physics_ns.to_f64() / 1.0e6} ms | hero_render=${res.render_ns.to_f64() / 1.0e6} ms | wrote=${wrote} | output=${ppm_path}\n"
         let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
     }
 }

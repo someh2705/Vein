@@ -1,0 +1,59 @@
+namespace ichor
+
+/// Test ECS world proving 2D HRC+GT7 uses the exact same `@derive(ichor.RenderPipeline)` as 3D.
+priv struct Hrc2DTestWorld {
+    scene: Ichor2DScene,
+    cfg: Ichor2DConfig,
+    sdf: Ichor2DSdfBuffer,
+    hrc: Ichor2DHrcBuffer,
+    output: Ichor2DOutput,
+}
+
+@derive(RenderPipeline)
+priv struct Hrc2DTestPipeline {
+    world: Hrc2DTestWorld,
+    passes: (
+        ichor_2d_sdf_raster_system.System,
+        ichor_2d_hrc_gi_system.System,
+        ichor_2d_gt7_resolve_system.System,
+    ),
+}
+
+test "RenderPipeline derive validates 3-pass 2D HRC+GT7 ECS render graph at compile time" {
+    assert Hrc2DTestPipeline.pass_count() == 3u64
+    let plan = Hrc2DTestPipeline.pipeline_plan()
+    assert plan.contains("ichor_2d_sdf_raster_system")
+    assert plan.contains("ichor_2d_hrc_gi_system")
+    assert plan.contains("ichor_2d_gt7_resolve_system")
+}
+
+test "2025 HRC 2D GI propagates emitter radiance and occludes behind opaque barrier" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let scene = Ichor2DScene.with_disk_capacity(4u64)
+        scene.lights.push(Ichor2DLight.new(-3.0f32, 0.0f32, 1.0f32, 1.0f32, 0.8f32, 0.4f32, 3.0f32))
+        scene.segments.push(RasterSegment2D { ax: 0.0f32, ay: -4.0f32, bx: 0.0f32, by: 4.0f32, half_thickness: 0.2f32, style: 0u32 })
+        scene.disks.push(RasterDisk2D { x: -1.5f32, y: 0.0f32, angle: 0.0f32, radius: 0.4f32, kind: 0u32 })
+
+        let cfg = Ichor2DConfig {
+            grid_w: 24u32,
+            grid_h: 12u32,
+            workers: 1u32,
+            ..Ichor2DConfig.default_for(32u32, 16u32, 10.0f32)
+        }
+        let sdf = Ichor2DSdfBuffer.new()
+        let hrc = Ichor2DHrcBuffer.new()
+        let out = Ichor2DOutput.new()
+
+        ichor_2d_sdf_raster_system(scene, cfg, mut sdf, mut out)
+        ichor_2d_hrc_gi_system(cfg, sdf, mut hrc)
+        ichor_2d_gt7_resolve_system(cfg, sdf, hrc, mut out)
+
+        assert out.frame_index == 1u32
+        assert out.rgb.len() == 32u64 * 16u64 * 3u64
+
+        let left_idx = 6u64 * 24u64 + 8u64
+        let right_idx = 6u64 * 24u64 + 18u64
+        assert hrc.irr_r[left_idx] > 0.05f32
+        assert hrc.irr_r[left_idx] > hrc.irr_r[right_idx] * 1.5f32
+    }
+}

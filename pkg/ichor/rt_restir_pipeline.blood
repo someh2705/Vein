@@ -25,7 +25,12 @@ namespace ichor
 //      `{T}.pipeline_plan() -> str` and `{T}.pass_count() -> u64`.
 // ---------------------------------------------------------------------------
 
-/// Compile-time render-graph validator for ordered `@derive(vein_ecs.System)` render passes.
+/// Unified compile-time render-graph validator for ordered `@derive(vein_ecs.System)` 2D & 3D render passes.
+@deriver(derive_rt_pipeline, outputs: ["fn {T}.pipeline_plan", "fn {T}.pass_count"])
+@uses(vein_ecs.Read, vein_ecs.Write, vein_ecs.NeedsClock, vein_ecs.NeedsTasks, vein_ecs.NeedsStdio, vein_ecs.NeedsFs)
+pub trait RenderPipeline {}
+
+/// Backward-compatible alias for `@derive(RenderPipeline)`.
 @deriver(derive_rt_pipeline, outputs: ["fn {T}.pipeline_plan", "fn {T}.pass_count"])
 @uses(vein_ecs.Read, vein_ecs.Write, vein_ecs.NeedsClock, vein_ecs.NeedsTasks, vein_ecs.NeedsStdio, vein_ecs.NeedsFs)
 pub trait RtPipeline {}

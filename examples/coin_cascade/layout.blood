@@ -60,28 +60,7 @@ pub fn CascadeSpec.physics_config() -> vein_physics.RotStepConfig2D {
     }
 }
 
-/// Reusable render primitive buffers avoiding per-frame allocations during 60 fps video export.
-pub struct CascadeRenderBuffers {
-    pub disks: Vec<ichor.RasterDisk2D>,
-    pub gears: Vec<ichor.RasterGear2D>,
-    pub capsules: Vec<ichor.RasterCapsule2D>,
-    pub pins: Vec<ichor.RasterPin2D>,
-    pub segments: Vec<ichor.RasterSegment2D>,
-    pub rects: Vec<ichor.RasterRect2D>,
-    pub rgb: Vec<u8>,
-}
 
-pub fn CascadeRenderBuffers.new(coin_cap: u64) -> CascadeRenderBuffers {
-    CascadeRenderBuffers {
-        disks: Vec.with_capacity<ichor.RasterDisk2D>(coin_cap),
-        gears: Vec.with_capacity<ichor.RasterGear2D>(8u64),
-        capsules: Vec.with_capacity<ichor.RasterCapsule2D>(8u64),
-        pins: Vec.with_capacity<ichor.RasterPin2D>(8u64),
-        segments: Vec.with_capacity<ichor.RasterSegment2D>(16u64),
-        rects: Vec.with_capacity<ichor.RasterRect2D>(4u64),
-        rgb: Vec.new<u8>(),
-    }
-}
 
 /// Builds a 3-link articulated capsule arm pinned at `(pin_x, pin_y)` angling at `base_angle`.
 priv fn add_articulated_arm(
@@ -211,10 +190,10 @@ pub fn spawn_coin_batch(
     next_kind + count
 }
 
-/// Copies the current physics state into reusable `ichor.Raster2D` slices.
+/// Copies the current physics state into `ichor.Ichor2DScene` (geometry + 2025 HRC 2D lights).
 pub fn sync_render_buffers(
     world: vein_physics.PhysicsWorld2DRot,
-    mut buf: CascadeRenderBuffers,
+    mut buf: ichor.Ichor2DScene,
 ) {
     buf.disks.clear()
     let dv = world.disks.view_of()
@@ -297,5 +276,12 @@ pub fn sync_render_buffers(
         buf.rects.push(ichor.RasterRect2D {
             min_x: -2.55f32, min_y: 7.30f32, max_x: 2.55f32, max_y: 8.55f32, style: 0u32,
         })
+    }
+
+    if buf.lights.is_empty() {
+        // Three 2D studio emitters for 2025 Holographic Radiance Cascades (HRC) GI & soft shadows
+        buf.lights.push(ichor.Ichor2DLight.new(0.0f32, 6.85f32, 1.35f32, 1.0f32, 0.86f32, 0.56f32, 2.2f32))
+        buf.lights.push(ichor.Ichor2DLight.new(-8.2f32, 4.6f32, 1.25f32, 0.48f32, 0.78f32, 1.0f32, 1.45f32))
+        buf.lights.push(ichor.Ichor2DLight.new(8.2f32, 4.6f32, 1.25f32, 1.0f32, 0.68f32, 0.42f32, 1.45f32))
     }
 }

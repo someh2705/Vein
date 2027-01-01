@@ -1,25 +1,26 @@
 namespace ichor
 
 // ---------------------------------------------------------------------------
-// 2025-2026 ECS-Native Real-Time ReSTIR-CGNS Path Tracer (`ichor`).
+// 2025-2026 ECS-Native Real-Time ReSTIR-CGNS + ReSTIR GI Path Tracer (`ichor`).
 //
 // Research foundations (2025-2026 cutoff):
 //   - Liu et al. (SIGGRAPH 2025), "Reservoir Splatting for Temporal Path Resampling"
 //   - ReSTIR-CGNS (HPG 2026), "Compatibility-Guided Neighbor Selection for ReSTIR"
 //   - Stochastic Pairwise MIS (EG 2026), "Unbiased Large-Kernel Reuse in Real Time"
-//   - Real-Time Path Tracing in Games (SIGGRAPH 2025), signal-budgeted delta continuation
+//   - Brüll, Kern, Grosch (EG VMV 2026), "Fast Pseudo Caustics with Ray Differentials"
+//   - ReSTIR PT Enhanced (I3D 2026), bounded-Jacobian GI reuse & firefly compression
 //   - Polyphony Digital (SIGGRAPH 2025), "GT7 Physically Based Tone Mapping"
 //
 // Every pass is a standalone `@derive(vein_ecs.System)` function operating on
 // ECS Resources (`@derive(vein_ecs.Resource)`), validated at compile time by
-// `@derive(RtPipeline)` and `@derive(vein_app.Schedule)`.
+// `@derive(RenderPipeline)` / `@derive(RtPipeline)` and `@derive(vein_app.Schedule)`.
 // ---------------------------------------------------------------------------
 
 priv const RESTIR_EPS: f32 = 1.0e-5f32
 priv const RESTIR_INV_PI: f32 = 1.0f32 / std.f32.PI
 priv const RESTIR_STRIP_ROWS: u32 = 8u32
 
-/// Real-time ReSTIR-CGNS path tracer configuration (`@derive(vein_ecs.Resource)`).
+/// Real-time ReSTIR-CGNS + ReSTIR GI path tracer configuration (`@derive(vein_ecs.Resource)`).
 @derive(Copy, Show, vein_ecs.Resource)
 pub struct RtRestirConfig {
     pub width: u32,
@@ -36,18 +37,18 @@ pub struct RtRestirConfig {
     pub workers: u32,
 }
 
-/// Default interactive real-time ReSTIR-CGNS configuration.
+/// Default interactive real-time ReSTIR-CGNS + ReSTIR GI configuration.
 pub fn RtRestirConfig.default_for(width: u32, height: u32, seed: u64) -> RtRestirConfig {
     RtRestirConfig {
         width,
         height,
         seed,
         max_spec_depth: 10u32,
-        ris_candidates: 6u32,
-        spatial_candidates: 8u32,
-        spatial_neighbors: 3u32,
-        spatial_radius: 14.0f32,
-        temporal_m_cap: 20u32,
+        ris_candidates: 8u32,
+        spatial_candidates: 12u32,
+        spatial_neighbors: 4u32,
+        spatial_radius: 18.0f32,
+        temporal_m_cap: 24u32,
         exposure: 0.88f32,
         firefly_clamp: 12.0f32,
         workers: 0u32,
@@ -88,7 +89,7 @@ pub struct RtHitShade {
     pub is_metal: u32,
 }
 
-/// Compact 56-byte ReSTIR weighted reservoir (`Copy`, <= 64 B).
+/// Compact 56-byte ReSTIR Direct Illumination weighted reservoir (`Copy`, <= 64 B).
 @derive(Copy)
 pub struct RtReservoir {
     pub light_id: u32,
@@ -98,6 +99,27 @@ pub struct RtReservoir {
     pub lnx: f32,
     pub lny: f32,
     pub lnz: f32,
+    pub rad_r: f32,
+    pub rad_g: f32,
+    pub rad_b: f32,
+    pub w_sum: f32,
+    pub w_ucw: f32,
+    pub target_pdf: f32,
+    pub m_count: u32,
+}
+
+/// Compact 52-byte ReSTIR Global Illumination secondary-bounce reservoir (`Copy`, <= 64 B).
+///
+/// When `snx == 0 && sny == 0 && snz == 0`, `(sx, sy, sz)` encodes a unit sky direction;
+/// otherwise `(sx, sy, sz)` is the world-space secondary surface point with normal `(snx, sny, snz)`.
+@derive(Copy)
+pub struct RtGiReservoir {
+    pub sx: f32,
+    pub sy: f32,
+    pub sz: f32,
+    pub snx: f32,
+    pub sny: f32,
+    pub snz: f32,
     pub rad_r: f32,
     pub rad_g: f32,
     pub rad_b: f32,
@@ -125,7 +147,7 @@ priv fn hit_shade_empty() -> RtHitShade {
     }
 }
 
-/// Returns an empty ReSTIR reservoir.
+/// Returns an empty ReSTIR Direct Illumination reservoir.
 pub fn rt_reservoir_empty() -> RtReservoir {
     RtReservoir {
         light_id: 0u32,
@@ -136,11 +158,22 @@ pub fn rt_reservoir_empty() -> RtReservoir {
     }
 }
 
+/// Returns an empty ReSTIR Global Illumination reservoir.
+pub fn rt_gi_reservoir_empty() -> RtGiReservoir {
+    RtGiReservoir {
+        sx: 0.0f32, sy: 0.0f32, sz: 0.0f32,
+        snx: 0.0f32, sny: 0.0f32, snz: 0.0f32,
+        rad_r: 0.0f32, rad_g: 0.0f32, rad_b: 0.0f32,
+        w_sum: 0.0f32, w_ucw: 0.0f32, target_pdf: 0.0f32, m_count: 0u32,
+    }
+}
+
 /// ECS Resource holding ray-traced primary/specular endpoint buffers (`@derive(vein_ecs.Resource)`).
 @derive(vein_ecs.Resource)
 pub struct RtHitBuffer {
     pub geom: Vec<RtHitGeom>,
     pub shade: Vec<RtHitShade>,
+    pub gi_init: Vec<RtGiReservoir>,
     pub prev_geom: Vec<RtHitGeom>,
     pub sky_horizon: vein_math.Vec3,
     pub sky_zenith: vein_math.Vec3,
@@ -151,18 +184,22 @@ pub fn RtHitBuffer.new(sky_horizon: vein_math.Vec3, sky_zenith: vein_math.Vec3) 
     RtHitBuffer {
         geom: Vec.new<RtHitGeom>(),
         shade: Vec.new<RtHitShade>(),
+        gi_init: Vec.new<RtGiReservoir>(),
         prev_geom: Vec.new<RtHitGeom>(),
         sky_horizon,
         sky_zenith,
     }
 }
 
-/// ECS Resource holding double-buffered temporal + spatial ReSTIR reservoirs (`@derive(vein_ecs.Resource)`).
+/// ECS Resource holding double-buffered temporal + spatial ReSTIR DI & GI reservoirs (`@derive(vein_ecs.Resource)`).
 @derive(vein_ecs.Resource)
 pub struct RtReservoirBuffer {
     pub cur: Vec<RtReservoir>,
     pub prev: Vec<RtReservoir>,
     pub spatial: Vec<RtReservoir>,
+    pub gi_cur: Vec<RtGiReservoir>,
+    pub gi_prev: Vec<RtGiReservoir>,
+    pub gi_spatial: Vec<RtGiReservoir>,
 }
 
 /// Creates an empty `RtReservoirBuffer`.
@@ -171,6 +208,9 @@ pub fn RtReservoirBuffer.new() -> RtReservoirBuffer {
         cur: Vec.new<RtReservoir>(),
         prev: Vec.new<RtReservoir>(),
         spatial: Vec.new<RtReservoir>(),
+        gi_cur: Vec.new<RtGiReservoir>(),
+        gi_prev: Vec.new<RtGiReservoir>(),
+        gi_spatial: Vec.new<RtGiReservoir>(),
     }
 }
 
@@ -359,8 +399,37 @@ priv fn sample_area_light_pt(light: RtAreaLight, u: f32, v: f32) -> (vein_math.V
     (pt, light.normal, area)
 }
 
-/// Checks visibility between surface point `g` and light sample `(lx, ly, lz)` (`true` = visible).
-priv fn check_light_visible(bvh: RtBvh, g: RtHitGeom, lx: f32, ly: f32, lz: f32) -> bool {
+/// Luminance-preserving soft firefly compression (I3D 2026 ReSTIR PT Enhanced).
+priv fn restir_compress_firefly(c: vein_math.Vec3, limit: f32) -> vein_math.Vec3 {
+    let x = if std.f32.is_finite(c.x) && c.x > 0.0f32 { c.x } else { 0.0f32 }
+    let y = if std.f32.is_finite(c.y) && c.y > 0.0f32 { c.y } else { 0.0f32 }
+    let z = if std.f32.is_finite(c.z) && c.z > 0.0f32 { c.z } else { 0.0f32 }
+    let luma = 0.2126f32 * x + 0.7152f32 * y + 0.0722f32 * z
+    let knee = limit * 0.75f32
+    if luma <= knee || limit <= 1.0e-4f32 {
+        return vein_math.Vec3.new(x, y, z)
+    }
+    let excess = luma - knee
+    let range = limit - knee
+    let compressed = knee + range * (excess / (excess + range))
+    let s = compressed / luma
+    vein_math.Vec3.new(x * s, y * s, z * s)
+}
+
+/// Evaluates refractive caustic transmittance along a shadow ray toward `(lx, ly, lz)`.
+///
+/// Implements Brüll, Kern, Grosch (Eurographics VMV 2026), *"Fast Pseudo Caustics with Ray
+/// Differentials"*: deterministic, noise-free Fresnel transmission + Beer-Lambert glass tint +
+/// curved-surface focusing gain through up to 4 dielectric interfaces. Returns `(0, 0, 0)` on
+/// opaque occlusion and `(1, 1, 1)` on unobstructed line of sight.
+pub fn eval_light_transmittance(
+    bvh: RtBvh,
+    mats: [RtMaterial],
+    g: RtHitGeom,
+    lx: f32,
+    ly: f32,
+    lz: f32,
+) -> vein_math.Vec3 {
     let ox = g.px + g.nx * 1.0e-3f32
     let oy = g.py + g.ny * 1.0e-3f32
     let oz = g.pz + g.nz * 1.0e-3f32
@@ -368,16 +437,151 @@ priv fn check_light_visible(bvh: RtBvh, g: RtHitGeom, lx: f32, ly: f32, lz: f32)
     let dy = ly - oy
     let dz = lz - oz
     let d2 = dx * dx + dy * dy + dz * dz
-    if d2 <= 1.0e-6f32 { return true }
+    if d2 <= 1.0e-6f32 { return vein_math.Vec3.new(1.0f32, 1.0f32, 1.0f32) }
+    let dist = std.f32.sqrt(d2)
+    let inv_d = 1.0f32 / dist
+    let dir = vein_math.Vec3.new(dx * inv_d, dy * inv_d, dz * inv_d)
+    let cur_o = vein_math.Vec3.new(ox, oy, oz)
+    let rem = dist - 2.0e-3f32
+    let tr = vein_math.Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    let steps = 0u32
+    while steps < 4u32 && rem > 1.0e-3f32 {
+        let ray = RtRay.new(cur_o, dir, 1.0e-4f32, rem)
+        match trace_closest(bvh, ray) {
+            .None => return tr,
+            .Some(hit) => {
+                let mat = if hit.mat_id.to_u64() < mats.len() {
+                    mats[hit.mat_id.to_u64()]
+                } else {
+                    RtMaterial.Diffuse { albedo: vein_math.Vec3.new(0.7f32, 0.7f32, 0.7f32) }
+                }
+                match mat {
+                    .Dielectric { ior, tint, absorb } => {
+                        let cos_i = restir_clamp01(std.f32.abs(vein_math.Vec3.dot(dir, hit.normal)))
+                        let r0_raw = (1.0f32 - ior) / (1.0f32 + ior)
+                        let r0 = r0_raw * r0_raw
+                        let om = 1.0f32 - cos_i
+                        let om2 = om * om
+                        let fresnel = r0 + (1.0f32 - r0) * (om2 * om2 * om)
+                        let transmit = restir_clamp01(1.0f32 - fresnel)
+                        // VMV 2026 pseudo-caustic focusing factor along normal-aligned glass axis
+                        let focus = 1.0f32 + 0.55f32 * (cos_i * cos_i * cos_i * cos_i) * (ior - 1.0f32)
+                        let att = if !hit.front_face && absorb > 0.0f32 {
+                            std.f32.exp(-absorb * hit.t)
+                        } else {
+                            1.0f32
+                        }
+                        let t_r = (tint.x + (1.0f32 - tint.x) * att) * transmit * focus
+                        let t_g = (tint.y + (1.0f32 - tint.y) * att) * transmit * focus
+                        let t_b = (tint.z + (1.0f32 - tint.z) * att) * transmit * focus
+                        tr = vein_math.Vec3.new(tr.x * t_r, tr.y * t_g, tr.z * t_b)
+                        let adv = hit.t + 1.5e-3f32
+                        if adv >= rem { return tr }
+                        cur_o = vein_math.Vec3.add(cur_o, vein_math.Vec3.mul_scalar(dir, adv))
+                        rem = rem - adv
+                        steps = steps + 1u32
+                    },
+                    _ => return vein_math.Vec3.zero(),
+                }
+            },
+        }
+    }
+    tr
+}
+
+/// Checks opaque line-of-sight between `g` and `(lx, ly, lz)` (used for GI secondary visibility).
+priv fn check_gi_visible(bvh: RtBvh, g: RtHitGeom, sx: f32, sy: f32, sz: f32, is_sky: bool) -> bool {
+    let ox = g.px + g.nx * 1.5e-3f32
+    let oy = g.py + g.ny * 1.5e-3f32
+    let oz = g.pz + g.nz * 1.5e-3f32
+    if is_sky {
+        let ray = RtRay.new(vein_math.Vec3.new(ox, oy, oz), vein_math.Vec3.new(sx, sy, sz), 1.0e-4f32, 1.0e6f32)
+        return !is_occluded(bvh, ray)
+    }
+    let dx = sx - ox
+    let dy = sy - oy
+    let dz = sz - oz
+    let d2 = dx * dx + dy * dy + dz * dz
+    if d2 <= 1.0e-4f32 { return false }
     let dist = std.f32.sqrt(d2)
     let inv_d = 1.0f32 / dist
     let ray = RtRay.new(
         vein_math.Vec3.new(ox, oy, oz),
         vein_math.Vec3.new(dx * inv_d, dy * inv_d, dz * inv_d),
         1.0e-4f32,
-        dist - 2.0e-3f32,
+        dist - 3.0e-3f32,
     )
     !is_occluded(bvh, ray)
+}
+
+/// Evaluates ReSTIR GI integrand `f_r(wo, wi) * cos(n, wi) * L_o(s)` at primary surface `g`.
+priv fn eval_gi_integrand(g: RtHitGeom, sh: RtHitShade, gi: RtGiReservoir) -> vein_math.Vec3 {
+    let is_sky = gi.snx == 0.0f32 && gi.sny == 0.0f32 && gi.snz == 0.0f32
+    let wix = gi.sx
+    let wiy = gi.sy
+    let wiz = gi.sz
+    if !is_sky {
+        let dx = gi.sx - g.px
+        let dy = gi.sy - g.py
+        let dz = gi.sz - g.pz
+        let d2 = dx * dx + dy * dy + dz * dz
+        if d2 <= 1.0e-4f32 { return vein_math.Vec3.zero() }
+        let inv_d = 1.0f32 / std.f32.sqrt(d2)
+        wix = dx * inv_d
+        wiy = dy * inv_d
+        wiz = dz * inv_d
+    }
+    let cos_s = g.nx * wix + g.ny * wiy + g.nz * wiz
+    if cos_s <= 0.02f32 { return vein_math.Vec3.zero() }
+    if sh.is_metal == 0u32 {
+        let scale = RESTIR_INV_PI * cos_s
+        return vein_math.Vec3.new(
+            sh.alb_r * gi.rad_r * scale,
+            sh.alb_g * gi.rad_g * scale,
+            sh.alb_b * gi.rad_b * scale,
+        )
+    }
+    // Rough metal secondary GI contribution (bounded GGX lobe)
+    let hx = sh.wo_x + wix
+    let hy = sh.wo_y + wiy
+    let hz = sh.wo_z + wiz
+    let hlen = std.f32.sqrt(hx * hx + hy * hy + hz * hz)
+    if hlen <= 1.0e-5f32 { return vein_math.Vec3.zero() }
+    let inv_h = 1.0f32 / hlen
+    let ndoth = restir_clamp01((g.nx * hx + g.ny * hy + g.nz * hz) * inv_h)
+    let r = if sh.roughness < 0.12f32 { 0.12f32 } else { sh.roughness }
+    let a = r * r
+    let a2 = a * a
+    let denom = (ndoth * ndoth) * (a2 - 1.0f32) + 1.0f32
+    let d_ggx = a2 / (std.f32.PI * denom * denom + 1.0e-4f32)
+    let scale = std.f32.min(d_ggx * 0.25f32 * cos_s, 1.5f32)
+    vein_math.Vec3.new(
+        sh.alb_r * gi.rad_r * scale,
+        sh.alb_g * gi.rad_g * scale,
+        sh.alb_b * gi.rad_b * scale,
+    )
+}
+
+/// Computes bounded ReSTIR GI reconnection Jacobian (I3D 2026 ReSTIR PT Enhanced).
+priv fn gi_reuse_jacobian(dst_g: RtHitGeom, src_g: RtHitGeom, gi: RtGiReservoir) -> f32 {
+    let is_sky = gi.snx == 0.0f32 && gi.sny == 0.0f32 && gi.snz == 0.0f32
+    if is_sky { return 1.0f32 }
+    let dx_d = dst_g.px - gi.sx
+    let dy_d = dst_g.py - gi.sy
+    let dz_d = dst_g.pz - gi.sz
+    let d2_d = dx_d * dx_d + dy_d * dy_d + dz_d * dz_d
+    let dx_s = src_g.px - gi.sx
+    let dy_s = src_g.py - gi.sy
+    let dz_s = src_g.pz - gi.sz
+    let d2_s = dx_s * dx_s + dy_s * dy_s + dz_s * dz_s
+    if d2_d <= 0.02f32 || d2_s <= 0.02f32 { return 0.0f32 }
+    let inv_dd = 1.0f32 / std.f32.sqrt(d2_d)
+    let inv_ds = 1.0f32 / std.f32.sqrt(d2_s)
+    let cos_d = std.f32.abs((gi.snx * dx_d + gi.sny * dy_d + gi.snz * dz_d) * inv_dd)
+    let cos_s = std.f32.abs((gi.snx * dx_s + gi.sny * dy_s + gi.snz * dz_s) * inv_ds)
+    if cos_d <= 0.05f32 || cos_s <= 0.05f32 { return 0.0f32 }
+    let j = (cos_d * d2_s) / (cos_s * d2_d)
+    if j < 0.15f32 { 0.15f32 } else if j > 2.5f32 { 2.5f32 } else { j }
 }
 
 /// Evaluates sky gradient matching `RtConfig.with_sky`.
@@ -419,6 +623,15 @@ priv fn ensure_res_buf(mut buf: Vec<RtReservoir>, n: u64) {
     }
 }
 
+priv fn ensure_gi_buf(mut buf: Vec<RtGiReservoir>, n: u64) {
+    if buf.len() != n {
+        buf.clear()
+        buf.reserve(n)
+        let z = rt_gi_reservoir_empty()
+        for _ in 0u64..n { buf.push(z) }
+    }
+}
+
 priv fn ensure_f32_buf(mut buf: Vec<f32>, n: u64) {
     if buf.len() != n {
         buf.clear()
@@ -435,14 +648,167 @@ priv fn ensure_u8_buf(mut buf: Vec<u8>, n: u64) {
     }
 }
 
-/// Per-strip result from single-pass primary+specular ray tracing.
+/// Deterministic Schlick Fresnel + reflection/refraction vectors for a dielectric interface.
+/// Returns `(fresnel_r, reflect_dir, refract_dir, total_internal_reflection)`.
+priv fn restir_dielectric_split(
+    dir: vein_math.Vec3,
+    normal: vein_math.Vec3,
+    front_face: bool,
+    ior: f32,
+) -> (f32, vein_math.Vec3, vein_math.Vec3, bool) {
+    let d_dot_n = vein_math.Vec3.dot(dir, normal)
+    let refl = vein_math.Vec3.sub(dir, vein_math.Vec3.mul_scalar(normal, 2.0f32 * d_dot_n)).normalize_or_zero()
+    let ratio = if front_face { 1.0f32 / ior } else { ior }
+    let cos_theta = restir_clamp01(-d_dot_n)
+    let sin2_theta = restir_clamp01(1.0f32 - cos_theta * cos_theta)
+    if ratio * ratio * sin2_theta > 1.0f32 {
+        return (1.0f32, refl, refl, true)
+    }
+    let r0_raw = (1.0f32 - ratio) / (1.0f32 + ratio)
+    let r0 = r0_raw * r0_raw
+    let om = 1.0f32 - cos_theta
+    let om2 = om * om
+    let fresnel = restir_clamp01(r0 + (1.0f32 - r0) * (om2 * om2 * om))
+    let r_perp = vein_math.Vec3.mul_scalar(vein_math.Vec3.add(dir, vein_math.Vec3.mul_scalar(normal, cos_theta)), ratio)
+    let perp_len2 = vein_math.Vec3.dot(r_perp, r_perp)
+    let r_par = vein_math.Vec3.mul_scalar(normal, -std.f32.sqrt(restir_clamp01(1.0f32 - perp_len2)))
+    let refr = vein_math.Vec3.add(r_perp, r_par).normalize_or_zero()
+    (fresnel, refl, refr, false)
+}
+
+/// Evaluates all area lights at surface `(g, sh)` using VMV 2026 pseudo-caustic transmittance.
+priv fn eval_all_lights_direct(
+    bvh: RtBvh,
+    mats: [RtMaterial],
+    lights: [RtAreaLight],
+    g: RtHitGeom,
+    sh: RtHitShade,
+    mut rng: RtRng,
+) -> (vein_math.Vec3, u64) {
+    let acc = vein_math.Vec3.zero()
+    let rays = 0u64
+    let n_lights = lights.len()
+    for li in 0u64..n_lights {
+        let light = lights[li]
+        let (lp, ln, area) = sample_area_light_pt(light, rng.next_f32(), rng.next_f32())
+        if area <= 1.0e-6f32 { continue }
+        let val = eval_direct_integrand(g, sh, lp.x, lp.y, lp.z, ln.x, ln.y, ln.z, light.radiance)
+        if restir_luma(val) <= 1.0e-6f32 { continue }
+        rays = rays + 1u64
+        let tr = eval_light_transmittance(bvh, mats, g, lp.x, lp.y, lp.z)
+        acc = vein_math.Vec3.new(
+            acc.x + val.x * area * tr.x,
+            acc.y + val.y * area * tr.y,
+            acc.z + val.z * area * tr.z,
+        )
+    }
+    (acc, rays)
+}
+
+/// Traces the deterministic reflected branch on a primary dielectric hit (eliminates Fresnel coin-flip sparkle).
+priv fn trace_specular_branch(
+    bvh: RtBvh,
+    mats: [RtMaterial],
+    lights: [RtAreaLight],
+    start_ray: RtRay,
+    sky_h: vein_math.Vec3,
+    sky_z: vein_math.Vec3,
+    max_bounces: u32,
+    mut rng: RtRng,
+) -> (vein_math.Vec3, u64) {
+    let ray = start_ray
+    let thr = vein_math.Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    let rays = 0u64
+    let b = 0u32
+    while b < max_bounces {
+        rays = rays + 1u64
+        match trace_closest(bvh, ray) {
+            .None => {
+                let sky = eval_restir_sky(ray.dir, sky_h, sky_z)
+                return (vein_math.Vec3.new(thr.x * sky.x, thr.y * sky.y, thr.z * sky.z), rays)
+            },
+            .Some(hit) => {
+                let mat = if hit.mat_id.to_u64() < mats.len() {
+                    mats[hit.mat_id.to_u64()]
+                } else {
+                    RtMaterial.Diffuse { albedo: vein_math.Vec3.new(0.7f32, 0.7f32, 0.7f32) }
+                }
+                match mat {
+                    .Emissive { radiance } => {
+                        return (vein_math.Vec3.new(thr.x * radiance.x, thr.y * radiance.y, thr.z * radiance.z), rays)
+                    },
+                    .Diffuse { albedo } => {
+                        let g2 = RtHitGeom {
+                            px: hit.point.x, py: hit.point.y, pz: hit.point.z,
+                            nx: hit.normal.x, ny: hit.normal.y, nz: hit.normal.z,
+                            depth: hit.t, mat_id: hit.mat_id, prim_id: hit.prim_id, valid: 1u32,
+                        }
+                        let sh2 = RtHitShade {
+                            wo_x: -ray.dir.x, wo_y: -ray.dir.y, wo_z: -ray.dir.z,
+                            thr_r: 1.0f32, thr_g: 1.0f32, thr_b: 1.0f32,
+                            alb_r: albedo.x, alb_g: albedo.y, alb_b: albedo.z,
+                            em_r: 0.0f32, em_g: 0.0f32, em_b: 0.0f32,
+                            roughness: 1.0f32, is_metal: 0u32,
+                        }
+                        let (dir_l, dr) = eval_all_lights_direct(bvh, mats, lights, g2, sh2, mut rng)
+                        rays = rays + dr
+                        // Ambient sky fill for reflected diffuse surfaces
+                        let amb = eval_restir_sky(hit.normal, sky_h, sky_z)
+                        let rad = vein_math.Vec3.new(
+                            dir_l.x + albedo.x * amb.x * 0.14f32,
+                            dir_l.y + albedo.y * amb.y * 0.14f32,
+                            dir_l.z + albedo.z * amb.z * 0.14f32,
+                        )
+                        return (vein_math.Vec3.new(thr.x * rad.x, thr.y * rad.y, thr.z * rad.z), rays)
+                    },
+                    .Metal { albedo, roughness } => {
+                        match scatter_metal(ray.dir, hit.normal, albedo, roughness, rng.next_f32(), rng.next_f32()) {
+                            .Some(sc) => {
+                                thr = vein_math.Vec3.new(thr.x * sc.weight.x, thr.y * sc.weight.y, thr.z * sc.weight.z)
+                                let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
+                                ray = RtRay.new(orig, sc.dir, 1.0e-4f32, 1.0e9f32)
+                                b = b + 1u32
+                            },
+                            .None => return (vein_math.Vec3.zero(), rays),
+                        }
+                    },
+                    .Dielectric { ior, tint, absorb } => {
+                        if !hit.front_face && absorb > 0.0f32 {
+                            let att = std.f32.exp(-absorb * hit.t)
+                            thr = vein_math.Vec3.new(
+                                thr.x * (tint.x + (1.0f32 - tint.x) * att),
+                                thr.y * (tint.y + (1.0f32 - tint.y) * att),
+                                thr.z * (tint.z + (1.0f32 - tint.z) * att),
+                            )
+                        }
+                        let (fresnel, refl_dir, refr_dir, tir) = restir_dielectric_split(ray.dir, hit.normal, hit.front_face, ior)
+                        if tir || fresnel >= 0.95f32 {
+                            let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
+                            ray = RtRay.new(orig, refl_dir, 1.0e-4f32, 1.0e9f32)
+                        } else {
+                            let t_fac = 1.0f32 - fresnel
+                            thr = vein_math.Vec3.new(thr.x * t_fac, thr.y * t_fac, thr.z * t_fac)
+                            let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, -2.0e-4f32))
+                            ray = RtRay.new(orig, refr_dir, 1.0e-4f32, 1.0e9f32)
+                        }
+                        b = b + 1u32
+                    },
+                }
+            },
+        }
+    }
+    (vein_math.Vec3.zero(), rays)
+}
+
+/// Per-strip result from single-pass primary+specular ray tracing + initial GI reservoir recording.
 priv struct PrimaryStripOut {
     geom: Vec<RtHitGeom>,
     shade: Vec<RtHitShade>,
+    gi: Vec<RtGiReservoir>,
     rays: u64,
 }
 
-/// Traces one jittered primary ray + exact Fresnel glass/mirror continuation + 1-bounce GI probe.
+/// Traces one jittered primary ray + deterministic Fresnel glass split + ReSTIR GI initial sample.
 priv fn trace_primary_pixel(
     scene: CompiledRtScene,
     mats: [RtMaterial],
@@ -456,26 +822,29 @@ priv fn trace_primary_pixel(
     px: u32,
     py: u32,
     frame_idx: u32,
-) -> (RtHitGeom, RtHitShade, u64) {
+) -> (RtHitGeom, RtHitShade, RtGiReservoir, u64) {
     let (sx, sy) = qmc_pixel_shift(cfg.seed, px, py, 0u32)
     let (jx, jy) = qmc_r2_2d(frame_idx, sx, sy)
     let ray = rt_primary_ray(basis, px, py, jx, jy, inv_w, inv_h)
     let rng = RtRng.from_pixel(cfg.seed ^ 0x517C_C1B7_2722_0A95u64, px, py, frame_idx)
     let thr = vein_math.Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    let acc_em = vein_math.Vec3.zero()
     let depth = 0u32
     let rays = 0u64
+    let split_count = 0u32
     let out_g = hit_geom_empty()
     let sh = hit_shade_empty()
+    let gi_res = rt_gi_reservoir_empty()
 
     while depth <= cfg.max_spec_depth {
         rays = rays + 1u64
         match trace_closest(scene.bvh, ray) {
             .None => {
                 let sky = eval_restir_sky(ray.dir, sky_h, sky_z)
-                sh.em_r = thr.x * sky.x
-                sh.em_g = thr.y * sky.y
-                sh.em_b = thr.z * sky.z
-                return (out_g, sh, rays)
+                sh.em_r = acc_em.x + thr.x * sky.x
+                sh.em_g = acc_em.y + thr.y * sky.y
+                sh.em_b = acc_em.z + thr.z * sky.z
+                return (out_g, sh, gi_res, rays)
             },
             .Some(hit) => {
                 let mat = if hit.mat_id.to_u64() < mats.len() {
@@ -485,13 +854,12 @@ priv fn trace_primary_pixel(
                 }
                 match mat {
                     .Emissive { radiance } => {
-                        sh.em_r = thr.x * radiance.x
-                        sh.em_g = thr.y * radiance.y
-                        sh.em_b = thr.z * radiance.z
-                        return (out_g, sh, rays)
+                        sh.em_r = acc_em.x + thr.x * radiance.x
+                        sh.em_g = acc_em.y + thr.y * radiance.y
+                        sh.em_b = acc_em.z + thr.z * radiance.z
+                        return (out_g, sh, gi_res, rays)
                     },
                     .Dielectric { ior, tint, absorb } => {
-                        // Beer-Lambert absorption when exiting solid glass
                         if !hit.front_face && absorb > 0.0f32 {
                             let att = std.f32.exp(-absorb * hit.t)
                             thr = vein_math.Vec3.new(
@@ -500,11 +868,32 @@ priv fn trace_primary_pixel(
                                 thr.z * (tint.z + (1.0f32 - tint.z) * att),
                             )
                         }
-                        let sc = scatter_dielectric(ray.dir, hit.normal, hit.front_face, ior, rng.next_f32())
-                        let sign = if sc.reflected { 1.0f32 } else { -1.0f32 }
-                        let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, sign * 2.0e-4f32))
-                        ray = RtRay.new(orig, sc.dir, 1.0e-4f32, 1.0e9f32)
-                        depth = depth + 1u32
+                        // Deterministic Fresnel reflection + refraction on both entry & exit faces (zero glass sparkle)
+                        let (fresnel, refl_dir, refr_dir, tir) = restir_dielectric_split(ray.dir, hit.normal, hit.front_face, ior)
+                        if tir || fresnel >= 0.995f32 {
+                            let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
+                            ray = RtRay.new(orig, refl_dir, 1.0e-4f32, 1.0e9f32)
+                            depth = depth + 1u32
+                        } else {
+                            if split_count < 2u32 && fresnel > 0.015f32 && depth < cfg.max_spec_depth {
+                                split_count = split_count + 1u32
+                                let r_orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
+                                let r_ray = RtRay.new(r_orig, refl_dir, 1.0e-4f32, 1.0e9f32)
+                                let (refl_rad, rr) = trace_specular_branch(scene.bvh, mats, lights, r_ray, sky_h, sky_z, 3u32, mut rng)
+                                rays = rays + rr
+                                let w_ref = vein_math.Vec3.new(thr.x * fresnel, thr.y * fresnel, thr.z * fresnel)
+                                acc_em = vein_math.Vec3.new(
+                                    acc_em.x + w_ref.x * refl_rad.x,
+                                    acc_em.y + w_ref.y * refl_rad.y,
+                                    acc_em.z + w_ref.z * refl_rad.z,
+                                )
+                            }
+                            let t_fac = 1.0f32 - fresnel
+                            thr = vein_math.Vec3.new(thr.x * t_fac, thr.y * t_fac, thr.z * t_fac)
+                            let t_orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, -2.0e-4f32))
+                            ray = RtRay.new(t_orig, refr_dir, 1.0e-4f32, 1.0e9f32)
+                            depth = depth + 1u32
+                        }
                     },
                     .Metal { albedo, roughness } => {
                         if roughness < 0.08f32 && depth < cfg.max_spec_depth {
@@ -515,7 +904,12 @@ priv fn trace_primary_pixel(
                                     ray = RtRay.new(orig, sc.dir, 1.0e-4f32, 1.0e9f32)
                                     depth = depth + 1u32
                                 },
-                                .None => return (out_g, sh, rays),
+                                .None => {
+                                    sh.em_r = acc_em.x
+                                    sh.em_g = acc_em.y
+                                    sh.em_b = acc_em.z
+                                    return (out_g, sh, gi_res, rays)
+                                },
                             }
                         } else {
                             out_g = RtHitGeom {
@@ -528,19 +922,23 @@ priv fn trace_primary_pixel(
                                 wo_x: wo.x, wo_y: wo.y, wo_z: wo.z,
                                 thr_r: thr.x, thr_g: thr.y, thr_b: thr.z,
                                 alb_r: albedo.x, alb_g: albedo.y, alb_b: albedo.z,
-                                em_r: 0.0f32, em_g: 0.0f32, em_b: 0.0f32,
+                                em_r: acc_em.x, em_g: acc_em.y, em_b: acc_em.z,
                                 roughness, is_metal: 1u32,
                             }
                             if scatter_metal(ray.dir, hit.normal, albedo, roughness, rng.next_f32(), rng.next_f32()) is .Some(sc_b) {
                                 let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
                                 let bray = RtRay.new(orig, sc_b.dir, 1.0e-4f32, 1.0e9f32)
-                                rays = rays + 1u64
-                                let bounce_rad = trace_indirect_probe(scene.bvh, mats, lights, bray, sky_h, sky_z, mut rng)
-                                sh.em_r = thr.x * sc_b.weight.x * bounce_rad.x
-                                sh.em_g = thr.y * sc_b.weight.y * bounce_rad.y
-                                sh.em_b = thr.z * sc_b.weight.z * bounce_rad.z
+                                let (bounce_rad, br) = trace_specular_branch(scene.bvh, mats, lights, bray, sky_h, sky_z, 3u32, mut rng)
+                                rays = rays + br
+                                let c_b = restir_compress_firefly(
+                                    vein_math.Vec3.new(sc_b.weight.x * bounce_rad.x, sc_b.weight.y * bounce_rad.y, sc_b.weight.z * bounce_rad.z),
+                                    cfg.firefly_clamp,
+                                )
+                                sh.em_r = acc_em.x + thr.x * c_b.x
+                                sh.em_g = acc_em.y + thr.y * c_b.y
+                                sh.em_b = acc_em.z + thr.z * c_b.z
                             }
-                            return (out_g, sh, rays)
+                            return (out_g, sh, gi_res, rays)
                         }
                     },
                     .Diffuse { albedo } => {
@@ -550,29 +948,31 @@ priv fn trace_primary_pixel(
                             depth: hit.t, mat_id: hit.mat_id, prim_id: hit.prim_id, valid: 1u32,
                         }
                         let wo = vein_math.Vec3.new(-ray.dir.x, -ray.dir.y, -ray.dir.z)
-                        let bounce_ray = restir_cosine_ray(hit, mut rng)
-                        rays = rays + 1u64
-                        let bounce_rad = trace_indirect_probe(scene.bvh, mats, lights, bounce_ray, sky_h, sky_z, mut rng)
                         sh = RtHitShade {
                             wo_x: wo.x, wo_y: wo.y, wo_z: wo.z,
                             thr_r: thr.x, thr_g: thr.y, thr_b: thr.z,
                             alb_r: albedo.x, alb_g: albedo.y, alb_b: albedo.z,
-                            em_r: thr.x * albedo.x * bounce_rad.x,
-                            em_g: thr.y * albedo.y * bounce_rad.y,
-                            em_b: thr.z * albedo.z * bounce_rad.z,
+                            em_r: acc_em.x, em_g: acc_em.y, em_b: acc_em.z,
                             roughness: 1.0f32, is_metal: 0u32,
                         }
-                        return (out_g, sh, rays)
+                        let (bounce_ray, cos_b) = restir_cosine_ray(hit, mut rng)
+                        let (gi_s, gr) = trace_indirect_probe_gi(scene.bvh, mats, lights, out_g, sh, bounce_ray, cos_b, sky_h, sky_z, cfg.firefly_clamp, mut rng)
+                        rays = rays + gr
+                        gi_res = gi_s
+                        return (out_g, sh, gi_res, rays)
                     },
                 }
             },
         }
     }
-    (out_g, sh, rays)
+    sh.em_r = acc_em.x
+    sh.em_g = acc_em.y
+    sh.em_b = acc_em.z
+    (out_g, sh, gi_res, rays)
 }
 
 // ---------------------------------------------------------------------------
-// Pass 1: Analytic Primary Ray + Exact Delta Glass/Mirror Continuation + 1-Bounce GI
+// Pass 1: Analytic Primary Ray + Deterministic Fresnel Glass + ReSTIR GI Probe
 // ---------------------------------------------------------------------------
 @derive(vein_ecs.System)
 pub fn rt_primary_and_specular_system(
@@ -584,6 +984,7 @@ pub fn rt_primary_and_specular_system(
     let pixels = cfg.width.to_u64() * cfg.height.to_u64()
     ensure_geom_buf(mut hits.geom, pixels)
     ensure_shade_buf(mut hits.shade, pixels)
+    ensure_gi_buf(mut hits.gi_init, pixels)
     ensure_geom_buf(mut hits.prev_geom, pixels)
 
     if output.frame_index > 0u32 {
@@ -615,39 +1016,44 @@ pub fn rt_primary_and_specular_system(
         let cap = (y1 - y0).to_u64() * cfg.width.to_u64()
         let g_out = Vec.with_capacity<RtHitGeom>(cap)
         let s_out = Vec.with_capacity<RtHitShade>(cap)
+        let gi_out = Vec.with_capacity<RtGiReservoir>(cap)
         let local_rays = 0u64
         let py = y0
         while py < y1 {
             for px in 0u32..cfg.width {
-                let (g, sh, r) = trace_primary_pixel(scene, mats, lights, basis, cfg, sky_h, sky_z, inv_w, inv_h, px, py, frame_idx)
+                let (g, sh, gi, r) = trace_primary_pixel(scene, mats, lights, basis, cfg, sky_h, sky_z, inv_w, inv_h, px, py, frame_idx)
                 g_out.push(g)
                 s_out.push(sh)
+                gi_out.push(gi)
                 local_rays = local_rays + r
             }
             py = py + 1u32
         }
-        PrimaryStripOut { geom: move g_out, shade: move s_out, rays: local_rays }
+        PrimaryStripOut { geom: move g_out, shade: move s_out, gi: move gi_out, rays: local_rays }
     })
 
     let total_rays = 0u64
     let dst = 0u64
     let gm = hits.geom.view_of_mut()
     let sm = hits.shade.view_of_mut()
+    let gim = hits.gi_init.view_of_mut()
     for st in strips {
         total_rays = total_rays + st.rays
         let gv = st.geom.view_of()
         let sv = st.shade.view_of()
+        let giv = st.gi.view_of()
         for k in 0u64..gv.len() {
             gm[dst] = gv[k]
             sm[dst] = sv[k]
+            gim[dst] = giv[k]
             dst = dst + 1u64
         }
     }
     output.last_frame_rays = total_rays
 }
 
-/// Samples a cosine-weighted hemisphere bounce ray from `hit`.
-priv fn restir_cosine_ray(hit: RtHit, mut rng: RtRng) -> RtRay {
+/// Samples a cosine-weighted hemisphere bounce ray from `hit`, returning `(ray, cos_theta)`.
+priv fn restir_cosine_ray(hit: RtHit, mut rng: RtRng) -> (RtRay, f32) {
     let u1 = rng.next_f32()
     let u2 = rng.next_f32()
     let r = std.f32.sqrt(u1)
@@ -669,40 +1075,62 @@ priv fn restir_cosine_ray(hit: RtHit, mut rng: RtRng) -> RtRay {
         t.y * lx + b.y * ly + n.y * lz,
         t.z * lx + b.z * ly + n.z * lz,
     ).normalize_or_zero()
-    RtRay.new(
+    let ray = RtRay.new(
         vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(n, 1.0e-3f32)),
         dir,
         1.0e-4f32,
         1.0e9f32,
     )
+    (ray, lz)
 }
 
-/// Fast 1-bounce indirect GI probe (sky + emissive + 1-light NEE at secondary hit).
-priv fn trace_indirect_probe(
+/// Traces 1-bounce secondary GI ray with all-light VMV 2026 NEE and creates an initial `RtGiReservoir`.
+priv fn trace_indirect_probe_gi(
     bvh: RtBvh,
     mats: [RtMaterial],
     lights: [RtAreaLight],
+    g_primary: RtHitGeom,
+    sh_primary: RtHitShade,
     ray: RtRay,
+    cos_b: f32,
     sky_h: vein_math.Vec3,
     sky_z: vein_math.Vec3,
+    firefly_limit: f32,
     mut rng: RtRng,
-) -> vein_math.Vec3 {
+) -> (RtGiReservoir, u64) {
+    let rays = 1u64
+    let source_pdf = if cos_b > 0.02f32 { cos_b * RESTIR_INV_PI } else { return (rt_gi_reservoir_empty(), rays) }
+    let out = rt_gi_reservoir_empty()
+    let raw_rad = vein_math.Vec3.zero()
+
     match trace_closest(bvh, ray) {
-        .None => eval_restir_sky(ray.dir, sky_h, sky_z),
+        .None => {
+            raw_rad = eval_restir_sky(ray.dir, sky_h, sky_z)
+            out.sx = ray.dir.x
+            out.sy = ray.dir.y
+            out.sz = ray.dir.z
+            out.snx = 0.0f32
+            out.sny = 0.0f32
+            out.snz = 0.0f32
+        },
         .Some(hit) => {
+            out.sx = hit.point.x
+            out.sy = hit.point.y
+            out.sz = hit.point.z
+            out.snx = hit.normal.x
+            out.sny = hit.normal.y
+            out.snz = hit.normal.z
             let mat = if hit.mat_id.to_u64() < mats.len() {
                 mats[hit.mat_id.to_u64()]
             } else {
                 RtMaterial.Diffuse { albedo: vein_math.Vec3.new(0.7f32, 0.7f32, 0.7f32) }
             }
             match mat {
-                .Emissive { radiance } => radiance,
+                .Emissive { radiance } => {
+                    // Direct emissive is already integrated by ReSTIR DI; attenuate to avoid double-counting
+                    raw_rad = vein_math.Vec3.mul_scalar(radiance, 0.0f32)
+                },
                 .Diffuse { albedo } => {
-                    if lights.len() == 0u64 { return vein_math.Vec3.zero() }
-                    let li = (rng.next_f32() * lights.len().to_f32()).to_u64()
-                    let light = lights[if li < lights.len() { li } else { lights.len() - 1u64 }]
-                    let (lp, ln, area) = sample_area_light_pt(light, rng.next_f32(), rng.next_f32())
-                    if area <= 1.0e-6f32 { return vein_math.Vec3.zero() }
                     let g2 = RtHitGeom {
                         px: hit.point.x, py: hit.point.y, pz: hit.point.z,
                         nx: hit.normal.x, ny: hit.normal.y, nz: hit.normal.z,
@@ -715,27 +1143,41 @@ priv fn trace_indirect_probe(
                         em_r: 0.0f32, em_g: 0.0f32, em_b: 0.0f32,
                         roughness: 1.0f32, is_metal: 0u32,
                     }
-                    let val = eval_direct_integrand(g2, sh2, lp.x, lp.y, lp.z, ln.x, ln.y, ln.z, light.radiance)
-                    if restir_luma(val) <= 1.0e-6f32 { return vein_math.Vec3.zero() }
-                    if !check_light_visible(bvh, g2, lp.x, lp.y, lp.z) { return vein_math.Vec3.zero() }
-                    let scale = area * lights.len().to_f32()
-                    vein_math.Vec3.new(val.x * scale, val.y * scale, val.z * scale)
+                    let (dir_l, dr) = eval_all_lights_direct(bvh, mats, lights, g2, sh2, mut rng)
+                    rays = rays + dr
+                    raw_rad = dir_l
                 },
                 .Metal { albedo, .. } => {
                     let sky = eval_restir_sky(hit.normal, sky_h, sky_z)
-                    vein_math.Vec3.new(albedo.x * sky.x * 0.5f32, albedo.y * sky.y * 0.5f32, albedo.z * sky.z * 0.5f32)
+                    raw_rad = vein_math.Vec3.new(albedo.x * sky.x * 0.45f32, albedo.y * sky.y * 0.45f32, albedo.z * sky.z * 0.45f32)
                 },
                 .Dielectric { tint, .. } => {
                     let sky = eval_restir_sky(ray.dir, sky_h, sky_z)
-                    vein_math.Vec3.new(tint.x * sky.x, tint.y * sky.y, tint.z * sky.z)
+                    raw_rad = vein_math.Vec3.new(tint.x * sky.x * 0.7f32, tint.y * sky.y * 0.7f32, tint.z * sky.z * 0.7f32)
                 },
             }
         },
     }
+
+    let comp = restir_compress_firefly(raw_rad, firefly_limit * 0.65f32)
+    out.rad_r = comp.x
+    out.rad_g = comp.y
+    out.rad_b = comp.z
+    let p_hat = restir_luma(eval_gi_integrand(g_primary, sh_primary, out))
+    out.target_pdf = p_hat
+    out.m_count = 1u32
+    if p_hat > 1.0e-6f32 {
+        out.w_sum = p_hat / source_pdf
+        out.w_ucw = 1.0f32 / source_pdf
+    } else {
+        out.w_sum = 0.0f32
+        out.w_ucw = 0.0f32
+    }
+    (out, rays)
 }
 
 // ---------------------------------------------------------------------------
-// Pass 2: Initial Area-Light RIS Reservoir Sampling + Visibility Test
+// Pass 2: Initial Area-Light RIS Reservoir Sampling + VMV 2026 Transmittance + GI Init
 // ---------------------------------------------------------------------------
 @derive(vein_ecs.System)
 pub fn rt_restir_initial_ris_system(
@@ -749,6 +1191,16 @@ pub fn rt_restir_initial_ris_system(
     ensure_res_buf(mut reservoirs.cur, pixels)
     ensure_res_buf(mut reservoirs.prev, pixels)
     ensure_res_buf(mut reservoirs.spatial, pixels)
+    ensure_gi_buf(mut reservoirs.gi_cur, pixels)
+    ensure_gi_buf(mut reservoirs.gi_prev, pixels)
+    ensure_gi_buf(mut reservoirs.gi_spatial, pixels)
+
+    // Copy Pass 1 initial GI reservoirs into gi_cur
+    {
+        let giv = hits.gi_init.view_of()
+        let gcm = reservoirs.gi_cur.view_of_mut()
+        for i in 0u64..pixels { gcm[i] = giv[i] }
+    }
 
     let workers = rt_effective_workers(cfg.workers)
     let strip_h = if workers <= 1u32 { cfg.height } else { RESTIR_STRIP_ROWS }
@@ -756,6 +1208,7 @@ pub fn rt_restir_initial_ris_system(
     let chunk_elems = strip_h.to_u64() * w64
     let gv = hits.geom.view_of()
     let sv = hits.shade.view_of()
+    let mats = scene.materials.view_of()
     let lights = scene.lights.view_of()
     let n_lights = lights.len()
     let frame_idx = output.frame_index
@@ -811,8 +1264,10 @@ pub fn rt_restir_initial_ris_system(
                     }
                     if res.m_count > 0u32 && res.target_pdf > 1.0e-6f32 {
                         local_rays = local_rays + 1u64
-                        if check_light_visible(scene.bvh, g, res.lx, res.ly, res.lz) {
-                            res.w_ucw = (res.w_sum / res.m_count.to_f32()) / res.target_pdf
+                        let tr = eval_light_transmittance(scene.bvh, mats, g, res.lx, res.ly, res.lz)
+                        let tr_l = restir_luma(tr)
+                        if tr_l > 1.0e-5f32 {
+                            res.w_ucw = ((res.w_sum / res.m_count.to_f32()) / res.target_pdf) * tr_l
                         } else {
                             res.w_ucw = 0.0f32
                             res.w_sum = 0.0f32
@@ -847,7 +1302,7 @@ pub fn cgns_surface_compatibility(a: RtHitGeom, b: RtHitGeom) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 3: Temporal Reservoir Reuse (SIGGRAPH 2025 Reservoir Splatting)
+// Pass 3: Temporal Reservoir Reuse for BOTH DI & GI (SIGGRAPH 2025 Reservoir Splatting)
 // ---------------------------------------------------------------------------
 @derive(vein_ecs.System)
 pub fn rt_restir_temporal_system(
@@ -864,70 +1319,130 @@ pub fn rt_restir_temporal_system(
     let gv = hits.geom.view_of()
     let pgv = hits.prev_geom.view_of()
     let sv = hits.shade.view_of()
-    let prev_v = reservoirs.prev.view_of()
     let frame_idx = output.frame_index
     let m_cap = if cfg.temporal_m_cap < 1u32 { 1u32 } else { cfg.temporal_m_cap }
 
-    let cm = reservoirs.cur.view_of_mut()
-    std.tasks.par_for_chunks_mut<RtReservoir>(mut cm, chunk_elems, { chunk_idx, mut chunk =>
-        let y0 = (chunk_idx * strip_h.to_u64()).to_u32()
-        let raw_y1 = y0.to_u64() + strip_h.to_u64()
-        let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
-        let py = y0
-        while py < y1 {
-            let g_row = py.to_u64() * w64
-            let o_row = (py - y0).to_u64() * w64
-            for px in 0u32..cfg.width {
-                let gi = g_row + px.to_u64()
-                let g = gv[gi]
-                let pg = pgv[gi]
-                if cgns_surface_compatibility(g, pg) < 0.5f32 { continue }
-                let pr = prev_v[gi]
-                if pr.m_count == 0u32 || pr.w_ucw <= 0.0f32 { continue }
-                let sh = sv[gi]
-                let cur = chunk[o_row + px.to_u64()]
-                let rng = RtRng.from_pixel(cfg.seed ^ 0xBF58_476D_1CE4_E5B9u64, px, py, frame_idx)
+    // 3a. Direct Illumination temporal reuse
+    {
+        let prev_v = reservoirs.prev.view_of()
+        let cm = reservoirs.cur.view_of_mut()
+        std.tasks.par_for_chunks_mut<RtReservoir>(mut cm, chunk_elems, { chunk_idx, mut chunk =>
+            let y0 = (chunk_idx * strip_h.to_u64()).to_u32()
+            let raw_y1 = y0.to_u64() + strip_h.to_u64()
+            let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+            let py = y0
+            while py < y1 {
+                let g_row = py.to_u64() * w64
+                let o_row = (py - y0).to_u64() * w64
+                for px in 0u32..cfg.width {
+                    let gi = g_row + px.to_u64()
+                    let g = gv[gi]
+                    let pg = pgv[gi]
+                    if cgns_surface_compatibility(g, pg) < 0.5f32 { continue }
+                    let pr = prev_v[gi]
+                    if pr.m_count == 0u32 || pr.w_ucw <= 0.0f32 { continue }
+                    let sh = sv[gi]
+                    let cur = chunk[o_row + px.to_u64()]
+                    let rng = RtRng.from_pixel(cfg.seed ^ 0xBF58_476D_1CE4_E5B9u64, px, py, frame_idx)
 
-                // Clamp temporal confidence M_prev <= m_cap
-                let m_prev = if pr.m_count > m_cap { m_cap } else { pr.m_count }
-                let p_hat_p = restir_luma(eval_direct_integrand(
-                    g, sh, pr.lx, pr.ly, pr.lz, pr.lnx, pr.lny, pr.lnz,
-                    vein_math.Vec3.new(pr.rad_r, pr.rad_g, pr.rad_b),
-                ))
-                let w_prev = p_hat_p * pr.w_ucw * m_prev.to_f32()
-                let w_cur = cur.target_pdf * cur.w_ucw * cur.m_count.to_f32()
-                let merged_w_sum = w_cur + w_prev
-                let merged_m = cur.m_count + m_prev
-                let out = cur
-                out.w_sum = merged_w_sum
-                out.m_count = merged_m
-                if merged_w_sum > 0.0f32 && rng.next_f32() * merged_w_sum < w_prev {
-                    out.light_id = pr.light_id
-                    out.lx = pr.lx
-                    out.ly = pr.ly
-                    out.lz = pr.lz
-                    out.lnx = pr.lnx
-                    out.lny = pr.lny
-                    out.lnz = pr.lnz
-                    out.rad_r = pr.rad_r
-                    out.rad_g = pr.rad_g
-                    out.rad_b = pr.rad_b
-                    out.target_pdf = p_hat_p
+                    let m_prev = if pr.m_count > m_cap { m_cap } else { pr.m_count }
+                    let p_hat_p = restir_luma(eval_direct_integrand(
+                        g, sh, pr.lx, pr.ly, pr.lz, pr.lnx, pr.lny, pr.lnz,
+                        vein_math.Vec3.new(pr.rad_r, pr.rad_g, pr.rad_b),
+                    ))
+                    let w_prev = p_hat_p * pr.w_ucw * m_prev.to_f32()
+                    let w_cur = cur.target_pdf * cur.w_ucw * cur.m_count.to_f32()
+                    let merged_w_sum = w_cur + w_prev
+                    let merged_m = cur.m_count + m_prev
+                    let out = cur
+                    out.w_sum = merged_w_sum
+                    out.m_count = merged_m
+                    if merged_w_sum > 0.0f32 && rng.next_f32() * merged_w_sum < w_prev {
+                        out.light_id = pr.light_id
+                        out.lx = pr.lx
+                        out.ly = pr.ly
+                        out.lz = pr.lz
+                        out.lnx = pr.lnx
+                        out.lny = pr.lny
+                        out.lnz = pr.lnz
+                        out.rad_r = pr.rad_r
+                        out.rad_g = pr.rad_g
+                        out.rad_b = pr.rad_b
+                        out.target_pdf = p_hat_p
+                    }
+                    if out.target_pdf > 1.0e-6f32 && merged_m > 0u32 {
+                        out.w_ucw = (merged_w_sum / merged_m.to_f32()) / out.target_pdf
+                    } else {
+                        out.w_ucw = 0.0f32
+                    }
+                    chunk[o_row + px.to_u64()] = out
                 }
-                if out.target_pdf > 1.0e-6f32 && merged_m > 0u32 {
-                    out.w_ucw = (merged_w_sum / merged_m.to_f32()) / out.target_pdf
-                } else {
-                    out.w_ucw = 0.0f32
-                }
-                chunk[o_row + px.to_u64()] = out
+                py = py + 1u32
             }
-            py = py + 1u32
-        }
-    })
+        })
+    }
+
+    // 3b. ReSTIR GI temporal reuse (eliminates indirect GI noise on walls & floor)
+    {
+        let gi_prev_v = reservoirs.gi_prev.view_of()
+        let gcm = reservoirs.gi_cur.view_of_mut()
+        std.tasks.par_for_chunks_mut<RtGiReservoir>(mut gcm, chunk_elems, { chunk_idx, mut chunk =>
+            let y0 = (chunk_idx * strip_h.to_u64()).to_u32()
+            let raw_y1 = y0.to_u64() + strip_h.to_u64()
+            let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+            let py = y0
+            while py < y1 {
+                let g_row = py.to_u64() * w64
+                let o_row = (py - y0).to_u64() * w64
+                for px in 0u32..cfg.width {
+                    let gi = g_row + px.to_u64()
+                    let g = gv[gi]
+                    let pg = pgv[gi]
+                    if cgns_surface_compatibility(g, pg) < 0.5f32 { continue }
+                    let pr = gi_prev_v[gi]
+                    if pr.m_count == 0u32 || pr.w_ucw <= 0.0f32 { continue }
+                    let sh = sv[gi]
+                    let cur = chunk[o_row + px.to_u64()]
+                    let rng = RtRng.from_pixel(cfg.seed ^ 0xD1B5_4A32_D192_ED03u64, px, py, frame_idx)
+
+                    let m_prev = if pr.m_count > m_cap { m_cap } else { pr.m_count }
+                    let jac = gi_reuse_jacobian(g, pg, pr)
+                    let p_hat_p = restir_luma(eval_gi_integrand(g, sh, pr)) * jac
+                    let w_prev = p_hat_p * pr.w_ucw * m_prev.to_f32()
+                    let w_cur = cur.target_pdf * cur.w_ucw * cur.m_count.to_f32()
+                    let merged_w_sum = w_cur + w_prev
+                    let merged_m = cur.m_count + m_prev
+                    let out = cur
+                    out.w_sum = merged_w_sum
+                    out.m_count = merged_m
+                    if merged_w_sum > 0.0f32 && rng.next_f32() * merged_w_sum < w_prev {
+                        out.sx = pr.sx
+                        out.sy = pr.sy
+                        out.sz = pr.sz
+                        out.snx = pr.snx
+                        out.sny = pr.sny
+                        out.snz = pr.snz
+                        out.rad_r = pr.rad_r
+                        out.rad_g = pr.rad_g
+                        out.rad_b = pr.rad_b
+                        out.target_pdf = restir_luma(eval_gi_integrand(g, sh, pr))
+                    }
+                    if out.target_pdf > 1.0e-6f32 && merged_m > 0u32 {
+                        out.w_ucw = (merged_w_sum / merged_m.to_f32()) / out.target_pdf
+                    } else {
+                        out.w_ucw = 0.0f32
+                    }
+                    chunk[o_row + px.to_u64()] = out
+                }
+                py = py + 1u32
+            }
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Pass 4: Compatibility-Guided Spatial Reuse (HPG 2026 CGNS) + Pairwise MIS (EG 2026)
+//         for BOTH Direct Illumination (with VMV 2026 Pseudo Caustics) & ReSTIR GI
 // ---------------------------------------------------------------------------
 @derive(vein_ecs.System)
 pub fn rt_restir_spatial_cgns_system(
@@ -943,11 +1458,13 @@ pub fn rt_restir_spatial_cgns_system(
     let chunk_elems = strip_h.to_u64() * w64
     let gv = hits.geom.view_of()
     let sv = hits.shade.view_of()
-    let cur_v = reservoirs.cur.view_of()
+    let mats = scene.materials.view_of()
     let frame_idx = output.frame_index
     let ray_counter = std.sync.Atomic.new(0u64)
 
+    // 4a. Direct Illumination CGNS + Pairwise MIS spatial reuse
     {
+        let cur_v = reservoirs.cur.view_of()
         let sm = reservoirs.spatial.view_of_mut()
         std.tasks.par_for_chunks_mut<RtReservoir>(mut sm, chunk_elems, { chunk_idx, mut chunk =>
             let y0 = (chunk_idx * strip_h.to_u64()).to_u32()
@@ -970,7 +1487,6 @@ pub fn rt_restir_spatial_cgns_system(
                     let rng = RtRng.from_pixel(cfg.seed ^ 0x94D0_49BB_1331_11EBu64, px, py, frame_idx)
                     let m_c = if canon.m_count > 0u32 { canon.m_count.to_f32() } else { 1.0f32 }
 
-                    // HPG 2026 CGNS: draw K quasi-random disk candidates and pick compatible neighbors.
                     let out = rt_reservoir_empty()
                     let m_c_weight = 0.0f32
                     let used_nbrs = 0u32
@@ -995,7 +1511,6 @@ pub fn rt_restir_spatial_cgns_system(
 
                         used_nbrs = used_nbrs + 1u32
                         let m_n = nr.m_count.to_f32()
-                        // EG 2026 Stochastic Pairwise MIS weight for neighbor sample at canonical pixel
                         let p_c_of_n = restir_luma(eval_direct_integrand(
                             g, sh, nr.lx, nr.ly, nr.lz, nr.lnx, nr.lny, nr.lnz,
                             vein_math.Vec3.new(nr.rad_r, nr.rad_g, nr.rad_b),
@@ -1022,7 +1537,6 @@ pub fn rt_restir_spatial_cgns_system(
                             out.target_pdf = p_c_of_n
                             from_neighbor = true
                         }
-                        // Canonical pairwise MIS share against this neighbor
                         let sh_n = sv[ni]
                         let p_n_of_c = restir_luma(eval_direct_integrand(
                             gn, sh_n, canon.lx, canon.ly, canon.lz, canon.lnx, canon.lny, canon.lnz,
@@ -1037,7 +1551,6 @@ pub fn rt_restir_spatial_cgns_system(
                         let _ = ci
                     }
 
-                    // Merge canonical sample with accumulated pairwise MIS weight
                     let canon_w = if used_nbrs > 0u32 {
                         (m_c_weight / used_nbrs.to_f32()) * canon.target_pdf * canon.w_ucw
                     } else {
@@ -1062,9 +1575,138 @@ pub fn rt_restir_spatial_cgns_system(
                     let norm_k = if used_nbrs > 0u32 { (used_nbrs + 1u32).to_f32() } else { 1.0f32 }
                     out.m_count = canon.m_count + used_nbrs
                     if out.target_pdf > 1.0e-6f32 {
+                        if from_neighbor {
+                            local_rays = local_rays + 1u64
+                            let tr = eval_light_transmittance(scene.bvh, mats, g, out.lx, out.ly, out.lz)
+                            let tr_l = restir_luma(tr)
+                            out.w_ucw = if tr_l > 1.0e-5f32 { ((out.w_sum / norm_k) / out.target_pdf) * tr_l } else { 0.0f32 }
+                        } else {
+                            out.w_ucw = (out.w_sum / norm_k) / out.target_pdf
+                        }
+                    } else {
+                        out.w_ucw = 0.0f32
+                    }
+                    chunk[o_row + px.to_u64()] = out
+                }
+                py = py + 1u32
+            }
+            let _ = ray_counter.fetch_add(local_rays, .Relaxed)
+        })
+    }
+
+    // 4b. ReSTIR GI CGNS + Pairwise MIS spatial reuse (slashes indirect GI noise on walls & floor)
+    {
+        let gi_cur_v = reservoirs.gi_cur.view_of()
+        let gsm = reservoirs.gi_spatial.view_of_mut()
+        std.tasks.par_for_chunks_mut<RtGiReservoir>(mut gsm, chunk_elems, { chunk_idx, mut chunk =>
+            let y0 = (chunk_idx * strip_h.to_u64()).to_u32()
+            let raw_y1 = y0.to_u64() + strip_h.to_u64()
+            let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+            let local_rays = 0u64
+            let py = y0
+            while py < y1 {
+                let g_row = py.to_u64() * w64
+                let o_row = (py - y0).to_u64() * w64
+                for px in 0u32..cfg.width {
+                    let gi = g_row + px.to_u64()
+                    let g = gv[gi]
+                    let canon = gi_cur_v[gi]
+                    if g.valid == 0u32 || cfg.spatial_neighbors == 0u32 {
+                        chunk[o_row + px.to_u64()] = canon
+                        continue
+                    }
+                    let sh = sv[gi]
+                    let rng = RtRng.from_pixel(cfg.seed ^ 0xA24B_AED4_963E_E407u64, px, py, frame_idx)
+                    let m_c = if canon.m_count > 0u32 { canon.m_count.to_f32() } else { 1.0f32 }
+
+                    let out = rt_gi_reservoir_empty()
+                    let m_c_weight = 0.0f32
+                    let used_nbrs = 0u32
+                    let from_neighbor = false
+                    let cand_k = if cfg.spatial_candidates < cfg.spatial_neighbors { cfg.spatial_neighbors } else { cfg.spatial_candidates }
+
+                    for ci in 0u32..cand_k {
+                        if used_nbrs >= cfg.spatial_neighbors { break }
+                        let ang = rng.next_f32() * 2.0f32 * std.f32.PI
+                        let rad = std.f32.sqrt(rng.next_f32()) * cfg.spatial_radius
+                        let sc = std.f32.sin_cos(ang)
+                        let nx_i = px.to_i32() + (sc.1 * rad).to_i32()
+                        let ny_i = py.to_i32() + (sc.0 * rad).to_i32()
+                        if nx_i < 0i32 || nx_i >= cfg.width.to_i32() || ny_i < 0i32 || ny_i >= cfg.height.to_i32() { continue }
+                        let ni = ny_i.to_u64() * w64 + nx_i.to_u64()
+                        if ni == gi { continue }
+                        let gn = gv[ni]
+                        let compat = cgns_surface_compatibility(g, gn)
+                        if compat < 0.35f32 { continue }
+                        let nr = gi_cur_v[ni]
+                        if nr.m_count == 0u32 || nr.w_ucw <= 0.0f32 { continue }
+                        let jac = gi_reuse_jacobian(g, gn, nr)
+                        if jac <= 1.0e-5f32 { continue }
+
+                        used_nbrs = used_nbrs + 1u32
+                        let m_n = nr.m_count.to_f32()
+                        let raw_p_c = restir_luma(eval_gi_integrand(g, sh, nr))
+                        let p_c_of_n = raw_p_c * jac
+                        let p_n_of_n = nr.target_pdf
+                        let mis_n = if p_c_of_n + p_n_of_n > 1.0e-6f32 {
+                            (m_n * p_n_of_n) / (m_n * p_n_of_n + m_c * p_c_of_n + 1.0e-6f32)
+                        } else {
+                            0.0f32
+                        }
+                        let w_n = (1.0f32 - mis_n) * p_c_of_n * nr.w_ucw * compat
+                        out.w_sum = out.w_sum + w_n
+                        if out.w_sum > 0.0f32 && rng.next_f32() * out.w_sum < w_n {
+                            out.sx = nr.sx
+                            out.sy = nr.sy
+                            out.sz = nr.sz
+                            out.snx = nr.snx
+                            out.sny = nr.sny
+                            out.snz = nr.snz
+                            out.rad_r = nr.rad_r
+                            out.rad_g = nr.rad_g
+                            out.rad_b = nr.rad_b
+                            out.target_pdf = raw_p_c
+                            from_neighbor = true
+                        }
+                        let sh_n = sv[ni]
+                        let jac_rev = gi_reuse_jacobian(gn, g, canon)
+                        let p_n_of_c = restir_luma(eval_gi_integrand(gn, sh_n, canon)) * jac_rev
+                        let mis_c = if canon.target_pdf + p_n_of_c > 1.0e-6f32 {
+                            (m_c * canon.target_pdf) / (m_c * canon.target_pdf + m_n * p_n_of_c + 1.0e-6f32)
+                        } else {
+                            1.0f32
+                        }
+                        m_c_weight = m_c_weight + mis_c
+                        let _ = ci
+                    }
+
+                    let canon_w = if used_nbrs > 0u32 {
+                        (m_c_weight / used_nbrs.to_f32()) * canon.target_pdf * canon.w_ucw
+                    } else {
+                        canon.target_pdf * canon.w_ucw
+                    }
+                    out.w_sum = out.w_sum + canon_w
+                    if out.w_sum > 0.0f32 && rng.next_f32() * out.w_sum < canon_w {
+                        out.sx = canon.sx
+                        out.sy = canon.sy
+                        out.sz = canon.sz
+                        out.snx = canon.snx
+                        out.sny = canon.sny
+                        out.snz = canon.snz
+                        out.rad_r = canon.rad_r
+                        out.rad_g = canon.rad_g
+                        out.rad_b = canon.rad_b
+                        out.target_pdf = canon.target_pdf
+                        from_neighbor = false
+                    }
+
+                    let norm_k = if used_nbrs > 0u32 { (used_nbrs + 1u32).to_f32() } else { 1.0f32 }
+                    out.m_count = canon.m_count + used_nbrs
+                    if out.target_pdf > 1.0e-6f32 {
                         let visible = if from_neighbor {
                             local_rays = local_rays + 1u64
-                            check_light_visible(scene.bvh, g, out.lx, out.ly, out.lz)
+                            let is_sky = out.snx == 0.0f32 && out.sny == 0.0f32 && out.snz == 0.0f32
+                            check_gi_visible(scene.bvh, g, out.sx, out.sy, out.sz, is_sky)
                         } else {
                             true
                         }
@@ -1080,11 +1722,55 @@ pub fn rt_restir_spatial_cgns_system(
         })
     }
 
-    // Copy spatial result into prev for next frame's temporal reservoir splatting
-    let spv = reservoirs.spatial.view_of()
-    let pm = reservoirs.prev.view_of_mut()
-    for i in 0u64..(cfg.width.to_u64() * cfg.height.to_u64()) { pm[i] = spv[i] }
+    // Copy spatial DI & GI results into prev for next frame's temporal reservoir splatting
+    let pixels = cfg.width.to_u64() * cfg.height.to_u64()
+    {
+        let spv = reservoirs.spatial.view_of()
+        let pm = reservoirs.prev.view_of_mut()
+        for i in 0u64..pixels { pm[i] = spv[i] }
+    }
+    {
+        let gspv = reservoirs.gi_spatial.view_of()
+        let gpm = reservoirs.gi_prev.view_of_mut()
+        for i in 0u64..pixels { gpm[i] = gspv[i] }
+    }
     output.last_frame_rays = output.last_frame_rays + ray_counter.load(.Relaxed)
+}
+
+/// Evaluates final combined per-pixel HDR radiance (emission/reflection + DI + ReSTIR GI)
+/// with luminance-preserving firefly compression (I3D 2026 ReSTIR PT Enhanced).
+priv fn resolve_pixel_hdr(
+    g: RtHitGeom,
+    sh: RtHitShade,
+    di_res: RtReservoir,
+    gi_res: RtGiReservoir,
+    clamp_v: f32,
+) -> vein_math.Vec3 {
+    let r = sh.em_r
+    let g_c = sh.em_g
+    let b = sh.em_b
+    if g.valid != 0u32 {
+        if di_res.w_ucw > 0.0f32 {
+            let di = eval_direct_integrand(
+                g, sh, di_res.lx, di_res.ly, di_res.lz, di_res.lnx, di_res.lny, di_res.lnz,
+                vein_math.Vec3.new(di_res.rad_r, di_res.rad_g, di_res.rad_b),
+            )
+            r = r + sh.thr_r * di.x * di_res.w_ucw
+            g_c = g_c + sh.thr_g * di.y * di_res.w_ucw
+            b = b + sh.thr_b * di.z * di_res.w_ucw
+        }
+        if gi_res.w_ucw > 0.0f32 {
+            let gi = eval_gi_integrand(g, sh, gi_res)
+            let gi_comp = restir_compress_firefly(
+                vein_math.Vec3.new(gi.x * gi_res.w_ucw, gi.y * gi_res.w_ucw, gi.z * gi_res.w_ucw),
+                clamp_v * 0.65f32,
+            )
+            r = r + sh.thr_r * gi_comp.x
+            g_c = g_c + sh.thr_g * gi_comp.y
+            b = b + sh.thr_b * gi_comp.z
+        }
+    }
+    restir_compress_firefly(vein_math.Vec3.new(r, g_c, b), clamp_v)
 }
 
 // ---------------------------------------------------------------------------
@@ -1113,6 +1799,7 @@ pub fn rt_gt7_resolve_system(
     let gv = hits.geom.view_of()
     let sv = hits.shade.view_of()
     let rv = reservoirs.spatial.view_of()
+    let giv = reservoirs.gi_spatial.view_of()
     let clamp_v = cfg.firefly_clamp
 
     // Accumulate HDR radiance per pixel (parallel over disjoint strips)
@@ -1124,54 +1811,24 @@ pub fn rt_gt7_resolve_system(
             let base = chunk_idx * chunk_px
             for k in 0u64..rc.len() {
                 let idx = base + k
-                let g = gv[idx]
-                let sh = sv[idx]
-                let r = sh.em_r
-                if g.valid != 0u32 {
-                    let res = rv[idx]
-                    if res.w_ucw > 0.0f32 {
-                        let di = eval_direct_integrand(g, sh, res.lx, res.ly, res.lz, res.lnx, res.lny, res.lnz, vein_math.Vec3.new(res.rad_r, res.rad_g, res.rad_b))
-                        r = r + sh.thr_r * di.x * res.w_ucw
-                    }
-                }
-                let clamped = if r > clamp_v { clamp_v } else if r < 0.0f32 || !std.f32.is_finite(r) { 0.0f32 } else { r }
-                rc[k] = rc[k] + clamped
+                let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
+                rc[k] = rc[k] + hdr.x
             }
         })
         std.tasks.par_for_chunks_mut<f32>(mut ag, chunk_px, { chunk_idx, mut gc =>
             let base = chunk_idx * chunk_px
             for k in 0u64..gc.len() {
                 let idx = base + k
-                let g = gv[idx]
-                let sh = sv[idx]
-                let gval = sh.em_g
-                if g.valid != 0u32 {
-                    let res = rv[idx]
-                    if res.w_ucw > 0.0f32 {
-                        let di = eval_direct_integrand(g, sh, res.lx, res.ly, res.lz, res.lnx, res.lny, res.lnz, vein_math.Vec3.new(res.rad_r, res.rad_g, res.rad_b))
-                        gval = gval + sh.thr_g * di.y * res.w_ucw
-                    }
-                }
-                let clamped = if gval > clamp_v { clamp_v } else if gval < 0.0f32 || !std.f32.is_finite(gval) { 0.0f32 } else { gval }
-                gc[k] = gc[k] + clamped
+                let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
+                gc[k] = gc[k] + hdr.y
             }
         })
         std.tasks.par_for_chunks_mut<f32>(mut ab, chunk_px, { chunk_idx, mut bc =>
             let base = chunk_idx * chunk_px
             for k in 0u64..bc.len() {
                 let idx = base + k
-                let g = gv[idx]
-                let sh = sv[idx]
-                let bval = sh.em_b
-                if g.valid != 0u32 {
-                    let res = rv[idx]
-                    if res.w_ucw > 0.0f32 {
-                        let di = eval_direct_integrand(g, sh, res.lx, res.ly, res.lz, res.lnx, res.lny, res.lnz, vein_math.Vec3.new(res.rad_r, res.rad_g, res.rad_b))
-                        bval = bval + sh.thr_b * di.z * res.w_ucw
-                    }
-                }
-                let clamped = if bval > clamp_v { clamp_v } else if bval < 0.0f32 || !std.f32.is_finite(bval) { 0.0f32 } else { bval }
-                bc[k] = bc[k] + clamped
+                let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
+                bc[k] = bc[k] + hdr.z
             }
         })
     }

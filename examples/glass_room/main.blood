@@ -197,8 +197,8 @@ pub struct GlassRoomRestirWorld {
     pub output: ichor.RtFrameOutput,
 }
 
-/// Compile-time validated 5-pass render graph (`@derive(ichor.RtPipeline)`).
-@derive(ichor.RtPipeline)
+/// Compile-time validated 5-pass 3D render graph (`@derive(ichor.RenderPipeline)`).
+@derive(ichor.RenderPipeline)
 pub struct GlassRoomRestirPipeline {
     world: GlassRoomRestirWorld,
     passes: (

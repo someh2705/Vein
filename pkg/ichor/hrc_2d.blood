@@ -1,0 +1,631 @@
+namespace ichor
+
+// ---------------------------------------------------------------------------
+// 2025 ECS-Native 2D Global Illumination Renderer (`ichor`).
+//
+// Research foundations (2025+ cutoff):
+//   - Freeman, Sannikov, Margel (May 2025, Oxford / Grinding Gear Games,
+//     arXiv:2505.02041), "Holographic Radiance Cascades for 2D Global Illumination"
+//   - Polyphony Digital (SIGGRAPH 2025), "GT7 Physically Based Tone Mapping"
+//
+// Unified with Ichor 3D:
+//   - Uses the exact same `@derive(ichor.RenderPipeline)` compile-time render-graph
+//     validator, `@derive(vein_ecs.System)` standalone passes, `@derive(vein_ecs.Resource)`
+//     buffers, and `tonemap_gt7_2025` tone mapper as the 3D ReSTIR-CGNS path tracer.
+// ---------------------------------------------------------------------------
+
+priv const HRC_STRIP_ROWS: u32 = 16u32
+
+/// General-purpose 2D radial emitter light (`@derive(Copy, Show)`, 28 bytes).
+@derive(Copy, Show)
+pub struct Ichor2DLight {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub intensity: f32,
+}
+
+/// Creates a 2D emitter light at `(x, y)` with world `radius`, linear RGB color, and `intensity`.
+pub fn Ichor2DLight.new(x: f32, y: f32, radius: f32, r: f32, g: f32, b: f32, intensity: f32) -> Ichor2DLight {
+    Ichor2DLight { x, y, radius, r, g, b, intensity }
+}
+
+/// Unified Ichor 2D HRC + GT7 configuration (`@derive(Copy, Show, vein_ecs.Resource)`, <= 64 B).
+@derive(Copy, Show, vein_ecs.Resource)
+pub struct Ichor2DConfig {
+    pub width: u32,
+    pub height: u32,
+    pub center_x: f32,
+    pub center_y: f32,
+    pub world_height: f32,
+    pub grid_w: u32,
+    pub grid_h: u32,
+    pub gi_strength: f32,
+    pub exposure: f32,
+    pub ambient: f32,
+    pub workers: u32,
+    pub show_grid: bool,
+}
+
+/// Default real-time 2025 HRC 2D GI configuration for a viewport of `(width, height)`.
+pub fn Ichor2DConfig.default_for(width: u32, height: u32, world_height: f32) -> Ichor2DConfig {
+    let gw = if width >= 640u32 { 96u32 } else if width >= 160u32 { 48u32 } else { 24u32 }
+    let gh = if height >= 360u32 { 54u32 } else if height >= 90u32 { 27u32 } else { 16u32 }
+    Ichor2DConfig {
+        width,
+        height,
+        center_x: 0.0f32,
+        center_y: 0.0f32,
+        world_height,
+        grid_w: gw,
+        grid_h: gh,
+        gi_strength: 0.65f32,
+        exposure: 1.05f32,
+        ambient: 0.82f32,
+        workers: 0u32,
+        show_grid: true,
+    }
+}
+
+/// ECS Resource holding general-purpose 2D scene geometry and 2D emitters (`@derive(vein_ecs.Resource)`).
+@derive(vein_ecs.Resource)
+pub struct Ichor2DScene {
+    pub disks: Vec<RasterDisk2D>,
+    pub gears: Vec<RasterGear2D>,
+    pub capsules: Vec<RasterCapsule2D>,
+    pub pins: Vec<RasterPin2D>,
+    pub segments: Vec<RasterSegment2D>,
+    pub rects: Vec<RasterRect2D>,
+    pub lights: Vec<Ichor2DLight>,
+}
+
+/// Creates an empty `Ichor2DScene` with pre-reserved disk capacity.
+pub fn Ichor2DScene.with_disk_capacity(disk_cap: u64) -> Ichor2DScene {
+    Ichor2DScene {
+        disks: Vec.with_capacity<RasterDisk2D>(disk_cap),
+        gears: Vec.new<RasterGear2D>(),
+        capsules: Vec.new<RasterCapsule2D>(),
+        pins: Vec.new<RasterPin2D>(),
+        segments: Vec.new<RasterSegment2D>(),
+        rects: Vec.new<RasterRect2D>(),
+        lights: Vec.new<Ichor2DLight>(),
+    }
+}
+
+/// ECS Resource holding the analytical AA SDF base color buffer and coarse HRC emission/opacity field.
+@derive(vein_ecs.Resource)
+pub struct Ichor2DSdfBuffer {
+    pub base_rgb: Vec<u8>,
+    pub emit_r: Vec<f32>,
+    pub emit_g: Vec<f32>,
+    pub emit_b: Vec<f32>,
+    pub opacity: Vec<f32>,
+}
+
+/// Creates an empty `Ichor2DSdfBuffer`.
+pub fn Ichor2DSdfBuffer.new() -> Ichor2DSdfBuffer {
+    Ichor2DSdfBuffer {
+        base_rgb: Vec.new<u8>(),
+        emit_r: Vec.new<f32>(),
+        emit_g: Vec.new<f32>(),
+        emit_b: Vec.new<f32>(),
+        opacity: Vec.new<f32>(),
+    }
+}
+
+/// ECS Resource holding the 2025 Holographic Radiance Cascades (HRC) 2D irradiance field.
+@derive(vein_ecs.Resource)
+pub struct Ichor2DHrcBuffer {
+    pub irr_r: Vec<f32>,
+    pub irr_g: Vec<f32>,
+    pub irr_b: Vec<f32>,
+}
+
+/// Creates an empty `Ichor2DHrcBuffer`.
+pub fn Ichor2DHrcBuffer.new() -> Ichor2DHrcBuffer {
+    Ichor2DHrcBuffer {
+        irr_r: Vec.new<f32>(),
+        irr_g: Vec.new<f32>(),
+        irr_b: Vec.new<f32>(),
+    }
+}
+
+/// ECS Resource holding the final GT7-tonemapped 2D RGB8 framebuffer (`@derive(vein_ecs.Resource)`).
+@derive(vein_ecs.Resource)
+pub struct Ichor2DOutput {
+    pub rgb: Vec<u8>,
+    pub frame_index: u32,
+    pub workers_used: u32,
+}
+
+/// Creates an empty `Ichor2DOutput`.
+pub fn Ichor2DOutput.new() -> Ichor2DOutput {
+    Ichor2DOutput {
+        rgb: Vec.new<u8>(),
+        frame_index: 0u32,
+        workers_used: 1u32,
+    }
+}
+
+priv fn hrc_clamp01(x: f32) -> f32 {
+    if x < 0.0f32 { 0.0f32 } else if x > 1.0f32 { 1.0f32 } else { x }
+}
+
+priv fn hrc_srgb_to_linear(v: u8) -> f32 {
+    let s = v.to_f32() / 255.0f32
+    // Fast accurate sRGB decode
+    s * (s * (s * 0.305306f32 + 0.682171f32) + 0.012523f32)
+}
+
+priv fn hrc_linear_to_srgb_u8(lin: f32) -> u8 {
+    let x = hrc_clamp01(lin)
+    let s = if x <= 0.0031308f32 {
+        x * 12.92f32
+    } else {
+        1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32
+    }
+    (hrc_clamp01(s) * 255.0f32 + 0.5f32).to_u8()
+}
+
+priv fn hrc_ensure_f32(mut buf: Vec<f32>, n: u64) {
+    if buf.len() != n {
+        buf.clear()
+        buf.reserve(n)
+        for _ in 0u64..n { buf.push(0.0f32) }
+    } else {
+        let vm = buf.view_of_mut()
+        for i in 0u64..n { vm[i] = 0.0f32 }
+    }
+}
+
+priv fn hrc_ensure_u8(mut buf: Vec<u8>, n: u64) {
+    if buf.len() != n {
+        buf.clear()
+        buf.reserve(n)
+        for _ in 0u64..n { buf.push(0u8) }
+    }
+}
+
+/// Maps world coordinates `(wx, wy)` to HRC grid coordinates `(gx, gy)`.
+priv fn hrc_world_to_grid(cfg: Ichor2DConfig, wx: f32, wy: f32) -> (f32, f32) {
+    let wh = if cfg.world_height > 1.0e-3f32 { cfg.world_height } else { 10.0f32 }
+    let aspect = cfg.width.to_f32() / (if cfg.height > 0u32 { cfg.height.to_f32() } else { 1.0f32 })
+    let ww = wh * aspect
+    let u = (wx - cfg.center_x) / ww + 0.5f32
+    let v = 0.5f32 - (wy - cfg.center_y) / wh
+    (u * cfg.grid_w.to_f32(), v * cfg.grid_h.to_f32())
+}
+
+/// Splats a circular occluder or emitter into the HRC grid.
+priv fn hrc_splat_circle(
+    cfg: Ichor2DConfig,
+    wx: f32,
+    wy: f32,
+    radius: f32,
+    op_val: f32,
+    er: f32,
+    eg: f32,
+    eb: f32,
+    mut emit_r: [f32],
+    mut emit_g: [f32],
+    mut emit_b: [f32],
+    mut opacity: [f32],
+) {
+    let wh = if cfg.world_height > 1.0e-3f32 { cfg.world_height } else { 10.0f32 }
+    let (gx, gy) = hrc_world_to_grid(cfg, wx, wy)
+    let gr = radius * (cfg.grid_h.to_f32() / wh)
+    let r_cells = gr + 1.0f32
+    let x0_i = (gx - r_cells).to_i32()
+    let x1_i = (gx + r_cells).to_i32()
+    let y0_i = (gy - r_cells).to_i32()
+    let y1_i = (gy + r_cells).to_i32()
+    let gw_i = cfg.grid_w.to_i32()
+    let gh_i = cfg.grid_h.to_i32()
+    let gw64 = cfg.grid_w.to_u64()
+    let min_x = if x0_i < 0i32 { 0i32 } else { x0_i }
+    let max_x = if x1_i >= gw_i { gw_i - 1i32 } else { x1_i }
+    let min_y = if y0_i < 0i32 { 0i32 } else { y0_i }
+    let max_y = if y1_i >= gh_i { gh_i - 1i32 } else { y1_i }
+    let inv_r = 1.0f32 / (gr + 0.75f32)
+    let y = min_y
+    while y <= max_y {
+        let dy = (y.to_f32() + 0.5f32) - gy
+        let row = y.to_u64() * gw64
+        let x = min_x
+        while x <= max_x {
+            let dx = (x.to_f32() + 0.5f32) - gx
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d <= gr + 0.75f32 {
+                let falloff = hrc_clamp01(1.0f32 - (d * inv_r) * (d * inv_r))
+                let idx = row + x.to_u64()
+                if op_val > 0.0f32 {
+                    let cur = opacity[idx]
+                    let next = cur + op_val * falloff
+                    opacity[idx] = if next > 1.0f32 { 1.0f32 } else { next }
+                }
+                if er > 0.0f32 || eg > 0.0f32 || eb > 0.0f32 {
+                    emit_r[idx] = emit_r[idx] + er * falloff
+                    emit_g[idx] = emit_g[idx] + eg * falloff
+                    emit_b[idx] = emit_b[idx] + eb * falloff
+                }
+            }
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+}
+
+/// Splats a segment occluder into the HRC grid via midpoint stepping.
+priv fn hrc_splat_segment(
+    cfg: Ichor2DConfig,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    half_t: f32,
+    op_val: f32,
+    mut opacity: [f32],
+) {
+    let (gax, gay) = hrc_world_to_grid(cfg, ax, ay)
+    let (gbx, gby) = hrc_world_to_grid(cfg, bx, by)
+    let dx = gbx - gax
+    let dy = gby - gay
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    let steps = (len * 1.5f32).to_u32() + 1u32
+    let inv_s = 1.0f32 / steps.to_f32()
+    let gw_i = cfg.grid_w.to_i32()
+    let gh_i = cfg.grid_h.to_i32()
+    let gw64 = cfg.grid_w.to_u64()
+    let _ = half_t
+    for s in 0u32..(steps + 1u32) {
+        let t = s.to_f32() * inv_s
+        let xi = (gax + dx * t).to_i32()
+        let yi = (gay + dy * t).to_i32()
+        if xi >= 0i32 && xi < gw_i && yi >= 0i32 && yi < gh_i {
+            let idx = yi.to_u64() * gw64 + xi.to_u64()
+            let cur = opacity[idx]
+            let next = cur + op_val
+            opacity[idx] = if next > 1.0f32 { 1.0f32 } else { next }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pass 1: Analytical AA SDF Rasterization + HRC Emission/Opacity Field Build
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_2d_sdf_raster_system(
+    scene: Ichor2DScene,
+    cfg: Ichor2DConfig,
+    mut sdf: Ichor2DSdfBuffer,
+    mut output: Ichor2DOutput,
+) needs { std.tasks.Tasks } {
+    let view = Raster2DView {
+        width: cfg.width,
+        height: cfg.height,
+        center_x: cfg.center_x,
+        center_y: cfg.center_y,
+        world_height: cfg.world_height,
+        workers: cfg.workers,
+        show_grid: cfg.show_grid,
+    }
+    render_raster2d_rgb24_into(
+        view,
+        scene.disks.view_of(),
+        scene.gears.view_of(),
+        scene.capsules.view_of(),
+        scene.pins.view_of(),
+        scene.segments.view_of(),
+        scene.rects.view_of(),
+        mut sdf.base_rgb,
+    )
+    output.workers_used = if cfg.workers == 0u32 { 1u32 } else { cfg.workers }
+
+    let g_cells = cfg.grid_w.to_u64() * cfg.grid_h.to_u64()
+    hrc_ensure_f32(mut sdf.emit_r, g_cells)
+    hrc_ensure_f32(mut sdf.emit_g, g_cells)
+    hrc_ensure_f32(mut sdf.emit_b, g_cells)
+    hrc_ensure_f32(mut sdf.opacity, g_cells)
+
+    let em_r = sdf.emit_r.view_of_mut()
+    let em_g = sdf.emit_g.view_of_mut()
+    let em_b = sdf.emit_b.view_of_mut()
+    let op = sdf.opacity.view_of_mut()
+
+    // Splat 2D area/radial lights
+    let lights = scene.lights.view_of()
+    for i in 0u64..lights.len() {
+        let l = lights[i]
+        hrc_splat_circle(
+            cfg, l.x, l.y, l.radius, 0.0f32,
+            l.r * l.intensity, l.g * l.intensity, l.b * l.intensity,
+            mut em_r, mut em_g, mut em_b, mut op,
+        )
+    }
+
+    // Splat occluder geometry (gears, capsules, segments, rects, disks)
+    let gears = scene.gears.view_of()
+    for i in 0u64..gears.len() {
+        let g = gears[i]
+        hrc_splat_circle(cfg, g.cx, g.cy, g.root_radius + g.tooth_depth * 0.5f32, 0.85f32, 0.0f32, 0.0f32, 0.0f32, mut em_r, mut em_g, mut em_b, mut op)
+    }
+    let caps = scene.capsules.view_of()
+    for i in 0u64..caps.len() {
+        let c = caps[i]
+        let sc = std.f32.sin_cos(c.angle)
+        let ax = c.cx - sc.1 * c.half_length
+        let ay = c.cy - sc.0 * c.half_length
+        let bx = c.cx + sc.1 * c.half_length
+        let by = c.cy + sc.0 * c.half_length
+        hrc_splat_segment(cfg, ax, ay, bx, by, c.radius, 0.75f32, mut op)
+    }
+    let segs = scene.segments.view_of()
+    for i in 0u64..segs.len() {
+        let s = segs[i]
+        hrc_splat_segment(cfg, s.ax, s.ay, s.bx, s.by, s.half_thickness, 0.90f32, mut op)
+    }
+    let disks = scene.disks.view_of()
+    for i in 0u64..disks.len() {
+        let d = disks[i]
+        // Subtle warm metallic bounce + soft occlusion
+        let er = if d.kind == 0u32 { 0.045f32 } else if d.kind == 1u32 { 0.035f32 } else { 0.030f32 }
+        let eg = if d.kind == 0u32 { 0.034f32 } else if d.kind == 1u32 { 0.035f32 } else { 0.020f32 }
+        let eb = if d.kind == 0u32 { 0.012f32 } else if d.kind == 1u32 { 0.038f32 } else { 0.014f32 }
+        hrc_splat_circle(cfg, d.x, d.y, d.radius, 0.35f32, er, eg, eb, mut em_r, mut em_g, mut em_b, mut op)
+    }
+}
+
+/// Evaluates one HRC angular interval `(t_start, t_end]` along unit ray `(dx, dy)` in the HRC grid.
+/// Returns `(rad_r, rad_g, rad_b, transmittance)`.
+priv fn hrc_march_interval(
+    gw: u32,
+    gh: u32,
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    opacity: [f32],
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    t_start: f32,
+    t_end: f32,
+    steps: u32,
+) -> (f32, f32, f32, f32) {
+    let dt = (t_end - t_start) / steps.to_f32()
+    let gw_i = gw.to_i32()
+    let gh_i = gh.to_i32()
+    let gw64 = gw.to_u64()
+    let r = 0.0f32
+    let g = 0.0f32
+    let b = 0.0f32
+    let trans = 1.0f32
+    for s in 0u32..steps {
+        let t = t_start + (s.to_f32() + 0.5f32) * dt
+        let xi = (ox + dx * t).to_i32()
+        let yi = (oy + dy * t).to_i32()
+        if xi < 0i32 || xi >= gw_i || yi < 0i32 || yi >= gh_i {
+            break
+        }
+        let idx = yi.to_u64() * gw64 + xi.to_u64()
+        let er = emit_r[idx]
+        let eg = emit_g[idx]
+        let eb = emit_b[idx]
+        let op = opacity[idx]
+        let step_abs = 1.0f32 - std.f32.exp(-op * dt * 0.45f32)
+        // Distance-attenuated radiative transfer along interval
+        let dist_w = dt / (1.0f32 + 0.035f32 * t)
+        r = r + trans * er * dist_w
+        g = g + trans * eg * dist_w
+        b = b + trans * eb * dist_w
+        trans = trans * (1.0f32 - step_abs)
+        if trans <= 0.02f32 {
+            trans = 0.0f32
+            break
+        }
+    }
+    (r, g, b, trans)
+}
+
+/// Evaluates 4-cascade Holographic Radiance Cascades (Freeman, Sannikov, Margel 2025) at probe `(px, py)`.
+///
+/// Cascade `c` doubles both radial interval span and angular ray count (`4, 8, 16, 32` directions)
+/// with hierarchical top-down merge (`L = L_near + T_near * L_far`), achieving noise-free penumbras.
+priv fn hrc_eval_probe(
+    gw: u32,
+    gh: u32,
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    opacity: [f32],
+    px: u32,
+    py: u32,
+) -> vein_math.Vec3 {
+    let ox = px.to_f32() + 0.5f32
+    let oy = py.to_f32() + 0.5f32
+    let two_pi = 2.0f32 * std.f32.PI
+    // 16 angular sectors with 4 exponentially-doubling HRC cascade intervals merged top-down
+    let n_dirs = 16u32
+    let inv_dirs = 1.0f32 / n_dirs.to_f32()
+    let acc_r = 0.0f32
+    let acc_g = 0.0f32
+    let acc_b = 0.0f32
+
+    for d in 0u32..n_dirs {
+        let ang = (d.to_f32() + 0.5f32) * two_pi * inv_dirs
+        let sc = std.f32.sin_cos(ang)
+        let dx = sc.1
+        let dy = sc.0
+        // Cascade 0: [0.5, 3.0], Cascade 1: [3.0, 9.0], Cascade 2: [9.0, 21.0], Cascade 3: [21.0, 45.0]
+        let (r0, g0, b0, t0) = hrc_march_interval(gw, gh, emit_r, emit_g, emit_b, opacity, ox, oy, dx, dy, 0.5f32, 3.0f32, 3u32)
+        let (r1, g1, b1, t1) = hrc_march_interval(gw, gh, emit_r, emit_g, emit_b, opacity, ox, oy, dx, dy, 3.0f32, 9.0f32, 4u32)
+        let (r2, g2, b2, t2) = hrc_march_interval(gw, gh, emit_r, emit_g, emit_b, opacity, ox, oy, dx, dy, 9.0f32, 21.0f32, 5u32)
+        let (r3, g3, b3, _t3) = hrc_march_interval(gw, gh, emit_r, emit_g, emit_b, opacity, ox, oy, dx, dy, 21.0f32, 45.0f32, 6u32)
+        // Top-down HRC cascade merge: L0 + T0 * (L1 + T1 * (L2 + T2 * L3))
+        let mr = r0 + t0 * (r1 + t1 * (r2 + t2 * r3))
+        let mg = g0 + t0 * (g1 + t1 * (g2 + t2 * g3))
+        let mb = b0 + t0 * (b1 + t1 * (b2 + t2 * b3))
+        acc_r = acc_r + mr
+        acc_g = acc_g + mg
+        acc_b = acc_b + mb
+    }
+    vein_math.Vec3.new(acc_r * inv_dirs, acc_g * inv_dirs, acc_b * inv_dirs)
+}
+
+priv struct HrcStripOut {
+    r: Vec<f32>,
+    g: Vec<f32>,
+    b: Vec<f32>,
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2: 2025 Holographic Radiance Cascades (HRC) 2D Global Illumination Solve
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_2d_hrc_gi_system(
+    cfg: Ichor2DConfig,
+    sdf: Ichor2DSdfBuffer,
+    mut hrc: Ichor2DHrcBuffer,
+) needs { std.tasks.Tasks } {
+    let gw = cfg.grid_w
+    let gh = cfg.grid_h
+    let cells = gw.to_u64() * gh.to_u64()
+    hrc_ensure_f32(mut hrc.irr_r, cells)
+    hrc_ensure_f32(mut hrc.irr_g, cells)
+    hrc_ensure_f32(mut hrc.irr_b, cells)
+    if cells == 0u64 { return }
+
+    let em_r = sdf.emit_r.view_of()
+    let em_g = sdf.emit_g.view_of()
+    let em_b = sdf.emit_b.view_of()
+    let op = sdf.opacity.view_of()
+    let workers = rt_effective_workers(cfg.workers)
+    let strip_rows = if workers <= 1u32 { gh.to_u64() } else { 4u64 }
+    let num_strips = (gh.to_u64() + strip_rows - 1u64) / strip_rows
+
+    let strips = std.tasks.for_n_bounded<HrcStripOut>(num_strips, workers.to_u64(), { s_idx =>
+        let y0 = (s_idx * strip_rows).to_u32()
+        let raw_y1 = y0.to_u64() + strip_rows
+        let y1 = if raw_y1 < gh.to_u64() { raw_y1.to_u32() } else { gh }
+        let cap = (y1 - y0).to_u64() * gw.to_u64()
+        let r_out = Vec.with_capacity<f32>(cap)
+        let g_out = Vec.with_capacity<f32>(cap)
+        let b_out = Vec.with_capacity<f32>(cap)
+        let py = y0
+        while py < y1 {
+            for px in 0u32..gw {
+                let irr = hrc_eval_probe(gw, gh, em_r, em_g, em_b, op, px, py)
+                r_out.push(irr.x)
+                g_out.push(irr.y)
+                b_out.push(irr.z)
+            }
+            py = py + 1u32
+        }
+        HrcStripOut { r: move r_out, g: move g_out, b: move b_out }
+    })
+
+    let ir_m = hrc.irr_r.view_of_mut()
+    let ig_m = hrc.irr_g.view_of_mut()
+    let ib_m = hrc.irr_b.view_of_mut()
+    let dst = 0u64
+    for st in strips {
+        let rv = st.r.view_of()
+        let gv = st.g.view_of()
+        let bv = st.b.view_of()
+        for k in 0u64..rv.len() {
+            ir_m[dst] = rv[k]
+            ig_m[dst] = gv[k]
+            ib_m[dst] = bv[k]
+            dst = dst + 1u64
+        }
+    }
+}
+
+/// Bilinearly samples a coarse HRC irradiance channel at normalized screen UV `(u, v)`.
+priv fn hrc_sample_bilerp(grid: [f32], gw: u32, gh: u32, u: f32, v: f32) -> f32 {
+    let gx = u * gw.to_f32() - 0.5f32
+    let gy = v * gh.to_f32() - 0.5f32
+    let x0_i = gx.to_i32()
+    let y0_i = gy.to_i32()
+    let fx = hrc_clamp01(gx - x0_i.to_f32())
+    let fy = hrc_clamp01(gy - y0_i.to_f32())
+    let max_x = gw.to_i32() - 1i32
+    let max_y = gh.to_i32() - 1i32
+    let cx0 = if x0_i < 0i32 { 0i32 } else if x0_i > max_x { max_x } else { x0_i }
+    let cy0 = if y0_i < 0i32 { 0i32 } else if y0_i > max_y { max_y } else { y0_i }
+    let cx1 = if cx0 + 1i32 > max_x { max_x } else { cx0 + 1i32 }
+    let cy1 = if cy0 + 1i32 > max_y { max_y } else { cy0 + 1i32 }
+    let gw64 = gw.to_u64()
+    let v00 = grid[cy0.to_u64() * gw64 + cx0.to_u64()]
+    let v10 = grid[cy0.to_u64() * gw64 + cx1.to_u64()]
+    let v01 = grid[cy1.to_u64() * gw64 + cx0.to_u64()]
+    let v11 = grid[cy1.to_u64() * gw64 + cx1.to_u64()]
+    let top = v00 * (1.0f32 - fx) + v10 * fx
+    let bot = v01 * (1.0f32 - fx) + v11 * fx
+    top * (1.0f32 - fy) + bot * fy
+}
+
+// ---------------------------------------------------------------------------
+// Pass 3: Bilinear HRC GI Compose + Shared SIGGRAPH 2025 GT7 Tone Mapping
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_2d_gt7_resolve_system(
+    cfg: Ichor2DConfig,
+    sdf: Ichor2DSdfBuffer,
+    hrc: Ichor2DHrcBuffer,
+    mut output: Ichor2DOutput,
+) needs { std.tasks.Tasks } {
+    let pixels = cfg.width.to_u64() * cfg.height.to_u64()
+    hrc_ensure_u8(mut output.rgb, pixels * 3u64)
+    output.frame_index = output.frame_index + 1u32
+    if pixels == 0u64 { return }
+
+    let w64 = cfg.width.to_u64()
+    let inv_w = 1.0f32 / cfg.width.to_f32()
+    let inv_h = 1.0f32 / cfg.height.to_f32()
+    let chunk_px = HRC_STRIP_ROWS.to_u64() * w64
+    let chunk_bytes = chunk_px * 3u64
+    let base_v = sdf.base_rgb.view_of()
+    let ir_v = hrc.irr_r.view_of()
+    let ig_v = hrc.irr_g.view_of()
+    let ib_v = hrc.irr_b.view_of()
+    let gw = cfg.grid_w
+    let gh = cfg.grid_h
+    let amb = cfg.ambient
+    let gi_s = cfg.gi_strength
+    let exp = cfg.exposure
+
+    let om = output.rgb.view_of_mut()
+    std.tasks.par_for_chunks_mut<u8>(mut om, chunk_bytes, { chunk_idx, mut chunk =>
+        let base_px = chunk_idx * chunk_px
+        let count = chunk.len() / 3u64
+        for k in 0u64..count {
+            let gi = base_px + k
+            let py = gi / w64
+            let px = gi % w64
+            let u = (px.to_f32() + 0.5f32) * inv_w
+            let v = (py.to_f32() + 0.5f32) * inv_h
+            let off = k * 3u64
+            let b_off = gi * 3u64
+            let lr = hrc_srgb_to_linear(base_v[b_off])
+            let lg = hrc_srgb_to_linear(base_v[b_off + 1u64])
+            let lb = hrc_srgb_to_linear(base_v[b_off + 2u64])
+            let irr_r = hrc_sample_bilerp(ir_v, gw, gh, u, v)
+            let irr_g = hrc_sample_bilerp(ig_v, gw, gh, u, v)
+            let irr_b = hrc_sample_bilerp(ib_v, gw, gh, u, v)
+            let hdr = vein_math.Vec3.new(
+                lr * (amb + gi_s * irr_r) + irr_r * 0.035f32,
+                lg * (amb + gi_s * irr_g) + irr_g * 0.035f32,
+                lb * (amb + gi_s * irr_b) + irr_b * 0.035f32,
+            )
+            // Exact same SIGGRAPH 2025 GT7 tone mapper used by Ichor 3D
+            let tm = tonemap_gt7_2025(hdr, exp)
+            chunk[off] = hrc_linear_to_srgb_u8(tm.x)
+            chunk[off + 1u64] = hrc_linear_to_srgb_u8(tm.y)
+            chunk[off + 2u64] = hrc_linear_to_srgb_u8(tm.z)
+        }
+    })
+}

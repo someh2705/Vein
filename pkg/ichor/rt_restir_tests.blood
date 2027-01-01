@@ -114,3 +114,16 @@ test "ECS ReSTIR-CGNS 5-pass pipeline renders glass and metal with bit-exact 1 v
         for i in 0u64..b1.len() { assert b1[i] == b4[i] }
     }
 }
+
+test "VMV 2026 pseudo-caustic transmittance passes through glass and blocks opaque metal" {
+    let scene = make_restir_test_scene(16u32, 12u32)
+    let mats = scene.materials.view_of()
+    // Floor point directly beneath the glass sphere at (0.9, 0.7, 0.0) looking up to ceiling light at y = 3.2
+    let g_under_glass = RtHitGeom { px: 0.9f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, depth: 2.0f32, mat_id: 0u32, prim_id: 0u32, valid: 1u32 }
+    let tr_glass = eval_light_transmittance(scene.bvh, mats, g_under_glass, 0.9f32, 3.15f32, 0.0f32)
+    assert tr_glass.x > 0.3f32 && tr_glass.y > 0.3f32 && tr_glass.z > 0.3f32
+    // Floor point directly beneath the opaque metal sphere at (-0.9, 0.7, 0.0) must be occluded
+    let g_under_metal = RtHitGeom { px: -0.9f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, depth: 2.0f32, mat_id: 0u32, prim_id: 0u32, valid: 1u32 }
+    let tr_metal = eval_light_transmittance(scene.bvh, mats, g_under_metal, -0.9f32, 3.15f32, 0.0f32)
+    assert tr_metal.x == 0.0f32 && tr_metal.y == 0.0f32 && tr_metal.z == 0.0f32
+}
