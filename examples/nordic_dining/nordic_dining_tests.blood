@@ -14,7 +14,7 @@ test "nordic_dining fluent Engine builds radiance cache and renders walkthrough 
         let .Some(vase) = vein_app.load_binary_stl("/vase.stl") else { assert false; return }
         let .Some(shade) = vein_app.load_binary_stl("/vase.stl") else { assert false; return }
         let .Some(saucer) = vein_app.load_binary_stl("/vase.stl") else { assert false; return }
-        let scene = build_dining_room_scene(12u32, 8u32, DiningModels { vase, shade, saucer })
+        let scene = build_dining_room_scene(12u32, 8u32, DiningModels { room: Vec.new<ichor.MeshPart>(), vase, shade, saucer })
         let cfg = ichor.Src3DConfig {
             probe_nx: 2u32,
             probe_ny: 2u32,

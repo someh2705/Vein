@@ -50,10 +50,6 @@ pub fn build_palette(mut mats: Vec<ichor.Src3DMaterial>) -> InteriorPalette {
     }
 }
 
-priv fn push_box(mut prims: Vec<ichor.RtPrim>, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, mat: u32) {
-    prims.push(ichor.RtPrim.Box(ichor.RtBox.new(vein_math.Vec3.new(x0, y0, z0), vein_math.Vec3.new(x1, y1, z1), mat)))
-}
-
 priv fn push_cyl(mut prims: Vec<ichor.RtPrim>, cx: f32, cz: f32, y0: f32, y1: f32, r: f32, mat: u32) {
     prims.push(ichor.RtPrim.Cone(ichor.RtCone.cylinder(cx, cz, y0, y1, r, mat)))
 }
@@ -104,16 +100,18 @@ priv fn add_curved_chair(
 }
 
 pub struct DiningModels {
+    pub room: Vec<ichor.MeshPart>,
     pub vase: ichor.StaticMesh,
     pub shade: ichor.StaticMesh,
     pub saucer: ichor.StaticMesh,
 }
 
 pub fn load_models() -> Option<DiningModels> needs { std.sys.Fs } {
+    let .Some(room) = vein_app.load_glb_parts("examples/nordic_dining/assets/room.glb") else { return .None }
     let .Some(vase) = vein_app.load_glb("examples/nordic_dining/assets/fluted.glb") else { return .None }
     let .Some(shade) = vein_app.load_glb("examples/nordic_dining/assets/pendant.glb") else { return .None }
     let .Some(saucer) = vein_app.load_glb("examples/nordic_dining/assets/saucer.glb") else { return .None }
-    .Some(DiningModels { vase, shade, saucer })
+    .Some(DiningModels { room, vase, shade, saucer })
 }
 
 /// Builds the complete sunlit Scandinavian dining room interior BVH and lighting rig.
@@ -122,46 +120,27 @@ pub fn build_dining_room_scene(width: u32, height: u32, models: DiningModels) ->
     let p = build_palette(mut mats)
     let prims = Vec.new<ichor.RtPrim>()
 
-    // 1. Room Shell: Herringbone Parquet Floor, Plaster Walls, Ceiling, Sunlit Window Opening
-    push_box(mut prims, -3.4f32, -0.10f32, -3.4f32, 3.4f32, 0.0f32, 3.8f32, p.floor_oak)
-    push_box(mut prims, -3.4f32, 3.10f32, -3.4f32, 3.4f32, 3.25f32, 3.8f32, p.ceiling_white)
-    push_box(mut prims, -3.4f32, 0.0f32, -3.35f32, 3.4f32, 3.15f32, -3.20f32, p.wall_plaster)
-    push_box(mut prims, 3.20f32, 0.0f32, -3.35f32, 3.35f32, 3.15f32, 3.8f32, p.wall_plaster)
-    push_box(mut prims, -3.4f32, 0.0f32, 3.65f32, 3.4f32, 3.15f32, 3.80f32, p.wall_plaster)
-    push_box(mut prims, -3.20f32, 0.0f32, -3.20f32, 3.20f32, 0.11f32, -3.17f32, p.baseboard)
-    push_box(mut prims, 3.17f32, 0.0f32, -3.20f32, 3.20f32, 0.11f32, 3.65f32, p.baseboard)
-    push_box(mut prims, -3.20f32, 0.0f32, -3.20f32, -3.17f32, 0.11f32, 3.65f32, p.baseboard)
-
-    // Left wall (X = -3.20) with large recessed sunlit window opening (open to bright sunlit sky!)
-    push_box(mut prims, -3.48f32, 0.0f32, -3.35f32, -3.20f32, 1.14f32, 3.80f32, p.wall_plaster)
-    push_box(mut prims, -3.48f32, 2.86f32, -3.35f32, -3.20f32, 3.15f32, 3.80f32, p.wall_plaster)
-    push_box(mut prims, -3.48f32, 1.14f32, -3.35f32, -3.20f32, 2.86f32, -1.55f32, p.wall_plaster)
-    push_box(mut prims, -3.48f32, 1.14f32, 1.95f32, -3.20f32, 2.86f32, 3.80f32, p.wall_plaster)
-    // Warm oak windowsill & white outer frame + mullions casting crisp diagonal sunlight bars!
-    push_box(mut prims, -3.50f32, 1.10f32, -1.60f32, -3.14f32, 1.15f32, 2.00f32, p.oak_light)
-    push_box(mut prims, -3.44f32, 1.15f32, -1.58f32, -3.20f32, 2.86f32, -1.50f32, p.matte_white)
-    push_box(mut prims, -3.44f32, 1.15f32, 1.90f32, -3.20f32, 2.86f32, 1.98f32, p.matte_white)
-    push_box(mut prims, -3.42f32, 1.15f32, 0.14f32, -3.22f32, 2.86f32, 0.24f32, p.matte_white)
-    push_box(mut prims, -3.40f32, 2.26f32, -1.55f32, -3.24f32, 2.32f32, 1.95f32, p.matte_black)
-
-    // 2. Quilted Dark-Gray Area Rug & Floating Left Credenza + Leaning Frames
-    push_box(mut prims, -2.25f32, 0.0f32, -1.55f32, 1.45f32, 0.016f32, 2.15f32, p.rug_quilt)
-    push_box(mut prims, -3.19f32, 0.44f32, -0.30f32, -2.56f32, 0.94f32, 1.75f32, p.matte_white)
-    push_box(mut prims, -3.19f32, 0.44f32, -2.40f32, -2.56f32, 0.94f32, -0.32f32, p.oak_light)
-    push_box(mut prims, -3.19f32, 0.94f32, -2.40f32, -2.55f32, 0.97f32, 1.75f32, p.matte_white)
-    push_box(mut prims, -2.95f32, 0.97f32, 0.55f32, -2.72f32, 1.24f32, 0.62f32, p.paper_white)
-    push_box(mut prims, -2.94f32, 0.97f32, 0.63f32, -2.73f32, 1.20f32, 0.69f32, p.oak_light)
-    push_box(mut prims, -3.02f32, 0.97f32, -2.10f32, -2.96f32, 1.72f32, -1.45f32, p.matte_black)
-    push_box(mut prims, -2.96f32, 1.01f32, -2.06f32, -2.94f32, 1.68f32, -1.49f32, p.framed_art)
-    push_box(mut prims, -2.84f32, 0.97f32, -2.28f32, -2.79f32, 1.50f32, -1.80f32, p.matte_black)
-    push_box(mut prims, -2.79f32, 1.00f32, -2.24f32, -2.77f32, 1.47f32, -1.84f32, p.framed_art)
-
-    // 3. Centerpiece Walnut Dining Table + 6 Curved Walnut Chairs + Tabletop Props
-    push_box(mut prims, -1.28f32, 0.72f32, -1.02f32, 0.42f32, 0.78f32, 1.22f32, p.walnut)
-    push_box(mut prims, -1.22f32, 0.016f32, -0.96f32, -1.14f32, 0.72f32, -0.88f32, p.matte_black)
-    push_box(mut prims, 0.34f32, 0.016f32, -0.96f32, 0.42f32, 0.72f32, -0.88f32, p.matte_black)
-    push_box(mut prims, -1.22f32, 0.016f32, 1.08f32, -1.14f32, 0.72f32, 1.16f32, p.matte_black)
-    push_box(mut prims, 0.34f32, 0.016f32, 1.08f32, 0.42f32, 0.72f32, 1.16f32, p.matte_black)
+    // Bind the authored room geometry to the procedural material palette.
+    for part in models.room.view_of() {
+        let material = match part.material {
+            "floor_oak" => p.floor_oak,
+            "ceiling_white" => p.ceiling_white,
+            "wall_plaster" => p.wall_plaster,
+            "baseboard" => p.baseboard,
+            "oak_light" => p.oak_light,
+            "matte_white" => p.matte_white,
+            "matte_black" => p.matte_black,
+            "rug_quilt" => p.rug_quilt,
+            "paper_white" => p.paper_white,
+            "framed_art" => p.framed_art,
+            "walnut" => p.walnut,
+            "teal_bag" => p.teal_bag,
+            "bronze_metal" => p.bronze_metal,
+            "frame_silver" => p.frame_silver,
+            _ => p.matte_white,
+        }
+        let _ = part.mesh.place(mut prims, vein_math.Vec3.zero(), 1.0f32, material)
+    }
 
     add_curved_chair(mut prims, -1.36f32, -0.58f32, 0.08f32, p)
     add_curved_chair(mut prims, -1.42f32, 0.14f32, 0.02f32, p)
@@ -208,12 +187,6 @@ pub fn build_dining_room_scene(width: u32, height: u32, models: DiningModels) ->
         push_cap(mut prims, -0.57f32, 0.892f32, -0.10f32, mx, peak_y, mz, 0.0095f32, p.leaf_green)
         push_cap(mut prims, mx, peak_y, mz, -0.57f32 + sc.1 * tip_r, peak_y - 0.055f32, -0.10f32 + sc.0 * tip_r, 0.0070f32, p.leaf_green)
     }
-    // Clothbound book, inset page block and foil spine.
-    push_box(mut prims, -0.44f32, 0.78f32, 0.56f32, -0.12f32, 0.784f32, 0.82f32, p.teal_bag)
-    push_box(mut prims, -0.435f32, 0.784f32, 0.564f32, -0.124f32, 0.808f32, 0.816f32, p.paper_white)
-    push_box(mut prims, -0.44f32, 0.808f32, 0.56f32, -0.12f32, 0.812f32, 0.82f32, p.teal_bag)
-    push_box(mut prims, -0.44f32, 0.784f32, 0.56f32, -0.433f32, 0.808f32, 0.82f32, p.teal_bag)
-    push_box(mut prims, -0.42f32, 0.812f32, 0.57f32, -0.415f32, 0.813f32, 0.81f32, p.bronze_metal)
     // Stoneware cup and saucer with an open rim.
     let _ = models.saucer.place(mut prims, vein_math.vec3(0.059f32, 0.78f32, 0.72f32), 1.0f32, p.glossy_white)
     push_cone(mut prims, 0.059f32, 0.72f32, 0.794f32, 0.889f32, 0.041f32, 0.064f32, p.glossy_white, 0u32)
@@ -248,12 +221,6 @@ pub fn build_dining_room_scene(width: u32, height: u32, models: DiningModels) ->
     }
 
     // 6. Back-Right Mid-Century Walnut & White Sideboard + Framed Art + Coat Rack
-    push_box(mut prims, 0.18f32, 0.28f32, -3.14f32, 1.98f32, 0.96f32, -2.66f32, p.walnut)
-    push_box(mut prims, 0.22f32, 0.32f32, -2.67f32, 1.06f32, 0.92f32, -2.64f32, p.matte_white)
-    push_box(mut prims, 1.10f32, 0.32f32, -2.67f32, 1.94f32, 0.92f32, -2.64f32, p.matte_white)
-    push_box(mut prims, 0.635f32, 0.32f32, -2.645f32, 0.648f32, 0.92f32, -2.635f32, p.matte_black)
-    push_box(mut prims, 1.10f32, 0.52f32, -2.645f32, 1.94f32, 0.532f32, -2.635f32, p.matte_black)
-    push_box(mut prims, 1.10f32, 0.72f32, -2.645f32, 1.94f32, 0.732f32, -2.635f32, p.matte_black)
     prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(0.58f32, 0.84f32, -2.625f32), 0.015f32, p.matte_black)))
     prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(0.70f32, 0.84f32, -2.625f32), 0.015f32, p.matte_black)))
     prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.82f32, -2.625f32), 0.015f32, p.matte_black)))
@@ -265,16 +232,7 @@ pub fn build_dining_room_scene(width: u32, height: u32, models: DiningModels) ->
     push_cap(mut prims, 1.92f32, 0.015f32, -3.08f32, 1.88f32, 0.29f32, -3.04f32, 0.022f32, p.walnut)
     push_cone(mut prims, 0.46f32, -2.86f32, 0.96f32, 1.12f32, 0.075f32, 0.105f32, p.bronze_metal, 1u32)
     push_cone(mut prims, 0.46f32, -2.86f32, 1.12f32, 1.24f32, 0.105f32, 0.068f32, p.bronze_metal, 1u32)
-    push_box(mut prims, 1.48f32, 0.96f32, -2.98f32, 1.88f32, 1.005f32, -2.74f32, p.paper_white)
-    push_box(mut prims, 1.50f32, 1.005f32, -2.96f32, 1.85f32, 1.045f32, -2.76f32, p.wall_plaster)
 
-    // Two symmetrical framed architectural prints above the sideboard
-    push_box(mut prims, 0.42f32, 1.42f32, -3.20f32, 1.04f32, 2.24f32, -3.165f32, p.frame_silver)
-    push_box(mut prims, 0.45f32, 1.45f32, -3.17f32, 1.01f32, 2.21f32, -3.158f32, p.paper_white)
-    push_box(mut prims, 0.56f32, 1.60f32, -3.16f32, 0.90f32, 2.06f32, -3.152f32, p.framed_art)
-    push_box(mut prims, 1.18f32, 1.42f32, -3.20f32, 1.80f32, 2.24f32, -3.165f32, p.frame_silver)
-    push_box(mut prims, 1.21f32, 1.45f32, -3.17f32, 1.77f32, 2.21f32, -3.158f32, p.paper_white)
-    push_box(mut prims, 1.32f32, 1.60f32, -3.16f32, 1.66f32, 2.06f32, -3.152f32, p.framed_art)
 
     // Wooden coat rack on the far right with tapered draped overcoat & dark teal tote bag
     push_cyl(mut prims, 2.58f32, -2.02f32, 0.0f32, 0.035f32, 0.24f32, p.oak_light)
@@ -284,7 +242,6 @@ pub fn build_dining_room_scene(width: u32, height: u32, models: DiningModels) ->
     push_cap(mut prims, 2.58f32, 1.74f32, -2.02f32, 2.44f32, 1.88f32, -1.92f32, 0.014f32, p.oak_light)
     // Tapered draped tweed coat (flared lower hem, narrow hooked collar)
     push_cone(mut prims, 2.41f32, -2.02f32, 0.76f32, 1.64f32, 0.135f32, 0.042f32, p.tweed_coat, 1u32)
-    push_box(mut prims, 2.48f32, 0.68f32, -2.08f32, 2.72f32, 1.04f32, -1.96f32, p.teal_bag)
 
     let bvh = ichor.RtBvh.from_prims(prims.view_of())
     let lighting = ichor.Src3DLighting {
