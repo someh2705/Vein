@@ -1,0 +1,12 @@
+/// capillary: 2025-2026 Distributed Authority & Dynamic Server Meshing multiplayer engine
+/// with decoupled Replication Layer, priority-budgeted delta sync, and zero-downtime crash recovery.
+Package {
+    name: "capillary"
+    version: "1.0.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+    ]
+}

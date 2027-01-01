@@ -8,7 +8,7 @@ namespace infinite_city
 //     (`vein_procgen.generate_infinite_chunk`: roads, sidewalks, low-poly buildings, plazas).
 //   - Distance-scaled multi-rate server Tick-LOD (`vein_ecs.streaming_tick_lod_system`):
 //     near players = 20 Hz, mid = 10 Hz / 5 Hz, far = 2 Hz, beyond horizon = auto-unload.
-//   - 4-player Distributed Authority vehicle simulation (`vein_net.DistributedAuthorityWorld`
+//   - 4-player Distributed Authority vehicle simulation (`capillary.DistributedAuthorityWorld`
 //     + `vein_ecs.WorldRegistry` Multi-World) with atomic `handoff_with_flush`.
 //   - Unified `vein_app.Engine` lifecycle + `ichor.IchorEntityWorld` low-poly 3D render.
 // ---------------------------------------------------------------------------
@@ -63,7 +63,7 @@ pub struct CityState {
     pub spec: CitySpec,
     pub streaming: vein_ecs.StreamingWorld,
     pub lod_cfg: vein_ecs.StreamingLodConfig,
-    pub net: vein_net.DistributedAuthorityWorld,
+    pub net: capillary.DistributedAuthorityWorld,
     pub vehicles: vein_ecs.ComponentColumn<VehicleComp>,
     pub player_observers: Vec<vein_ecs.Entity>,
     pub player_cars: Vec<vein_ecs.Entity>,
@@ -76,6 +76,7 @@ pub struct CityState {
     pub total_dormant_2hz: u64,
     pub handoffs_completed: u64,
     pub deltas_replicated: u64,
+    pub compiled_scene: Option<ichor.CompiledRtScene>,
     pub rendered_image: Option<ichor.RtImage>,
 }
 
@@ -142,7 +143,7 @@ pub fn setup_city_session(mut ctx: vein_app.Ctx<CityState>) {
 
     // Spawn 6 ambient traffic cars (`Distributable` & `Transferable`) shared across all 4 peers.
     for j in 0u64..6u64 {
-        let policy: vein_net.OwnershipPolicy = if j < 3u64 { .Distributable } else { .Transferable }
+        let policy: capillary.OwnershipPolicy = if j < 3u64 { .Distributable } else { .Transferable }
         let owner = (j % 4u64) + 1u64
         let tx = rx0.to_f32() * ts + (j.to_f32() - 2.0f32) * ts * 2.0f32
         let tz = rz0.to_f32() * ts
@@ -243,7 +244,7 @@ pub fn drive_vehicles_system(mut ctx: vein_app.Ctx<CityState>) {
 
     // 4. Collect local authority deltas and apply spatial interest filtering.
     let deltas = ctx.state.net.collect_local_deltas(ctx.world)
-    let near = vein_net.filter_deltas_by_interest(deltas.view_of(), 0.0f32, 0.0f32, 0.0f32, 500.0f32)
+    let near = capillary.filter_deltas_by_interest(deltas.view_of(), 0.0f32, 0.0f32, 0.0f32, 500.0f32)
     ctx.state.deltas_replicated = ctx.state.deltas_replicated + near.len()
 }
 
@@ -376,16 +377,7 @@ pub fn render_city_snapshot(mut ctx: vein_app.Ctx<CityState>) {
         )
     }
 
-    if render.compile_rt_scene(render_world) is .Some(sc) {
-        let cfg = ichor.RtConfig.new(spec.render_width, spec.render_height, spec.render_spp, 4u32, spec.seed)
-            .with_exposure(1.05f32)
-            .with_sky(
-                vein_math.Vec3.new(0.95f32, 0.86f32, 0.74f32),
-                vein_math.Vec3.new(0.32f32, 0.58f32, 0.92f32),
-            )
-        let img = ichor.render_path_traced_qmc_nee(sc.bvh, sc.materials.view_of(), sc.lights.view_of(), sc.camera, cfg, 10.0f32)
-        ctx.state.rendered_image = .Some(move img)
-    }
+    ctx.state.compiled_scene = render.compile_rt_scene(render_world)
 }
 
 /// Runs the Infinite City simulation via the unified `vein_app.Engine` API at 20 Hz server tick.
@@ -395,7 +387,7 @@ pub fn run_infinite_city(spec: CitySpec) -> vein_app.Ctx<CityState> needs { std.
         spec,
         streaming: vein_ecs.StreamingWorld.new(),
         lod_cfg: vein_ecs.StreamingLodConfig.default_20hz(chunk_world_size),
-        net: vein_net.DistributedAuthorityWorld.new(1u64),
+        net: capillary.DistributedAuthorityWorld.new(1u64),
         vehicles: vein_ecs.ComponentColumn.new<VehicleComp>(),
         player_observers: Vec.new<vein_ecs.Entity>(),
         player_cars: Vec.new<vein_ecs.Entity>(),
@@ -408,19 +400,48 @@ pub fn run_infinite_city(spec: CitySpec) -> vein_app.Ctx<CityState> needs { std.
         total_dormant_2hz: 0u64,
         handoffs_completed: 0u64,
         deltas_replicated: 0u64,
+        compiled_scene: .None,
         rendered_image: .None,
     }
 
-    vein_app.Engine.new(move state)
+    let done = vein_app.Engine.new(move state)
         .add_system(.Startup, setup_city_session)
         .add_systems(.FixedUpdate, [drive_vehicles_system, stream_city_chunks_system])
         .add_system_if(.Update, vein_app.on_last_frame, render_city_snapshot)
         .run_headless(spec.ticks, 20u32)
+
+    if spec.render_enabled {
+        if done.state.compiled_scene is .Some(sc) {
+            let cfg = ichor.RtConfig.new(spec.render_width, spec.render_height, spec.render_spp, 4u32, spec.seed)
+                .with_exposure(1.08f32)
+                .with_sky(
+                    vein_math.Vec3.new(0.98f32, 0.88f32, 0.74f32),
+                    vein_math.Vec3.new(0.28f32, 0.56f32, 0.94f32),
+                )
+            let img = ichor.render_path_traced_qmc_nee_parallel(
+                sc.bvh,
+                sc.materials.view_of(),
+                sc.lights.view_of(),
+                sc.camera,
+                cfg,
+                10.0f32,
+                0u32,
+            )
+            done.state.rendered_image = .Some(move img)
+        }
+    }
+    done
 }
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let spec = CitySpec.flagship()
+        let base = CitySpec.flagship()
+        let hero_4k = try { std.sys.Fs.exists("/tmp/vein_infinite_city_4k.flag")? } catch { std.sys.IoError { .. } => false }
+        let spec = if hero_4k {
+            CitySpec { render_width: 3840u32, render_height: 2160u32, render_spp: 16u32, ..base }
+        } else {
+            base
+        }
         let done = run_infinite_city(spec)
         let wrote = if done.state.rendered_image is .Some(img) {
             let ppm = ichor.encode_ppm_p6_image(img)
@@ -429,7 +450,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
             false
         }
         let s = done.state
-        let report = "=== Vein Infinite Low-Poly City (4-Peer Distributed Authority, 20Hz Server Tick) ===\nLoaded chunks: ${s.streaming.chunks.len()} | Spawned: ${s.total_chunks_spawned} | Auto-unloaded: ${s.total_chunks_unloaded}\nTick-LOD executions -> 20Hz: ${s.total_full_20hz} | 10Hz: ${s.total_half_10hz} | 5Hz: ${s.total_quarter_5hz} | 2Hz: ${s.total_dormant_2hz}\nPeers: ${s.net.peers.len()} | Handoffs: ${s.handoffs_completed} | Deltas: ${s.deltas_replicated} | Output: ${OUTPUT_PPM_PATH} (wrote=${wrote})\n"
+        let report = "=== Vein Infinite Low-Poly City (Capillary 4-Peer Distributed Authority, 20Hz Server Tick) ===\nLoaded chunks: ${s.streaming.chunks.len()} | Spawned: ${s.total_chunks_spawned} | Auto-unloaded: ${s.total_chunks_unloaded}\nTick-LOD executions -> 20Hz: ${s.total_full_20hz} | 10Hz: ${s.total_half_10hz} | 5Hz: ${s.total_quarter_5hz} | 2Hz: ${s.total_dormant_2hz}\nPeers: ${s.net.peers.len()} | Handoffs: ${s.handoffs_completed} | Deltas: ${s.deltas_replicated} | Output: ${OUTPUT_PPM_PATH} (wrote=${wrote})\n"
         let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
     }
 }

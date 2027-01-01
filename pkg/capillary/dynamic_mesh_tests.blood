@@ -1,0 +1,52 @@
+namespace capillary
+
+test "Capillary ReplicationLayer suppresses micro-jitter, enforces priority budget, and recovers peer crashes" {
+    let world = vein_ecs.World.new()
+    let da = DistributedAuthorityWorld.new(1u64)
+    let _ = da.join_peer(world, 2u64)
+    let rl = ReplicationLayer.new(0.05f32, 2u64)
+
+    let e_car = da.spawn_networked(mut world, 1u64, .Transferable, 10.0f32, 0.0f32, 0.0f32)
+    let e_prop = da.spawn_networked(mut world, 1u64, .Distributable, 1.0f32, 0.0f32, 0.0f32)
+
+    // Initial ingest of both entities.
+    assert rl.ingest(PrioritizedDelta {
+        delta: AuthorityDelta { entity_raw: e_prop.raw(), author_peer: 1u64, epoch: 1u64, x: 1.0f32, y: 0.0f32, z: 0.0f32, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32 },
+        priority: .Low,
+    })
+    assert rl.ingest(PrioritizedDelta {
+        delta: AuthorityDelta { entity_raw: e_car.raw(), author_peer: 1u64, epoch: 1u64, x: 10.0f32, y: 0.0f32, z: 0.0f32, vx: 5.0f32, vy: 0.0f32, vz: 0.0f32 },
+        priority: .Critical,
+    })
+
+    // Sub-deadband micro-jitter on Low-priority prop is suppressed!
+    let jitter_accepted = rl.ingest(PrioritizedDelta {
+        delta: AuthorityDelta { entity_raw: e_prop.raw(), author_peer: 1u64, epoch: 1u64, x: 1.001f32, y: 0.0f32, z: 0.0f32, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32 },
+        priority: .Low,
+    })
+    assert !jitter_accepted
+    assert rl.suppressed_jitter_count == 1u64
+
+    // Priority drain puts Critical car FIRST even though Low prop was ingested earlier.
+    let batch = rl.drain_priority_budget()
+    assert batch.len() == 2u64
+    assert batch[0].entity_raw == e_car.raw()
+    assert batch[1].entity_raw == e_prop.raw()
+
+    // Simulate Peer 1 crash -> Capillary recovers both entities onto Peer 2 with bumped epoch!
+    let rec = recover_crashed_peer(mut rl, mut da, world, 1u64)
+    assert rec == 2u64
+    assert rl.crash_recoveries == 1u64
+    if da.authority.get_view(e_car) is .Some(a) {
+        assert a.owner == 2u64 && a.epoch == 2u64
+    } else {
+        assert false
+    }
+
+    // Delayed zombie packet from crashed Peer 1 (epoch 1) is mathematically rejected!
+    let zombie = rl.ingest(PrioritizedDelta {
+        delta: AuthorityDelta { entity_raw: e_car.raw(), author_peer: 1u64, epoch: 1u64, x: -999.0f32, y: 0.0f32, z: 0.0f32, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32 },
+        priority: .Critical,
+    })
+    assert !zombie
+}

@@ -1,0 +1,4 @@
+namespace capillary
+
+/// Version string for Capillary (Distributed Authority & Dynamic Server Meshing engine).
+pub fn version() -> str { "1.0.0" }

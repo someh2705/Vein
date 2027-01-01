@@ -1,7 +1,7 @@
-namespace vein_net
+namespace capillary
 
 // ---------------------------------------------------------------------------
-// 2025-2026 Distributed Authority Multi-World ECS Networking (`vein_net`).
+// Capillary — 2025-2026 Distributed Authority Multi-World ECS Networking.
 //
 // Replaces legacy single-world lockstep/rollback and monolithic server snapshot
 // code with a modern Distributed Authority ECS architecture grounded in:

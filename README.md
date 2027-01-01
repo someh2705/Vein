@@ -2,9 +2,17 @@
 
 **A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
 
-Vein is a modern game engine powered by the **Ichor** graphics engine. Every image and video below is captured directly from the engine in 4K — with no external post-processing or upscaling.
+Vein unites three purpose-built engines — **Ichor** for graphics, **Osteon** for physics, and **Capillary** for distributed-authority multiplayer. Every image and video below is captured directly from the engine in 4K — with no external post-processing or upscaling.
 
 ## Showcases
+
+### Infinite City — Capillary Distributed Authority & Seamless Streaming
+
+An endless low-poly city of roads, sidewalks, parks, and distinct district skylines generated seamlessly on the fly around every player. Under **Capillary**, multiple players drive together without a single bottlenecked server: each player simulates their own vehicle and immediate neighborhood at full responsiveness, distant city blocks smoothly step down their update rate and unload out of memory automatically as cars move on, and if any peer drops out, surviving peers pick up its territory and vehicles instantly with zero interruption.
+
+![Infinite City 4K showcase](site/assets/infinite_city_render.png)
+
+[Experience Capillary Live on GitHub Pages](https://someh2705.github.io/Vein/#capillary)
 
 ### Glass Room — Real-Time Lighting & Reflections
 
@@ -65,11 +73,11 @@ vein_app.Engine.new(move state)
 
 ```sh
 git clone https://github.com/someh2705/Vein.git && cd Vein
+blood run --release infinite_city.main
 blood run --release glass_room.main
 blood run --release nordic_dining.main
 blood run --release ocean_balls.main
 blood run --release coin_cascade.main
-blood run --release infinite_city.main
 ```
 
 [Live Showcase](https://someh2705.github.io/Vein/) · [Guide](docs/AGENDA.md) · [MIT License](LICENSE)

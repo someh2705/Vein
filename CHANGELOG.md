@@ -4,6 +4,21 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [8.0.0] — 2027-01-01
+
+### Feature — **Capillary** Distributed Authority & Dynamic Server Meshing Engine + Interactive Showcase
+- **Renamed & Upgraded Multiplayer Engine to `Capillary` (`pkg/capillary`):**
+  - Completes Vein's core triad: **Ichor** (graphics), **Osteon** (physics), and **Capillary** (distributed-authority multiplayer).
+- **2025–2026 Dynamic Server Meshing & Decoupled Replication Layer (`pkg/capillary/dynamic_mesh.blood`, `dynamic_mesh_tests.blood`):**
+  - **Priority-Ordered, Deadband-Filtered, Budgeted Replication Queue** (`ReplicationPriority`, `PrioritizedDelta`, `drain_priority_budget`): suppresses sub-millimeter micro-jitter and drains `Critical` player/vehicle updates ahead of low-priority props, eliminating replication-layer starvation.
+  - **Decoupled Replication Layer with Epoch-Fenced Crash Recovery** (`ReplicationLayer`, `recover_crashed_peer`): survives individual peer crashes by re-injecting canonical entity state onto surviving peers with bumped fencing epochs for mathematical split-brain immunity.
+  - **Dynamic Spatial Mesh Partitioning** (`assign_chunk_authority_peer`): dynamically assigns active streamed chunks to the nearest live peer as players move and cluster.
+- **4K Infinite City Showcase & Interactive GitHub Pages Demo:**
+  - Rendered raw 4K (`3840x2160`) Infinite City showcase (`site/assets/infinite_city_render.png`) directly from `examples/infinite_city`.
+  - Updated `README.md`, `site/index.html`, `site/styles.css`, and `site/app.js` with an interactive live Capillary simulation (4 players, distance-scaled update rings, automatic unload, and one-click Peer Crash / Reconnect recovery) and linked GitHub Pages in the repository homepage.
+
+---
+
 ## [7.0.0] — 2027-01-01
 
 ### Feature — Infinite Streaming Low-Poly City, Distance Tick-LOD & 2025–2026 Infinite Constrained WFC

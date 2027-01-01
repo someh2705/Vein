@@ -1,4 +1,4 @@
-namespace vein_net
+namespace capillary
 
 test "Distributed Authority rebalances Distributable entities on join/leave and migrates SessionOwner" {
     let world = vein_ecs.World.new()

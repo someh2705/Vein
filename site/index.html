@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein — Real-Time Graphics &amp; Physics in Blood</title>
-  <meta name="description" content="A modern game engine in Blood powered by the Ichor graphics engine — 4K real-time lighting, interior walkthroughs, ocean buoyancy, and 2D physics." />
+  <title>Vein — Ichor Graphics, Osteon Physics &amp; Capillary Multiplayer</title>
+  <meta name="description" content="A modern game engine in Blood uniting Ichor graphics, Osteon physics, and Capillary distributed-authority multiplayer — captured directly in 4K." />
   <meta name="theme-color" content="#090a0e" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090a0e'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -21,6 +21,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary">
+        <a href="#capillary">Capillary</a>
         <a href="#showcases">Showcases</a>
         <a href="#code">Code</a>
         <a href="#run">Run</a>
@@ -32,11 +33,55 @@
   <main>
     <section class="hero" aria-labelledby="hero-title">
       <div class="container">
-        <p class="hero-kicker">Powered by the Ichor graphics engine — captured directly in 4K</p>
-        <h1 id="hero-title">Real-time lighting and physics in pure Blood.</h1>
+        <p class="hero-kicker">Ichor Graphics · Osteon Physics · Capillary Distributed Multiplayer</p>
+        <h1 id="hero-title">Real-time worlds built from the ground up in Blood.</h1>
         <div class="hero-ctas">
-          <a href="#showcases" class="btn btn-primary">Explore Showcases</a>
+          <a href="#capillary" class="btn btn-primary">See Capillary Live</a>
+          <a href="#showcases" class="btn btn-secondary">Explore 4K Showcases</a>
           <a href="https://github.com/someh2705/Vein" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="capillary" aria-labelledby="capillary-title">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="capillary-title">Capillary — Distributed Authority Without Single-Server Bottlenecks</h2>
+          <p>Watch four players drive through an endless procedural city. Nearby neighborhoods stay razor-responsive, distant blocks gently step down and unload automatically, and crashing any peer hands off its cars and territory instantly without a stutter.</p>
+        </div>
+
+        <div class="capillary-stage">
+          <div class="capillary-toolbar">
+            <div class="capillary-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="capCrashBtn">Crash Peer 2</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="capRecoverBtn" disabled>Reconnect Peer 2</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="capPauseBtn">Pause</button>
+            </div>
+            <div class="capillary-legend" aria-label="Tick frequency legend">
+              <span class="leg-item"><i class="dot dot-full"></i>Full Rate</span>
+              <span class="leg-item"><i class="dot dot-half"></i>Half Rate</span>
+              <span class="leg-item"><i class="dot dot-low"></i>Low Rate</span>
+              <span class="leg-item"><i class="dot dot-handoff"></i>Authority Handoff</span>
+            </div>
+          </div>
+
+          <canvas id="capillaryCanvas" class="capillary-canvas" width="960" height="460" aria-label="Interactive Capillary distributed authority city simulation"></canvas>
+
+          <div class="capillary-pillars">
+            <div class="pillar-card">
+              <h4>Seamless Infinite City</h4>
+              <p>Roads, sidewalks, plazas, and distinct skylines stream in continuously ahead of every player and free memory cleanly once left behind.</p>
+            </div>
+            <div class="pillar-card">
+              <h4>Distance-Scaled Updates</h4>
+              <p>Blocks right around players simulate at full responsiveness while outer districts smoothly dial back their update cadence.</p>
+            </div>
+            <div class="pillar-card">
+              <h4>Instant Crash Recovery</h4>
+              <p>A decoupled replication layer keeps canonical state alive across peer crashes, handing off vehicles seamlessly with zero duplicate ghosts.</p>
+            </div>
+          </div>
+          <p class="capillary-status" id="capStatus" aria-live="polite">All four peers online — dynamic authority active across the infinite city.</p>
         </div>
       </div>
     </section>
@@ -49,6 +94,17 @@
         </div>
 
         <div class="showcase-stack">
+          <article class="media-card">
+            <div class="media-head">
+              <div>
+                <h3>Infinite City</h3>
+                <span class="media-sub">Endless low-poly districts, roads, sidewalks, and four-player Capillary driving</span>
+              </div>
+              <span class="media-pill">4K Render</span>
+            </div>
+            <img class="media-frame" src="assets/infinite_city_render.png" alt="Infinite City 4K showcase" />
+          </article>
+
           <article class="media-card">
             <div class="media-head">
               <div>
@@ -108,7 +164,7 @@
       <div class="container">
         <div class="section-head">
           <h2 id="code-title">Clean Game Code</h2>
-          <p>Declarative components, focused systems, and compile-time scene scheduling.</p>
+          <p>One uniform structure across 2D physics, 3D rendering, procedural streaming, and Capillary multiplayer.</p>
         </div>
 
         <div class="code-viewer">
@@ -137,6 +193,7 @@
             <button type="button" class="copy-btn" data-copy-target="runCmds">Copy</button>
           </div>
           <pre class="code-pre"><code id="runCmds">git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein
+blood run --release infinite_city.main
 blood run --release glass_room.main
 blood run --release nordic_dining.main
 blood run --release ocean_balls.main
@@ -150,6 +207,7 @@ blood run --release coin_cascade.main</code></pre>
     <div class="container footer-inner">
       <span>Vein · MIT License</span>
       <div class="footer-links">
+        <a href="#capillary">Capillary</a>
         <a href="#showcases">Showcases</a>
         <a href="#code">Code</a>
         <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>

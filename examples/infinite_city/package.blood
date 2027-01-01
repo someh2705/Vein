@@ -12,7 +12,7 @@ Package {
         Dep { name: "vein_ecs" }
         Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "vein_procgen" }
-        Dep { name: "vein_net" }
+        Dep { name: "capillary" }
         Dep { name: "ichor" }
     ]
 }

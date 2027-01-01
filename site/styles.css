@@ -442,3 +442,110 @@ code {
     width: 100%;
   }
 }
+
+/* Capillary Interactive Showcase */
+.capillary-stage {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.capillary-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.capillary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.capillary-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.dot-full { background: #22c55e; }
+.dot-half { background: #eab308; }
+.dot-low { background: #3b82f6; }
+.dot-handoff { background: #f43f5e; }
+
+.capillary-canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: #0b0e14;
+}
+
+.capillary-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border);
+  border-top: 1px solid var(--border);
+}
+
+.pillar-card {
+  background: var(--surface);
+  padding: 14px 16px;
+}
+
+.pillar-card h4 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+}
+
+.pillar-card p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.capillary-status {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+@media (max-width: 760px) {
+  .capillary-pillars {
+    grid-template-columns: 1fr;
+  }
+}
