@@ -185,6 +185,8 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
         }
     }
     let edges = Vec.new<CoverageEdge>()
+    // Match visibility work to the transport budget for interactive previews.
+    let taps = if image.stats.spp < 16u32 { 8u32 } else if image.stats.spp < 64u32 { 32u32 } else { 64u32 }
     let guide = Vec.with_capacity<u32>(w * h)
     for y in 0u64..h {
         for x in 0u64..w {
@@ -196,10 +198,15 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
             if near_edge {
                 let neighbor = id
                 let hits = 0u32
-                // Rank-one lattice with 64 distinct x and y strata.
-                let corner = for sample in 0u32..64u32 {
-                    let u = (sample.to_f32() + 0.5f32) / 64.0f32
-                    let v = (((sample * 25u32) % 64u32).to_f32() + 0.5f32) / 64.0f32
+                // Rank-one lattice with distinct x and y strata.
+                let corner = for sample in 0u32..taps {
+                    let (u, v) = if taps == 8u32 {
+                        coverage_offset(sample.to_u64())
+                    } else {
+                        let step = if taps == 32u32 { 13u32 } else { 25u32 }
+                        ((sample.to_f32() + 0.5f32) / taps.to_f32(),
+                            (((sample * step) % taps).to_f32() + 0.5f32) / taps.to_f32())
+                    }
                     let r = rt_primary_ray(basis, x.to_u32(), y.to_u32(), u, v, iw, ih)
                     let other = match trace_closest(bvh, r) {
                         .Some(hit) => surface_guide(surfaces.view_of(), hit.prim_id),
@@ -211,8 +218,8 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
                     neighbor = other
                     hits = hits + 1u32
                 } else { false }
-                if mixed && !corner && hits < 64u32 {
-                    edges.push(CoverageEdge { x, y, center: id, neighbor, fraction: hits.to_f32() / 64.0f32 })
+                if mixed && !corner && hits < taps {
+                    edges.push(CoverageEdge { x, y, center: id, neighbor, fraction: hits.to_f32() / taps.to_f32() })
                 }
             }
             guide.push(if mixed { MIXED_PIXEL } else { id })
