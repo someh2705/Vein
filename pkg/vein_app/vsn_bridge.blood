@@ -125,3 +125,114 @@ pub fn vsn_to_physics_2d(
     }
     world
 }
+
+/// Spawns a `vein_scene.VsnScene` into `world` under the "Everything is Entity" philosophy:
+/// every node becomes ONE named `vein_ecs.Entity` carrying BOTH `ichor` render components
+/// and `osteon` 2D physics components simultaneously.
+pub fn vsn_spawn_entities(
+    mut world: vein_ecs.World,
+    vsn: vein_scene.VsnScene,
+    variant: Option<str>,
+    mut render: ichor.IchorEntityWorld,
+    mut phys: osteon.PhysicsWorld2DRot,
+    mut phys_idx: osteon.Physics2DEntityIndex,
+) -> Vec<vein_ecs.Entity> {
+    let resolved = match variant {
+        .Some(vname) => vsn.resolve_variant(vname),
+        .None => vsn.resolve(),
+    }
+    let spawned = Vec.new<vein_ecs.Entity>()
+    let tick = world.change_tick()
+    for node in resolved {
+        let e = world.spawn_named(node.name)
+        let mat_id = render.add_material(vsn_material_to_rt(node.material))
+        let p = node.world_pos
+        match node.shape {
+            .Empty => {},
+            .Sphere { radius } => {
+                render.spheres.insert(e, ichor.MeshSphereComp { center: p, radius, mat_id, visible: true }, tick)
+                render.disks_2d.insert(e, ichor.Disk2DComp { x: p.x, y: p.y, angle: 0.0f32, radius, kind: 0u32, visible: true }, tick)
+            },
+            .Box { w, h, d } => {
+                let mn = vein_math.Vec3.new(p.x - w * 0.5f32, p.y - h * 0.5f32, p.z - d * 0.5f32)
+                let mx = vein_math.Vec3.new(p.x + w * 0.5f32, p.y + h * 0.5f32, p.z + d * 0.5f32)
+                match node.material {
+                    .Emissive { r, g, b, intensity } => {
+                        render.area_lights.insert(
+                            e,
+                            ichor.AreaLightComp {
+                                min: mn,
+                                max: mx,
+                                normal: vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+                                radiance: vein_math.Vec3.new(r * intensity, g * intensity, b * intensity),
+                                mat_id,
+                                enabled: true,
+                            },
+                            tick,
+                        )
+                    },
+                    _ => {
+                        render.boxes.insert(e, ichor.MeshBoxComp { min: mn, max: mx, mat_id, visible: true }, tick)
+                    },
+                }
+            },
+            .Capsule { radius, .. } => {
+                render.spheres.insert(e, ichor.MeshSphereComp { center: p, radius, mat_id, visible: true }, tick)
+            },
+        }
+        match node.body {
+            .None => {},
+            .Static => {
+                let _ = world.add_tag(e, "static")
+            },
+            .Dynamic { mass, restitution } => {
+                let r = match node.shape {
+                    .Sphere { radius } => radius,
+                    .Box { w, .. } => w * 0.5f32,
+                    .Capsule { radius, .. } => radius,
+                    .Empty => 0.25f32,
+                }
+                let disk = osteon.DiskBody2D.dynamic(p.x, p.y, r, mass, restitution, 0.35f32, 0u32)
+                let bi = phys.add_disk(disk)
+                phys_idx.bodies.insert(
+                    e,
+                    osteon.RigidBody2DComp {
+                        body_index: bi,
+                        x: disk.x,
+                        y: disk.y,
+                        angle: disk.angle,
+                        vx: disk.vx,
+                        vy: disk.vy,
+                        omega: disk.omega,
+                        radius: disk.radius,
+                        kind: disk.kind,
+                    },
+                    tick,
+                )
+            },
+            .Gear { teeth, omega } => {
+                let r = match node.shape {
+                    .Sphere { radius } => radius,
+                    .Box { w, .. } => w * 0.5f32,
+                    _ => 1.0f32,
+                }
+                let gear = osteon.Gear2D.new(p.x, p.y, r, r * 0.22f32, r * 0.14f32, teeth, omega)
+                let gi = phys.add_gear(gear)
+                phys_idx.gears.insert(
+                    e,
+                    osteon.Gear2DComp {
+                        gear_index: gi,
+                        cx: gear.cx,
+                        cy: gear.cy,
+                        angle: gear.angle,
+                        motor_omega: gear.motor_omega,
+                        teeth: gear.teeth,
+                    },
+                    tick,
+                )
+            },
+        }
+        spawned.push(e)
+    }
+    spawned
+}

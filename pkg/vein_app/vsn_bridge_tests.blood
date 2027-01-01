@@ -44,3 +44,46 @@ test "single VsnScene compiles cleanly to both Ichor CompiledRtScene and Osteon 
     assert phys_2d.disk_count() == 1u64
     assert phys_2d.gear_count() == 1u64
 }
+
+test "Everything-is-Entity: one VsnScene spawns unified entities driving both Ichor and Osteon" {
+    let demo = vein_scene.scene("entity_lab") { mut s =>
+        s.material("steel", .Metal { r: 0.85f32, g: 0.85f32, b: 0.9f32, roughness: 0.15f32 })
+        s.material("lamp", .Emissive { r: 1.0f32, g: 0.95f32, b: 0.85f32, intensity: 6.0f32 })
+        s.spawn(
+            vein_scene.VsnNode.sphere("hero_ball", 0.5f32, "steel")
+                .at(0.0f32, 3.0f32, 0.0f32)
+                .as_dynamic(1.5f32, 0.4f32),
+        )
+        s.spawn(
+            vein_scene.VsnNode.box_shape("sun_panel", 2.0f32, 0.1f32, 2.0f32, "lamp")
+                .at(0.0f32, 6.0f32, 0.0f32),
+        )
+    }
+
+    let world = vein_ecs.World.new()
+    let render = ichor.IchorEntityWorld.new()
+    let phys = osteon.PhysicsWorld2DRot.new()
+    let phys_idx = osteon.Physics2DEntityIndex.new()
+    let _cam = render.spawn_camera(
+        mut world,
+        ichor.Camera3D.new(vein_math.Vec3.new(0.0f32, 2.0f32, 6.0f32), vein_math.Vec3.zero(), 64.0f32, 64.0f32),
+        true,
+    )
+
+    let spawned = vsn_spawn_entities(mut world, demo, .None, mut render, mut phys, mut phys_idx)
+    assert spawned.len() == 2u64
+    let .Some(ball_e) = world.find_by_name("hero_ball") else { assert false; return }
+    assert render.spheres.contains(ball_e)
+    assert phys_idx.bodies.contains(ball_e)
+
+    // Despawning the single Entity prunes it from BOTH Osteon physics and Ichor rendering.
+    assert world.despawn(ball_e)
+    osteon.sync_physics_2d_entities(world, phys, mut phys_idx)
+    assert phys_idx.bodies.len() == 0u64
+    if render.compile_rt_scene(world) is .Some(sc) {
+        assert sc.bvh.prim_count() == 1u64
+        assert sc.lights.len() == 1u64
+    } else {
+        assert false
+    }
+}

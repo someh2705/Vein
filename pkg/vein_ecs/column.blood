@@ -263,3 +263,16 @@ pub fn ComponentColumn.clear<T>(mut c: ComponentColumn<T>) {
     c.added_ticks.clear()
     c.sparse.clear()
 }
+
+/// Removes all components whose owning `Entity` is no longer alive in `world`.
+/// Returns the number of stale components pruned.
+pub fn ComponentColumn.prune_dead<T>(mut c: ComponentColumn<T>, world: World) -> u64 {
+    let dead = Vec.new<Entity>()
+    for i in 0u64..c.entities.len() {
+        let e = c.entities[i]
+        if !world.is_alive(e) {
+            dead.push(e)
+        }
+    }
+    c.remove_batch(dead.view_of())
+}

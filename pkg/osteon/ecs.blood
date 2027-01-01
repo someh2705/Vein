@@ -1,0 +1,205 @@
+namespace osteon
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Osteon Physics (2D + 3D).
+//
+// Every physical rigid body, motorized gear, and 3D buoyant body is a first-class
+// `vein_ecs.Entity` stored in `vein_ecs.ComponentColumn<...>` with O(1) change
+// ticks and automatic cleanup when an entity is despawned in `vein_ecs.World`.
+// ---------------------------------------------------------------------------
+
+/// 2D rigid-body component attached to any `vein_ecs.Entity` simulated by `PhysicsWorld2DRot`.
+@derive(Copy, std.SoA, Show, vein_ecs.Component)
+pub struct RigidBody2DComp {
+    pub body_index: u64,
+    pub x: f32,
+    pub y: f32,
+    pub angle: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub omega: f32,
+    pub radius: f32,
+    pub kind: u32,
+}
+
+/// 2D motorized gear component attached to any `vein_ecs.Entity`.
+@derive(Copy, std.SoA, Show, vein_ecs.Component)
+pub struct Gear2DComp {
+    pub gear_index: u64,
+    pub cx: f32,
+    pub cy: f32,
+    pub angle: f32,
+    pub motor_omega: f32,
+    pub teeth: u32,
+}
+
+/// 3D buoyant rigid-body component attached to any `vein_ecs.Entity` simulated by `BuoyancyWorld3D`.
+@derive(Copy, std.SoA, Show, vein_ecs.Component)
+pub struct BuoyantBody3DComp {
+    pub body_index: u64,
+    pub pos: vein_math.Vec3,
+    pub vel: vein_math.Vec3,
+    pub radius: f32,
+    pub material_id: u32,
+}
+
+/// Entity-indexed 2D physics component store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct Physics2DEntityIndex {
+    pub bodies: vein_ecs.ComponentColumn<RigidBody2DComp>,
+    pub gears: vein_ecs.ComponentColumn<Gear2DComp>,
+}
+
+/// Creates an empty `Physics2DEntityIndex`.
+pub fn Physics2DEntityIndex.new() -> Physics2DEntityIndex {
+    Physics2DEntityIndex {
+        bodies: vein_ecs.ComponentColumn.new<RigidBody2DComp>(),
+        gears: vein_ecs.ComponentColumn.new<Gear2DComp>(),
+    }
+}
+
+/// Spawns a new `vein_ecs.Entity` backed by a 2D rigid disk in `phys`.
+pub fn spawn_disk_entity(
+    mut world: vein_ecs.World,
+    mut phys: PhysicsWorld2DRot,
+    mut idx: Physics2DEntityIndex,
+    disk: DiskBody2D,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    let bi = phys.add_disk(disk)
+    let tick = world.change_tick()
+    idx.bodies.insert(
+        e,
+        RigidBody2DComp {
+            body_index: bi,
+            x: disk.x,
+            y: disk.y,
+            angle: disk.angle,
+            vx: disk.vx,
+            vy: disk.vy,
+            omega: disk.omega,
+            radius: disk.radius,
+            kind: disk.kind,
+        },
+        tick,
+    )
+    e
+}
+
+/// Spawns a new `vein_ecs.Entity` backed by a motorized 2D gear in `phys`.
+pub fn spawn_gear_entity(
+    mut world: vein_ecs.World,
+    mut phys: PhysicsWorld2DRot,
+    mut idx: Physics2DEntityIndex,
+    gear: Gear2D,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    let gi = phys.add_gear(gear)
+    let tick = world.change_tick()
+    idx.gears.insert(
+        e,
+        Gear2DComp {
+            gear_index: gi,
+            cx: gear.cx,
+            cy: gear.cy,
+            angle: gear.angle,
+            motor_omega: gear.motor_omega,
+            teeth: gear.teeth,
+        },
+        tick,
+    )
+    e
+}
+
+/// Synchronizes simulated 2D solver state back into every live `vein_ecs.Entity` component
+/// and prunes components whose entity was despawned.
+pub fn sync_physics_2d_entities(
+    world: vein_ecs.World,
+    phys: PhysicsWorld2DRot,
+    mut idx: Physics2DEntityIndex,
+) {
+    let _ = idx.bodies.prune_dead(world)
+    let _ = idx.gears.prune_dead(world)
+    let tick = world.change_tick()
+    let dv = phys.disks.view_of()
+    let bvals = idx.bodies.values_mut_mark(tick)
+    for i in 0u64..bvals.len() {
+        let bi = bvals[i].body_index
+        if bi < phys.disks.len() {
+            bvals[i].x = dv.x[bi]
+            bvals[i].y = dv.y[bi]
+            bvals[i].angle = dv.angle[bi]
+            bvals[i].vx = dv.vx[bi]
+            bvals[i].vy = dv.vy[bi]
+            bvals[i].omega = dv.omega[bi]
+        }
+    }
+    let gvals = idx.gears.values_mut_mark(tick)
+    for i in 0u64..gvals.len() {
+        let gi = gvals[i].gear_index
+        if gi < phys.gears.len() {
+            gvals[i].angle = phys.gears[gi].angle
+            gvals[i].motor_omega = phys.gears[gi].motor_omega
+        }
+    }
+}
+
+/// Entity-indexed 3D buoyant-physics component store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct Physics3DEntityIndex {
+    pub bodies: vein_ecs.ComponentColumn<BuoyantBody3DComp>,
+}
+
+/// Creates an empty `Physics3DEntityIndex`.
+pub fn Physics3DEntityIndex.new() -> Physics3DEntityIndex {
+    Physics3DEntityIndex {
+        bodies: vein_ecs.ComponentColumn.new<BuoyantBody3DComp>(),
+    }
+}
+
+/// Spawns a new `vein_ecs.Entity` backed by a 3D buoyant body in `phys`.
+pub fn spawn_buoyant_entity(
+    mut world: vein_ecs.World,
+    mut phys: BuoyancyWorld3D,
+    mut idx: Physics3DEntityIndex,
+    pos: vein_math.Vec3,
+    vel: vein_math.Vec3,
+    radius: f32,
+    mat: FluidMaterial,
+    material_id: u32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    let bi = phys.add_body(pos, vel, radius, mat)
+    idx.bodies.insert(
+        e,
+        BuoyantBody3DComp {
+            body_index: bi,
+            pos,
+            vel,
+            radius,
+            material_id,
+        },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Synchronizes simulated 3D buoyancy state back into every live `vein_ecs.Entity` component
+/// and prunes despawned entities.
+pub fn sync_physics_3d_entities(
+    world: vein_ecs.World,
+    phys: BuoyancyWorld3D,
+    mut idx: Physics3DEntityIndex,
+) {
+    let _ = idx.bodies.prune_dead(world)
+    let tick = world.change_tick()
+    let hv = phys.hot.view_of()
+    let bvals = idx.bodies.values_mut_mark(tick)
+    for i in 0u64..bvals.len() {
+        let bi = bvals[i].body_index
+        if bi < phys.body_count() {
+            bvals[i].pos = vein_math.Vec3.new(hv.x[bi], hv.y[bi], hv.z[bi])
+            bvals[i].vel = vein_math.Vec3.new(hv.vx[bi], hv.vy[bi], hv.vz[bi])
+        }
+    }
+}

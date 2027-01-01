@@ -1,0 +1,68 @@
+namespace vein_ai
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for AI (`vein_ai`).
+// ---------------------------------------------------------------------------
+
+/// AI agent state component attached to any autonomous `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct AiAgentComp {
+    pub state_bits: u64,
+    pub goal_bits: u64,
+    pub last_status: BtStatus,
+    pub ticks: u64,
+}
+
+/// Entity-indexed AI agent store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct AiEntityWorld {
+    pub agents: vein_ecs.ComponentColumn<AiAgentComp>,
+}
+
+/// Creates an empty `AiEntityWorld`.
+pub fn AiEntityWorld.new() -> AiEntityWorld {
+    AiEntityWorld {
+        agents: vein_ecs.ComponentColumn.new<AiAgentComp>(),
+    }
+}
+
+/// Spawns an AI agent `vein_ecs.Entity` with initial `state_bits` and `goal_bits`.
+pub fn spawn_ai_agent_entity(
+    mut world: vein_ecs.World,
+    mut ai: AiEntityWorld,
+    state_bits: u64,
+    goal_bits: u64,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    ai.agents.insert(
+        e,
+        AiAgentComp { state_bits, goal_bits, last_status: .Running, ticks: 0u64 },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Pure ECS system: evaluates goal satisfaction for every live `AiAgentComp` entity and prunes dead ones.
+pub fn ai_evaluate_system(world: vein_ecs.World, mut ai: AiEntityWorld) {
+    let _ = ai.agents.prune_dead(world)
+    let vals = ai.agents.values_mut_mark(world.change_tick())
+    for i in 0u64..vals.len() {
+        vals[i].ticks = vals[i].ticks + 1u64
+        let satisfied = (vals[i].state_bits & vals[i].goal_bits) == vals[i].goal_bits
+        vals[i].last_status = if satisfied { .Success } else { .Running }
+    }
+}
+
+test "vein_ai Everything-is-Entity evaluates and prunes AiAgentComp entities" {
+    let world = vein_ecs.World.new()
+    let ai = AiEntityWorld.new()
+    let e1 = spawn_ai_agent_entity(mut world, mut ai, 0b11u64, 0b11u64)
+    let e2 = spawn_ai_agent_entity(mut world, mut ai, 0b01u64, 0b11u64)
+    let _ = world.increment_tick()
+    ai_evaluate_system(world, mut ai)
+    if ai.agents.get_view(e1) is .Some(a1) { assert a1.last_status == .Success } else { assert false }
+    if ai.agents.get_view(e2) is .Some(a2) { assert a2.last_status == .Running } else { assert false }
+    assert world.despawn(e2)
+    ai_evaluate_system(world, mut ai)
+    assert ai.agents.len() == 1u64
+}

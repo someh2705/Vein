@@ -1,0 +1,237 @@
+namespace ichor
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Ichor Graphics (2D + 3D).
+//
+// Cameras, area lights, 3D spheres/boxes, 2D disks, and 2D lights are ALL
+// first-class `vein_ecs.Entity` handles stored in `vein_ecs.ComponentColumn<...>`
+// and extracted directly into `CompiledRtScene` or `Ichor2DScene`.
+// ---------------------------------------------------------------------------
+
+/// 3D camera component attached to a camera `vein_ecs.Entity`.
+@derive(Show, vein_ecs.Component)
+pub struct Camera3DComp {
+    pub camera: Camera3D,
+    pub active: bool,
+}
+
+/// 3D sphere primitive component attached to any renderable `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct MeshSphereComp {
+    pub center: vein_math.Vec3,
+    pub radius: f32,
+    pub mat_id: u32,
+    pub visible: bool,
+}
+
+/// 3D axis-aligned box primitive component attached to any renderable `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct MeshBoxComp {
+    pub min: vein_math.Vec3,
+    pub max: vein_math.Vec3,
+    pub mat_id: u32,
+    pub visible: bool,
+}
+
+/// 3D emissive area-light component attached to a light `vein_ecs.Entity`.
+@derive(Show, vein_ecs.Component)
+pub struct AreaLightComp {
+    pub min: vein_math.Vec3,
+    pub max: vein_math.Vec3,
+    pub normal: vein_math.Vec3,
+    pub radiance: vein_math.Vec3,
+    pub mat_id: u32,
+    pub enabled: bool,
+}
+
+/// 2D renderable disk component attached to a 2D `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct Disk2DComp {
+    pub x: f32,
+    pub y: f32,
+    pub angle: f32,
+    pub radius: f32,
+    pub kind: u32,
+    pub visible: bool,
+}
+
+/// 2D HRC light emitter component attached to a 2D light `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct Light2DComp {
+    pub light: Ichor2DLight,
+    pub enabled: bool,
+}
+
+/// Entity-indexed render world holding all 2D & 3D renderable entities (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct IchorEntityWorld {
+    pub materials: Vec<RtMaterial>,
+    pub cameras: vein_ecs.ComponentColumn<Camera3DComp>,
+    pub spheres: vein_ecs.ComponentColumn<MeshSphereComp>,
+    pub boxes: vein_ecs.ComponentColumn<MeshBoxComp>,
+    pub area_lights: vein_ecs.ComponentColumn<AreaLightComp>,
+    pub disks_2d: vein_ecs.ComponentColumn<Disk2DComp>,
+    pub lights_2d: vein_ecs.ComponentColumn<Light2DComp>,
+}
+
+/// Creates an empty `IchorEntityWorld`.
+pub fn IchorEntityWorld.new() -> IchorEntityWorld {
+    IchorEntityWorld {
+        materials: Vec.new<RtMaterial>(),
+        cameras: vein_ecs.ComponentColumn.new<Camera3DComp>(),
+        spheres: vein_ecs.ComponentColumn.new<MeshSphereComp>(),
+        boxes: vein_ecs.ComponentColumn.new<MeshBoxComp>(),
+        area_lights: vein_ecs.ComponentColumn.new<AreaLightComp>(),
+        disks_2d: vein_ecs.ComponentColumn.new<Disk2DComp>(),
+        lights_2d: vein_ecs.ComponentColumn.new<Light2DComp>(),
+    }
+}
+
+/// Registers a material and returns its `mat_id`.
+pub fn IchorEntityWorld.add_material(mut r: IchorEntityWorld, mat: RtMaterial) -> u32 {
+    let id = r.materials.len().to_u32()
+    r.materials.push(mat)
+    id
+}
+
+/// Spawns a 3D camera entity into `world`.
+pub fn IchorEntityWorld.spawn_camera(
+    mut r: IchorEntityWorld,
+    mut world: vein_ecs.World,
+    camera: Camera3D,
+    active: bool,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    r.cameras.insert(e, Camera3DComp { camera, active }, world.change_tick())
+    e
+}
+
+/// Spawns a 3D sphere entity into `world`.
+pub fn IchorEntityWorld.spawn_sphere(
+    mut r: IchorEntityWorld,
+    mut world: vein_ecs.World,
+    center: vein_math.Vec3,
+    radius: f32,
+    mat_id: u32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    r.spheres.insert(e, MeshSphereComp { center, radius, mat_id, visible: true }, world.change_tick())
+    e
+}
+
+/// Spawns a 3D box entity into `world`.
+pub fn IchorEntityWorld.spawn_box(
+    mut r: IchorEntityWorld,
+    mut world: vein_ecs.World,
+    min: vein_math.Vec3,
+    max: vein_math.Vec3,
+    mat_id: u32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    r.boxes.insert(e, MeshBoxComp { min, max, mat_id, visible: true }, world.change_tick())
+    e
+}
+
+/// Spawns a 3D area-light entity into `world`.
+pub fn IchorEntityWorld.spawn_area_light(
+    mut r: IchorEntityWorld,
+    mut world: vein_ecs.World,
+    min: vein_math.Vec3,
+    max: vein_math.Vec3,
+    normal: vein_math.Vec3,
+    radiance: vein_math.Vec3,
+    mat_id: u32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    r.area_lights.insert(
+        e,
+        AreaLightComp { min, max, normal, radiance, mat_id, enabled: true },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Spawns a 2D light emitter entity into `world`.
+pub fn IchorEntityWorld.spawn_light_2d(
+    mut r: IchorEntityWorld,
+    mut world: vein_ecs.World,
+    light: Ichor2DLight,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    r.lights_2d.insert(e, Light2DComp { light, enabled: true }, world.change_tick())
+    e
+}
+
+/// Extracts all live, visible 3D camera, geometry, and area-light entities into a `CompiledRtScene`.
+pub fn IchorEntityWorld.compile_rt_scene(
+    mut r: IchorEntityWorld,
+    world: vein_ecs.World,
+) -> Option<CompiledRtScene> {
+    let _ = r.cameras.prune_dead(world)
+    let _ = r.spheres.prune_dead(world)
+    let _ = r.boxes.prune_dead(world)
+    let _ = r.area_lights.prune_dead(world)
+
+    let active_cam: Option<Camera3D> = .None
+    let cvals = r.cameras.values_view()
+    for i in 0u64..cvals.len() {
+        if cvals[i].active {
+            active_cam = .Some(cvals[i].camera)
+            break
+        }
+    }
+    let .Some(cam) = active_cam else { return .None }
+
+    let rt = RtSceneWorld.new()
+    for m in r.materials.view_of() {
+        let _ = rt.add_material(m)
+    }
+    let svals = r.spheres.values_view()
+    for i in 0u64..svals.len() {
+        let s = svals[i]
+        if s.visible {
+            rt.spawn_sphere(s.center, s.radius, s.mat_id)
+        }
+    }
+    let bvals = r.boxes.values_view()
+    for i in 0u64..bvals.len() {
+        let b = bvals[i]
+        if b.visible {
+            rt.spawn_box(b.min, b.max, b.mat_id)
+        }
+    }
+    let lvals = r.area_lights.values_view()
+    for i in 0u64..lvals.len() {
+        let l = lvals[i]
+        if l.enabled {
+            rt.spawn_area_light(l.min, l.max, l.normal, l.radiance, l.mat_id)
+        }
+    }
+    .Some(rt.compile(cam))
+}
+
+/// Extracts all live, visible 2D disk and 2D light entities into `out`.
+pub fn IchorEntityWorld.extract_2d_scene(
+    mut r: IchorEntityWorld,
+    world: vein_ecs.World,
+    mut out: Ichor2DScene,
+) {
+    let _ = r.disks_2d.prune_dead(world)
+    let _ = r.lights_2d.prune_dead(world)
+    out.disks.clear()
+    let dvals = r.disks_2d.values_view()
+    for i in 0u64..dvals.len() {
+        let d = dvals[i]
+        if d.visible {
+            out.disks.push(RasterDisk2D { x: d.x, y: d.y, angle: d.angle, radius: d.radius, kind: d.kind })
+        }
+    }
+    out.lights.clear()
+    let lvals = r.lights_2d.values_view()
+    for i in 0u64..lvals.len() {
+        let l = lvals[i]
+        if l.enabled {
+            out.lights.push(l.light)
+        }
+    }
+}

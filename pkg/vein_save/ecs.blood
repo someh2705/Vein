@@ -1,0 +1,63 @@
+namespace vein_save
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Save Slots (`vein_save`).
+// ---------------------------------------------------------------------------
+
+/// Persistable key/value component attached to any saveable `vein_ecs.Entity`.
+@derive(Show, vein_ecs.Component)
+pub struct SaveableComp {
+    pub key: str,
+    pub payload: str,
+}
+
+/// Entity-indexed persistence store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct SaveEntityWorld {
+    pub entries: vein_ecs.ComponentColumn<SaveableComp>,
+}
+
+/// Creates an empty `SaveEntityWorld`.
+pub fn SaveEntityWorld.new() -> SaveEntityWorld {
+    SaveEntityWorld {
+        entries: vein_ecs.ComponentColumn.new<SaveableComp>(),
+    }
+}
+
+/// Spawns a persistable `vein_ecs.Entity` with `key` and `payload`.
+pub fn spawn_saveable_entity(
+    mut world: vein_ecs.World,
+    mut sw: SaveEntityWorld,
+    key: str,
+    payload: str,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    sw.entries.insert(e, SaveableComp { key: key.clone(), payload: payload.clone() }, world.change_tick())
+    e
+}
+
+/// Pure ECS system: prunes dead entities and serializes all live `SaveableComp` entities into a `SaveSlot`.
+pub fn save_entities_to_slot_system(
+    world: vein_ecs.World,
+    mut sw: SaveEntityWorld,
+    slot_version: u32,
+) -> SaveSlot {
+    let _ = sw.entries.prune_dead(world)
+    let slot = SaveSlot.new(slot_version)
+    let vals = sw.entries.values_view()
+    for i in 0u64..vals.len() {
+        slot.set(vals[i].key, vals[i].payload)
+    }
+    slot
+}
+
+test "vein_save Everything-is-Entity serializes live SaveableComp entities into a SaveSlot" {
+    let world = vein_ecs.World.new()
+    let sw = SaveEntityWorld.new()
+    let _e1 = spawn_saveable_entity(mut world, mut sw, "player.hp", "100")
+    let e2 = spawn_saveable_entity(mut world, mut sw, "temp.flag", "1")
+    assert world.despawn(e2)
+    let slot = save_entities_to_slot_system(world, mut sw, 1u32)
+    assert slot.len() == 1u64
+    if slot.get("player.hp") is .Some(v) { assert v == "100" } else { assert false }
+}

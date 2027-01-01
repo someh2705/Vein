@@ -1,0 +1,122 @@
+namespace vein_audio
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Spatial Audio (`vein_audio`).
+// ---------------------------------------------------------------------------
+
+/// Spatial audio emitter component attached to any sound-producing `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct AudioSourceComp {
+    pub x: f32,
+    pub y: f32,
+    pub volume: f32,
+    pub max_dist: f32,
+    pub effective_gain: f32,
+    pub playing: bool,
+}
+
+/// Spatial audio listener component attached to a camera/player `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct AudioListenerComp {
+    pub x: f32,
+    pub y: f32,
+    pub master_gain: f32,
+    pub active: bool,
+}
+
+/// Entity-indexed spatial audio store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct AudioEntityWorld {
+    pub sources: vein_ecs.ComponentColumn<AudioSourceComp>,
+    pub listeners: vein_ecs.ComponentColumn<AudioListenerComp>,
+}
+
+/// Creates an empty `AudioEntityWorld`.
+pub fn AudioEntityWorld.new() -> AudioEntityWorld {
+    AudioEntityWorld {
+        sources: vein_ecs.ComponentColumn.new<AudioSourceComp>(),
+        listeners: vein_ecs.ComponentColumn.new<AudioListenerComp>(),
+    }
+}
+
+/// Spawns a spatial `AudioSourceComp` entity.
+pub fn spawn_audio_source_entity(
+    mut world: vein_ecs.World,
+    mut audio: AudioEntityWorld,
+    x: f32,
+    y: f32,
+    volume: f32,
+    max_dist: f32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    audio.sources.insert(
+        e,
+        AudioSourceComp { x, y, volume, max_dist, effective_gain: 0.0f32, playing: true },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Spawns an active `AudioListenerComp` entity.
+pub fn spawn_audio_listener_entity(
+    mut world: vein_ecs.World,
+    mut audio: AudioEntityWorld,
+    x: f32,
+    y: f32,
+    master_gain: f32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    audio.listeners.insert(
+        e,
+        AudioListenerComp { x, y, master_gain, active: true },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Pure ECS system: computes distance-attenuated gain for every live `AudioSourceComp` entity
+/// relative to the active `AudioListenerComp` entity and prunes dead entities.
+pub fn audio_spatial_step_system(world: vein_ecs.World, mut audio: AudioEntityWorld) {
+    let _ = audio.sources.prune_dead(world)
+    let _ = audio.listeners.prune_dead(world)
+    let lx = 0.0f32
+    let ly = 0.0f32
+    let master = 1.0f32
+    let lvals = audio.listeners.values_view()
+    for i in 0u64..lvals.len() {
+        if lvals[i].active {
+            lx = lvals[i].x
+            ly = lvals[i].y
+            master = lvals[i].master_gain
+            break
+        }
+    }
+    let svals = audio.sources.values_mut_mark(world.change_tick())
+    for i in 0u64..svals.len() {
+        if !svals[i].playing {
+            svals[i].effective_gain = 0.0f32
+            continue
+        }
+        let dx = svals[i].x - lx
+        let dy = svals[i].y - ly
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        let md = if svals[i].max_dist > 1.0e-4f32 { svals[i].max_dist } else { 1.0e-4f32 }
+        let atten = if dist >= md { 0.0f32 } else { 1.0f32 - dist / md }
+        svals[i].effective_gain = svals[i].volume * atten * master
+    }
+}
+
+test "vein_audio Everything-is-Entity attenuates AudioSourceComp relative to AudioListenerComp" {
+    let world = vein_ecs.World.new()
+    let audio = AudioEntityWorld.new()
+    let _listener = spawn_audio_listener_entity(mut world, mut audio, 0.0f32, 0.0f32, 1.0f32)
+    let near = spawn_audio_source_entity(mut world, mut audio, 2.0f32, 0.0f32, 1.0f32, 10.0f32)
+    let far = spawn_audio_source_entity(mut world, mut audio, 20.0f32, 0.0f32, 1.0f32, 10.0f32)
+    let _ = world.increment_tick()
+    audio_spatial_step_system(world, mut audio)
+    if audio.sources.get_view(near) is .Some(s) { assert s.effective_gain > 0.75f32 } else { assert false }
+    if audio.sources.get_view(far) is .Some(s2) { assert s2.effective_gain == 0.0f32 } else { assert false }
+    assert world.despawn(far)
+    audio_spatial_step_system(world, mut audio)
+    assert audio.sources.len() == 1u64
+}

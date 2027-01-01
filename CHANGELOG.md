@@ -4,6 +4,23 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [6.1.0] — 2027-01-01
+
+### Architecture — "Everything is Entity" Across All Engine Packages
+- **`vein_ecs` Unified Entity World (`pkg/vein_ecs/world.blood`, `column.blood`):**
+  - Added named entities (`spawn_named`, `find_by_name`, `entity_name`), singleton entities ("Resources are Entities" via `spawn_singleton`), entity tags (`add_tag`, `has_tag`), and automatic despawn cleanup (`ComponentColumn.prune_dead`).
+- **Every Engine Package Built on `vein_ecs.Entity`:**
+  - Added `vein_ecs` dependency and Entity-first ECS modules (`ecs.blood`) across all subsystems:
+    - **Physics (`pkg/osteon/ecs.blood`)**: `RigidBody2DComp`, `Gear2DComp`, `BuoyantBody3DComp`, `Physics2DEntityIndex`, `Physics3DEntityIndex`, `sync_physics_2d_entities`, `sync_physics_3d_entities`.
+    - **Rendering (`pkg/ichor/ecs.blood`)**: `Camera3DComp`, `MeshSphereComp`, `MeshBoxComp`, `AreaLightComp`, `Disk2DComp`, `Light2DComp`, `IchorEntityWorld.compile_rt_scene` & `extract_2d_scene`.
+    - **Navigation (`pkg/vein_nav/ecs.blood`)**: `NavAgentComp`, `NavEntityWorld`, `nav_flowfield_step_system`.
+    - **AI, Animation, Audio, Particles, Tilemap, Voxel, Procgen, Save, I18n, Console**: each now exposes `@derive(vein_ecs.Component)` columns, `spawn_*_entity`, pure ECS step systems, and automatic `prune_dead` cleanup.
+- **Canonical `vein_ecs.World` on `vein_app.Ctx<S>` & Unified VSN Entity Spawner (`pkg/vein_app/fluent_app.blood`, `vsn_bridge.blood`):**
+  - `vein_app.Ctx<S>` now owns a canonical `world: vein_ecs.World` with automatic per-frame `apply_commands()`.
+  - Added `vsn_spawn_entities` so a single VSN scene spawns unified named `vein_ecs.Entity` handles driving both `Ichor` and `Osteon` simultaneously (and despawning one entity prunes it from both subsystems).
+
+---
+
 ## [6.0.0] — 2027-01-01
 
 ### Architecture — Minimal Orthogonal Engine Primitives, Run Conditions, Auto-Extraction & VSN Compiler

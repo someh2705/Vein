@@ -1,0 +1,77 @@
+namespace vein_tilemap
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Tilemaps (`vein_tilemap`).
+// ---------------------------------------------------------------------------
+
+/// Grid-occupying actor component attached to any `vein_ecs.Entity` on a `TileGrid`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct TileActorComp {
+    pub tx: i32,
+    pub ty: i32,
+    pub tile_id: u16,
+    pub blocked: bool,
+}
+
+/// Entity-indexed tilemap actor store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct TilemapEntityWorld {
+    pub actors: vein_ecs.ComponentColumn<TileActorComp>,
+}
+
+/// Creates an empty `TilemapEntityWorld`.
+pub fn TilemapEntityWorld.new() -> TilemapEntityWorld {
+    TilemapEntityWorld {
+        actors: vein_ecs.ComponentColumn.new<TileActorComp>(),
+    }
+}
+
+/// Spawns a `TileActorComp` entity at tile `(tx, ty)`.
+pub fn spawn_tile_actor_entity(
+    mut world: vein_ecs.World,
+    mut tm: TilemapEntityWorld,
+    tx: i32,
+    ty: i32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    tm.actors.insert(
+        e,
+        TileActorComp { tx, ty, tile_id: 0u16, blocked: false },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Pure ECS system: samples `grid` for every live `TileActorComp` entity and prunes dead ones.
+pub fn tilemap_sample_system(world: vein_ecs.World, grid: TileGrid, mut tm: TilemapEntityWorld) {
+    let _ = tm.actors.prune_dead(world)
+    let vals = tm.actors.values_mut_mark(world.change_tick())
+    for i in 0u64..vals.len() {
+        let tx = vals[i].tx
+        let ty = vals[i].ty
+        if tx < 0 || ty < 0 {
+            vals[i].tile_id = 0u16
+            vals[i].blocked = true
+        } else {
+            let tid = grid.get_tile(tx, ty) ?? 0u16
+            vals[i].tile_id = tid
+            vals[i].blocked = tid != 0u16
+        }
+    }
+}
+
+test "vein_tilemap Everything-is-Entity samples TileActorComp entities and prunes dead" {
+    let world = vein_ecs.World.new()
+    let tm = TilemapEntityWorld.new()
+    let grid = TileGrid.new(4u32, 4u32, 0u16, false)
+    let _ = grid.set_tile(2, 2, 7u16)
+    let e1 = spawn_tile_actor_entity(mut world, mut tm, 2, 2)
+    let e2 = spawn_tile_actor_entity(mut world, mut tm, 0, 0)
+    let _ = world.increment_tick()
+    tilemap_sample_system(world, grid, mut tm)
+    if tm.actors.get_view(e1) is .Some(a1) { assert a1.blocked && a1.tile_id == 7u16 } else { assert false }
+    if tm.actors.get_view(e2) is .Some(a2) { assert !a2.blocked } else { assert false }
+    assert world.despawn(e1)
+    tilemap_sample_system(world, grid, mut tm)
+    assert tm.actors.len() == 1u64
+}

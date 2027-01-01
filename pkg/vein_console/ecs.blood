@@ -1,0 +1,69 @@
+namespace vein_console
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Developer Console (`vein_console`).
+// ---------------------------------------------------------------------------
+
+/// Console command registration component attached to a command `vein_ecs.Entity`.
+@derive(Show, vein_ecs.Component)
+pub struct ConsoleCommandComp {
+    pub name: str,
+    pub help: str,
+    pub min_args: u32,
+    pub max_args: u32,
+}
+
+/// Entity-indexed console command store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct ConsoleEntityWorld {
+    pub commands: vein_ecs.ComponentColumn<ConsoleCommandComp>,
+}
+
+/// Creates an empty `ConsoleEntityWorld`.
+pub fn ConsoleEntityWorld.new() -> ConsoleEntityWorld {
+    ConsoleEntityWorld {
+        commands: vein_ecs.ComponentColumn.new<ConsoleCommandComp>(),
+    }
+}
+
+/// Spawns a console command `vein_ecs.Entity`.
+pub fn spawn_console_command_entity(
+    mut world: vein_ecs.World,
+    mut cw: ConsoleEntityWorld,
+    name: str,
+    help: str,
+    min_args: u32,
+    max_args: u32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    cw.commands.insert(
+        e,
+        ConsoleCommandComp { name: name.clone(), help: help.clone(), min_args, max_args },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Pure ECS system: prunes dead command entities and syncs all live commands into a `ConsoleRegistry`.
+pub fn console_build_registry_system(
+    world: vein_ecs.World,
+    mut cw: ConsoleEntityWorld,
+) -> ConsoleRegistry {
+    let _ = cw.commands.prune_dead(world)
+    let reg = ConsoleRegistry.new()
+    let vals = cw.commands.values_view()
+    for i in 0u64..vals.len() {
+        reg.register(vals[i].name, vals[i].help, vals[i].min_args)
+    }
+    reg
+}
+
+test "vein_console Everything-is-Entity builds ConsoleRegistry from live ConsoleCommandComp entities" {
+    let world = vein_ecs.World.new()
+    let cw = ConsoleEntityWorld.new()
+    let _e1 = spawn_console_command_entity(mut world, mut cw, "spawn", "Spawn an entity", 1u32, 2u32)
+    let e2 = spawn_console_command_entity(mut world, mut cw, "temp", "Temporary cmd", 0u32, 0u32)
+    assert world.despawn(e2)
+    let reg = console_build_registry_system(world, mut cw)
+    assert reg.len() == 1u64
+}

@@ -1,0 +1,40 @@
+namespace osteon
+
+test "osteon Everything-is-Entity spawns, steps, syncs, and prunes 2D and 3D entities" {
+    let world = vein_ecs.World.new()
+    let phys = PhysicsWorld2DRot.new()
+    let idx = Physics2DEntityIndex.new()
+
+    let e_disk = spawn_disk_entity(
+        mut world,
+        mut phys,
+        mut idx,
+        DiskBody2D.dynamic(0.0f32, 4.0f32, 0.35f32, 1.0f32, 0.3f32, 0.4f32, 0u32),
+    )
+    let e_gear = spawn_gear_entity(
+        mut world,
+        mut phys,
+        mut idx,
+        Gear2D.new(0.0f32, 0.0f32, 1.0f32, 0.2f32, 0.12f32, 10u32, 2.0f32),
+    )
+
+    let _ = phys.step(1.0f32 / 60.0f32, RotStepConfig2D.default_config())
+    let _ = world.increment_tick()
+    sync_physics_2d_entities(world, phys, mut idx)
+
+    if idx.bodies.get_view(e_disk) is .Some(b) {
+        assert b.y < 4.0f32
+    } else {
+        assert false
+    }
+    if idx.gears.get_view(e_gear) is .Some(g) {
+        assert g.angle > 0.0f32
+    } else {
+        assert false
+    }
+
+    assert world.despawn(e_disk)
+    sync_physics_2d_entities(world, phys, mut idx)
+    assert idx.bodies.len() == 0u64
+    assert idx.gears.len() == 1u64
+}

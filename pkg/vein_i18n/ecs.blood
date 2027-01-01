@@ -1,0 +1,64 @@
+namespace vein_i18n
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Localization (`vein_i18n`).
+// ---------------------------------------------------------------------------
+
+/// Localized text component attached to any UI/dialogue `vein_ecs.Entity`.
+@derive(Show, vein_ecs.Component)
+pub struct LocalizedTextComp {
+    pub key: str,
+    pub resolved: str,
+}
+
+/// Entity-indexed localization store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct I18nEntityWorld {
+    pub texts: vein_ecs.ComponentColumn<LocalizedTextComp>,
+}
+
+/// Creates an empty `I18nEntityWorld`.
+pub fn I18nEntityWorld.new() -> I18nEntityWorld {
+    I18nEntityWorld {
+        texts: vein_ecs.ComponentColumn.new<LocalizedTextComp>(),
+    }
+}
+
+/// Spawns a `LocalizedTextComp` entity bound to translation `key`.
+pub fn spawn_localized_text_entity(
+    mut world: vein_ecs.World,
+    mut iw: I18nEntityWorld,
+    key: str,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    iw.texts.insert(e, LocalizedTextComp { key: key.clone(), resolved: "" }, world.change_tick())
+    e
+}
+
+/// Pure ECS system: translates every live `LocalizedTextComp` entity against `catalog` in `locale`.
+pub fn i18n_resolve_entities_system(
+    world: vein_ecs.World,
+    catalog: LocaleCatalog,
+    locale: str,
+    mut iw: I18nEntityWorld,
+) {
+    let _ = iw.texts.prune_dead(world)
+    let vals = iw.texts.values_mut_mark(world.change_tick())
+    for i in 0u64..vals.len() {
+        vals[i].resolved = catalog.translate(locale, vals[i].key)
+    }
+}
+
+test "vein_i18n Everything-is-Entity resolves LocalizedTextComp entities and prunes dead" {
+    let world = vein_ecs.World.new()
+    let iw = I18nEntityWorld.new()
+    let cat = LocaleCatalog.new("en")
+    cat.set("en", "play", "Play")
+    cat.set("ko", "play", "시작")
+    let e = spawn_localized_text_entity(mut world, mut iw, "play")
+    i18n_resolve_entities_system(world, cat, "ko", mut iw)
+    if iw.texts.get_view(e) is .Some(t) { assert t.resolved == "시작" } else { assert false }
+    assert world.despawn(e)
+    i18n_resolve_entities_system(world, cat, "en", mut iw)
+    assert iw.texts.len() == 0u64
+}

@@ -1,0 +1,76 @@
+namespace vein_nav
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Navigation (`vein_nav`).
+//
+// Nav agents and flow-field followers are first-class `vein_ecs.Entity` handles
+// stored in `vein_ecs.ComponentColumn<NavAgentComp>` and stepped by pure ECS systems.
+// ---------------------------------------------------------------------------
+
+/// Navigation agent component attached to any movable `vein_ecs.Entity`.
+@derive(Copy, std.SoA, Show, vein_ecs.Component)
+pub struct NavAgentComp {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub speed: f32,
+    pub arrived: bool,
+}
+
+/// Entity-indexed navigation store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct NavEntityWorld {
+    pub agents: vein_ecs.ComponentColumn<NavAgentComp>,
+}
+
+/// Creates an empty `NavEntityWorld`.
+pub fn NavEntityWorld.new() -> NavEntityWorld {
+    NavEntityWorld {
+        agents: vein_ecs.ComponentColumn.new<NavAgentComp>(),
+    }
+}
+
+/// Spawns a new navigation agent `vein_ecs.Entity` at `(x, y)` moving at `speed`.
+pub fn spawn_nav_agent_entity(
+    mut world: vein_ecs.World,
+    mut nav: NavEntityWorld,
+    x: f32,
+    y: f32,
+    speed: f32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    nav.agents.insert(
+        e,
+        NavAgentComp { x, y, vx: 0.0f32, vy: 0.0f32, speed, arrived: false },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Pure ECS system: steers every live `NavAgentComp` entity along `field` for `dt` seconds.
+pub fn nav_flowfield_step_system(
+    world: vein_ecs.World,
+    field: FlowField2D,
+    cell_size: f32,
+    dt: f32,
+    mut nav: NavEntityWorld,
+) {
+    let _ = nav.agents.prune_dead(world)
+    let vals = nav.agents.values_mut_mark(world.change_tick())
+    for i in 0u64..vals.len() {
+        let dir = field.sample_world(vals[i].x, vals[i].y, cell_size)
+        let mag2 = dir.x * dir.x + dir.y * dir.y
+        if mag2 <= 1.0e-6f32 {
+            vals[i].vx = 0.0f32
+            vals[i].vy = 0.0f32
+            vals[i].arrived = true
+        } else {
+            vals[i].vx = dir.x * vals[i].speed
+            vals[i].vy = dir.y * vals[i].speed
+            vals[i].x = vals[i].x + vals[i].vx * dt
+            vals[i].y = vals[i].y + vals[i].vy * dt
+            vals[i].arrived = false
+        }
+    }
+}

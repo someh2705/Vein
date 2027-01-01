@@ -1,7 +1,8 @@
 namespace vein_ecs
 
 /// Unified ECS coordinator combining generational entities, bidirectional hierarchy,
-/// required-component registry, observers/event sink, deferred commands, and monotonic ticks.
+/// named/singleton entities, tags, required-component registry, observers/event sink,
+/// deferred commands, and monotonic ticks ("Everything is Entity").
 pub struct World {
     pub entities: EntityAllocator,
     pub hierarchy: Hierarchy,
@@ -9,6 +10,9 @@ pub struct World {
     pub observers: ObserverRegistry,
     pub events: EventSink,
     pub commands: CommandBuffer,
+    priv name_to_entity: std.Map<str, Entity>,
+    priv entity_to_name: std.Map<u64, str>,
+    priv entity_tags: std.Map<u64, Vec<str>>,
     priv change_tick: u64,
     priv last_tick: u64,
 }
@@ -23,6 +27,9 @@ pub fn World.new() -> World {
         observers: ObserverRegistry.new(),
         events: EventSink.new(),
         commands: CommandBuffer.new(),
+        name_to_entity: std.Map.new<str, Entity>(),
+        entity_to_name: std.Map.new<u64, str>(),
+        entity_tags: std.Map.new<u64, Vec<str>>(),
         change_tick: 1,
         last_tick: 0,
     }
@@ -48,6 +55,78 @@ pub fn World.increment_tick(mut w: World) -> u64 {
 /// Spawns a new live root entity.
 pub fn World.spawn(mut w: World) -> Entity {
     w.entities.spawn()
+}
+
+/// Spawns a new live root entity bound to a unique `name` (replaces any prior binding for `name`).
+pub fn World.spawn_named(mut w: World, name: str) -> Entity {
+    let e = w.entities.spawn()
+    w.name_to_entity.insert(name.clone(), e)
+    w.entity_to_name.insert(e.raw(), name.clone())
+    e
+}
+
+/// Returns the existing live singleton entity for `name`, or spawns a new named entity if absent.
+/// Implements the "Resources are Entities" pattern across subsystems.
+pub fn World.spawn_singleton(mut w: World, name: str) -> Entity {
+    if w.name_to_entity.get_view(name) is .Some(existing) {
+        if Entity.from_raw(existing.raw()) is .Some(e) {
+            if w.entities.is_alive(e) {
+                return e
+            }
+        }
+    }
+    w.spawn_named(name)
+}
+
+/// Looks up a live entity by its registered name.
+pub fn World.find_by_name(w: World, name: str) -> Option<Entity> {
+    if w.name_to_entity.get_view(name) is .Some(e) {
+        if Entity.from_raw(e.raw()) is .Some(ent) {
+            if w.entities.is_alive(ent) {
+                return .Some(ent)
+            }
+        }
+    }
+    .None
+}
+
+/// Returns the registered name of `entity`, if any.
+pub fn World.entity_name(w: World, entity: Entity) -> Option<str> {
+    if !w.entities.is_alive(entity) { return .None }
+    if w.entity_to_name.get_view(entity.raw()) is .Some(n) {
+        return .Some(n.to_owned())
+    }
+    .None
+}
+
+/// Attaches a string tag to a live `entity` (idempotent).
+pub fn World.add_tag(mut w: World, entity: Entity, tag: str) -> bool {
+    if !w.entities.is_alive(entity) { return false }
+    let raw = entity.raw()
+    let list = match w.entity_tags.remove(raw) {
+        .Some(v) => move v,
+        .None => Vec.new<str>(),
+    }
+    let exists = false
+    for t in list.view_of() {
+        if t == tag { exists = true; break }
+    }
+    if !exists {
+        list.push(tag.clone())
+    }
+    w.entity_tags.insert(raw, move list)
+    true
+}
+
+/// Returns `true` if `entity` is alive and carries `tag`.
+pub fn World.has_tag(w: World, entity: Entity, tag: str) -> bool {
+    if !w.entities.is_alive(entity) { return false }
+    if w.entity_tags.get_view(entity.raw()) is .Some(list) {
+        for t in list.view_of() {
+            if t == tag { return true }
+        }
+    }
+    false
 }
 
 /// Spawns a new live entity parented to `parent`. Returns `None` if `parent` is not alive.
@@ -86,13 +165,18 @@ pub fn World.trigger(mut w: World, ev: LifecycleEvent) {
     w.observers.trigger(ev)
 }
 
-/// Despawns a single entity if alive, triggering `OnDespawn` and detaching hierarchy links.
+/// Despawns a single entity if alive, triggering `OnDespawn` and detaching hierarchy, name, and tags.
 pub fn World.despawn(mut w: World, entity: Entity) -> bool {
     if !w.entities.is_alive(entity) {
         return false
     }
     w.trigger(.OnDespawn { entity })
     w.hierarchy.detach_entity(entity)
+    let raw = entity.raw()
+    if w.entity_to_name.remove(raw) is .Some(n) {
+        let _ = w.name_to_entity.remove(n)
+    }
+    let _ = w.entity_tags.remove(raw)
     w.entities.despawn(entity)
 }
 

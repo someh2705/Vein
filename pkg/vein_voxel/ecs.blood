@@ -1,0 +1,103 @@
+namespace vein_voxel
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Voxels (`vein_voxel`).
+// ---------------------------------------------------------------------------
+
+/// Voxel chunk coordinate & mesh-stats component attached to a chunk `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct VoxelChunkMetaComp {
+    pub cx: i32,
+    pub cy: i32,
+    pub cz: i32,
+    pub solid_count: u64,
+    pub exposed_faces: u64,
+    pub dirty: bool,
+}
+
+/// Entity-indexed voxel chunk store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct VoxelEntityWorld {
+    pub meta: vein_ecs.ComponentColumn<VoxelChunkMetaComp>,
+    pub chunks: vein_ecs.ComponentColumn<VoxelChunk>,
+}
+
+/// Creates an empty `VoxelEntityWorld`.
+pub fn VoxelEntityWorld.new() -> VoxelEntityWorld {
+    VoxelEntityWorld {
+        meta: vein_ecs.ComponentColumn.new<VoxelChunkMetaComp>(),
+        chunks: vein_ecs.ComponentColumn.new<VoxelChunk>(),
+    }
+}
+
+/// Spawns a voxel chunk `vein_ecs.Entity` at chunk coordinate `(cx, cy, cz)`.
+pub fn spawn_voxel_chunk_entity(
+    mut world: vein_ecs.World,
+    mut vw: VoxelEntityWorld,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    move chunk: VoxelChunk,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    let tick = world.change_tick()
+    vw.meta.insert(
+        e,
+        VoxelChunkMetaComp { cx, cy, cz, solid_count: 0u64, exposed_faces: 0u64, dirty: true },
+        tick,
+    )
+    vw.chunks.insert(e, move chunk, tick)
+    e
+}
+
+/// Pure ECS system: recomputes solid/exposed-face counts for every dirty live chunk entity and prunes dead ones.
+pub fn voxel_chunk_sync_system(world: vein_ecs.World, mut vw: VoxelEntityWorld) {
+    let _ = vw.meta.prune_dead(world)
+    let _ = vw.chunks.prune_dead(world)
+    let tick = world.change_tick()
+    let solids = Vec.new<u64>()
+    let faces = Vec.new<u64>()
+    let ents = vw.meta.entities_view()
+    let mviews = vw.meta.values_view()
+    for i in 0u64..mviews.len() {
+        if mviews[i].dirty {
+            if vw.chunks.get_view(ents[i]) is .Some(ch) {
+                solids.push(ch.solid_count())
+                faces.push(ch.count_exposed_faces())
+            } else {
+                solids.push(mviews[i].solid_count)
+                faces.push(mviews[i].exposed_faces)
+            }
+        } else {
+            solids.push(mviews[i].solid_count)
+            faces.push(mviews[i].exposed_faces)
+        }
+    }
+    let vals = vw.meta.values_mut_mark(tick)
+    for i in 0u64..vals.len() {
+        if vals[i].dirty {
+            vals[i].solid_count = solids[i]
+            vals[i].exposed_faces = faces[i]
+            vals[i].dirty = false
+        }
+    }
+}
+
+test "vein_voxel Everything-is-Entity syncs VoxelChunk entities and prunes dead" {
+    let world = vein_ecs.World.new()
+    let vw = VoxelEntityWorld.new()
+    let ch = VoxelChunk.new()
+    let _ = ch.set(1, 1, 1, 1u16)
+    let e = spawn_voxel_chunk_entity(mut world, mut vw, 0, 0, 0, move ch)
+    let _ = world.increment_tick()
+    voxel_chunk_sync_system(world, mut vw)
+    if vw.meta.get_view(e) is .Some(m) {
+        assert m.solid_count == 1u64 && m.exposed_faces == 6u64 && !m.dirty
+    } else {
+        assert false
+    }
+    assert world.despawn(e)
+    voxel_chunk_sync_system(world, mut vw)
+    assert vw.meta.len() == 0u64
+    assert vw.chunks.len() == 0u64
+}

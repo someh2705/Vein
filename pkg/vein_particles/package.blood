@@ -5,6 +5,7 @@ Package {
     src: "."
     caps: []
     deps: [
+        Dep { name: "vein_ecs" }
         Dep { name: "vein_math" }
         Dep { name: "ichor" }
     ]

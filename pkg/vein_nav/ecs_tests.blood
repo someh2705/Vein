@@ -1,0 +1,24 @@
+namespace vein_nav
+
+test "vein_nav Everything-is-Entity steers live NavAgentComp entities along FlowField2D and prunes dead" {
+    let world = vein_ecs.World.new()
+    let nav = NavEntityWorld.new()
+    let grid = vein_tilemap.TileGrid.new(8u32, 8u32, 0u16, false)
+    let field = FlowField2D.build_from_goal(grid, 6, 6)
+
+    let a1 = spawn_nav_agent_entity(mut world, mut nav, 1.5f32, 1.5f32, 2.0f32)
+    let a2 = spawn_nav_agent_entity(mut world, mut nav, 2.5f32, 1.5f32, 2.0f32)
+
+    let _ = world.increment_tick()
+    nav_flowfield_step_system(world, field, 1.0f32, 0.25f32, mut nav)
+
+    if nav.agents.get_view(a1) is .Some(ag) {
+        assert ag.x > 1.5f32 || ag.y > 1.5f32
+    } else {
+        assert false
+    }
+
+    assert world.despawn(a2)
+    nav_flowfield_step_system(world, field, 1.0f32, 0.25f32, mut nav)
+    assert nav.agents.len() == 1u64
+}

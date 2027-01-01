@@ -1,0 +1,72 @@
+namespace vein_procgen
+
+// ---------------------------------------------------------------------------
+// Everything-is-Entity ECS Layer for Procedural Generation (`vein_procgen`).
+// ---------------------------------------------------------------------------
+
+/// Procedural generator seed & sampled value component attached to any `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct ProcgenNodeComp {
+    pub seed: u64,
+    pub x: f32,
+    pub y: f32,
+    pub sample: f32,
+    pub generated: bool,
+}
+
+/// Entity-indexed procedural generation store (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct ProcgenEntityWorld {
+    pub nodes: vein_ecs.ComponentColumn<ProcgenNodeComp>,
+}
+
+/// Creates an empty `ProcgenEntityWorld`.
+pub fn ProcgenEntityWorld.new() -> ProcgenEntityWorld {
+    ProcgenEntityWorld {
+        nodes: vein_ecs.ComponentColumn.new<ProcgenNodeComp>(),
+    }
+}
+
+/// Spawns a procedural-generation `vein_ecs.Entity` at `(x, y)` with `seed`.
+pub fn spawn_procgen_node_entity(
+    mut world: vein_ecs.World,
+    mut pg: ProcgenEntityWorld,
+    seed: u64,
+    x: f32,
+    y: f32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    pg.nodes.insert(
+        e,
+        ProcgenNodeComp { seed, x, y, sample: 0.0f32, generated: false },
+        world.change_tick(),
+    )
+    e
+}
+
+/// Pure ECS system: evaluates deterministic fBM noise for every ungenerated `ProcgenNodeComp` entity.
+pub fn procgen_evaluate_system(world: vein_ecs.World, mut pg: ProcgenEntityWorld) {
+    let _ = pg.nodes.prune_dead(world)
+    let vals = pg.nodes.values_mut_mark(world.change_tick())
+    for i in 0u64..vals.len() {
+        if vals[i].generated { continue }
+        vals[i].sample = fbm2d(vals[i].seed, vals[i].x, vals[i].y, 3u32)
+        vals[i].generated = true
+    }
+}
+
+test "vein_procgen Everything-is-Entity evaluates ProcgenNodeComp entities and prunes dead" {
+    let world = vein_ecs.World.new()
+    let pg = ProcgenEntityWorld.new()
+    let e = spawn_procgen_node_entity(mut world, mut pg, 42u64, 1.25f32, 2.5f32)
+    let _ = world.increment_tick()
+    procgen_evaluate_system(world, mut pg)
+    if pg.nodes.get_view(e) is .Some(n) {
+        assert n.generated && n.sample >= 0.0f32 && n.sample <= 1.0f32
+    } else {
+        assert false
+    }
+    assert world.despawn(e)
+    procgen_evaluate_system(world, mut pg)
+    assert pg.nodes.len() == 0u64
+}
