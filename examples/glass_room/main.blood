@@ -49,9 +49,9 @@ pub struct RenderMetrics {
 }
 
 /// Builds the BVH + studio materials + NEE light table for the Glass Room chamber.
-pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledRtScene {
+pub fn build_chamber(preset: RenderPreset, dims: ChamberDims, blocks: ichor.StaticMesh) -> ichor.CompiledRtScene {
     let world = ichor.RtSceneWorld.new()
-    populate_chamber(mut world, dims)
+    populate_chamber(mut world, dims, blocks)
     let base_cam = ichor.Camera3D.new(
         vein_math.Vec3.new(0.0f32, 2.7f32, 7.4f32),
         vein_math.Vec3.new(0.0f32, 1.87f32, 0.0f32),
@@ -63,22 +63,24 @@ pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledR
 
 pub struct Studio {
     pub preset: RenderPreset,
+    pub blocks: ichor.StaticMesh,
     pub dimensions: ChamberDims,
     pub scene: Option<ichor.CompiledRtScene>,
 }
 
 priv fn build_chamber_step(mut studio: Studio, move frame: vein_app.Frame) {
     let _ = frame
-    studio.scene = .Some(build_chamber(studio.preset, studio.dimensions))
+    studio.scene = .Some(build_chamber(studio.preset, studio.dimensions, studio.blocks))
 }
 
 /// Runs the one-shot Glass Room QMC+NEE pipeline via `vein_app.Engine`.
 pub fn run_glass_room_app(
+    move blocks: ichor.StaticMesh,
     preset: RenderPreset,
     write_output: bool,
     output_path: str,
 ) -> Option<GlassRoomOutput> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
-    let done = vein_app.Engine.new(Studio { preset, dimensions: ChamberDims.flagship(), scene: .None })
+    let done = vein_app.Engine.new(Studio { preset, blocks, dimensions: ChamberDims.flagship(), scene: .None })
         .install(studio)
         .run_once()
 
@@ -135,12 +137,13 @@ pub struct GlassRoomRestirResult {
 
 /// Runs `frames` real-time ReSTIR-CGNS frames on the Glass Room chamber via `vein_app.Engine`.
 pub fn run_glass_room_restir(
+    blocks: ichor.StaticMesh,
     width: u32,
     height: u32,
     frames: u64,
 ) -> GlassRoomRestirResult needs { std.sys.Clock, std.tasks.Tasks } {
     let preset = RenderPreset { width, height, ..flagship_preset() }
-    let scene = build_chamber(preset, ChamberDims.flagship())
+    let scene = build_chamber(preset, ChamberDims.flagship(), blocks)
     let cfg = ichor.RtRestirConfig {
         exposure: preset.exposure,
         firefly_clamp: preset.firefly_clamp,
@@ -171,13 +174,17 @@ pub fn run_glass_room_restir(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
+        let .Some(blocks) = vein_app.load_glb("examples/glass_room/assets/blocks.glb") else {
+            std.sys.Stdio.eprintln("Cannot load Glass Room blocks.glb")
+            return
+        }
         let restir_4k = try { std.sys.Fs.exists("/tmp/vein_glass_room_4k.flag")? } catch { std.sys.IoError { .. } => false }
         let restir_mode = restir_4k || (try { std.sys.Fs.exists("/tmp/vein_glass_room_restir.flag")? } catch { std.sys.IoError { .. } => false })
         if restir_mode {
             let rw = if restir_4k { 3840u32 } else { 640u32 }
             let rh = if restir_4k { 2160u32 } else { 360u32 }
             let rf = if restir_4k { 8u64 } else { 16u64 }
-            let res = run_glass_room_restir(rw, rh, rf)
+            let res = run_glass_room_restir(blocks, rw, rh, rf)
             let avg_ms = (res.total_ns.to_f64() / 1.0e6) / res.frames.to_f64()
             let total_ms = res.total_ns.to_f64() / 1.0e6
             let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 }
@@ -189,7 +196,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
             let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
             return
         }
-        if run_glass_room_app(flagship_preset(), true, OUTPUT_PPM_PATH) is .Some(out) {
+        if run_glass_room_app(move blocks, flagship_preset(), true, OUTPUT_PPM_PATH) is .Some(out) {
             let buf = std.bytes.of_str(out.report)
             let _ = try { std.sys.Stdio.write_out(buf.view_of())?; true } catch { std.sys.IoError { .. } => false }
         }

@@ -61,3 +61,12 @@ pub fn StaticMesh.place(
     }
     true
 }
+
+/// Create a local triangle for procedural instances.
+pub fn StaticMesh.triangle(a: vein_math.Vec3, b: vein_math.Vec3, c: vein_math.Vec3) -> StaticMesh {
+    let vertices = Vec.new<vein_math.Vec3>()
+    vertices.push(a)
+    vertices.push(b)
+    vertices.push(c)
+    StaticMesh { vertices }
+}

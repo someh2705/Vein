@@ -1,10 +1,17 @@
 namespace ichor
 
+/// One imported object occupies one entity regardless of the number of facets.
+@derive(vein_ecs.Component)
+priv struct MeshInstance {
+    pub facets: Vec<RtPrim>,
+}
+
 /// Offline scene. The registry and its component columns share one lifetime.
 pub struct RtSceneWorld {
     priv entities: vein_ecs.World,
     priv spheres: vein_ecs.ComponentColumn<MeshSphereComp>,
     priv boxes: vein_ecs.ComponentColumn<MeshBoxComp>,
+    priv meshes: vein_ecs.ComponentColumn<MeshInstance>,
     priv area_lights: vein_ecs.ComponentColumn<AreaLightComp>,
     priv materials: Vec<RtMaterial>,
 }
@@ -15,6 +22,7 @@ pub fn RtSceneWorld.new() -> RtSceneWorld {
         entities: vein_ecs.World.new(),
         spheres: vein_ecs.ComponentColumn.new<MeshSphereComp>(),
         boxes: vein_ecs.ComponentColumn.new<MeshBoxComp>(),
+        meshes: vein_ecs.ComponentColumn.new<MeshInstance>(),
         area_lights: vein_ecs.ComponentColumn.new<AreaLightComp>(),
         materials: Vec.new<RtMaterial>(),
     }
@@ -56,6 +64,15 @@ pub fn RtSceneWorld.spawn_box(
 ) {
     assert mat_id.to_u64() < world.materials.len()
     let _ = world.entities.spawn_with(mut world.boxes, MeshBoxComp { min, max, mat_id, visible: true })
+}
+
+pub fn RtSceneWorld.spawn_mesh(
+    mut world: RtSceneWorld, mesh: StaticMesh, origin: vein_math.Vec3, scale: f32, mat_id: u32,
+) -> Option<vein_ecs.Entity> {
+    if mat_id.to_u64() >= world.materials.len() { return .None }
+    let facets = Vec.with_capacity<RtPrim>(mesh.facet_count())
+    if !mesh.place(mut facets, origin, scale, mat_id) { return .None }
+    .Some(world.entities.spawn_with(mut world.meshes, MeshInstance { facets }))
 }
 
 /// Spawns an area-light entry into the entity light column.
@@ -134,7 +151,14 @@ pub fn RtSceneWorld.compile(world: RtSceneWorld, camera: Camera3D) -> CompiledRt
     }
 
     let box_count = boxes.len()
-    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+    // Append mesh facets after lights to keep sampler IDs stable.
+    let prims = Vec.with_capacity<RtPrim>(sc + box_count)
+    for sphere in spheres.view_of() { prims.push(.Sphere(sphere)) }
+    for box in boxes.view_of() { prims.push(.Box(box)) }
+    for mesh in world.meshes.values_view() {
+        for facet in mesh.facets.view_of() { prims.push(facet) }
+    }
+    let bvh = RtBvh.from_prims(prims.view_of())
     CompiledRtScene {
         bvh: move bvh,
         materials: move materials,

@@ -1,5 +1,10 @@
 namespace glass_room
 
+priv fn test_panel() -> ichor.StaticMesh {
+    ichor.StaticMesh.triangle(vein_math.vec3(-1.0f32, 0.0f32, -2.0f32),
+        vein_math.vec3(1.0f32, 0.0f32, -2.0f32), vein_math.vec3(1.0f32, 1.0f32, -2.0f32))
+}
+
 priv fn gr_starts_with(s: str, prefix: str) -> bool {
     if prefix.len() > s.len() { return false }
     for i in 0u64..prefix.len() {
@@ -10,20 +15,20 @@ priv fn gr_starts_with(s: str, prefix: str) -> bool {
 
 test "glass_room chamber compilation auto-syncs NEE lights" {
 
-    let compiled = build_chamber(flagship_preset(), ChamberDims.flagship())
+    let compiled = build_chamber(flagship_preset(), ChamberDims.flagship(), test_panel())
     assert compiled.sphere_count == 2u64
-    assert compiled.box_count == 8u64
-    assert compiled.bvh.prim_count() == 10u64
+    assert compiled.box_count == 6u64
+    assert compiled.bvh.prim_count() == 9u64
     assert compiled.lights.len() == 1u64
-    assert compiled.lights.view_of()[0].prim_id == 9u32
+    assert compiled.lights.view_of()[0].prim_id == 7u32
 }
 
 test "glass_room Runner.once pipeline resolves QMC+NEE deterministically with strong contrast" {
     provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, std.tasks.Tasks.Deterministic } {
         let p1 = RenderPreset { width: 24u32, height: 14u32, spp: 2u32, max_depth: 6u32, worker_count: 1u32, ..flagship_preset() }
         let p4 = RenderPreset { worker_count: 4u32, ..p1 }
-        let o1 = match run_glass_room_app(p1, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
-        let o4 = match run_glass_room_app(p4, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
+        let o1 = match run_glass_room_app(test_panel(), p1, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
+        let o4 = match run_glass_room_app(test_panel(), p4, false, OUTPUT_PPM_PATH) { .Some(v) => v, .None => { assert false; return } }
 
         assert o4.image.width == 24u32 && o4.image.height == 14u32
         assert o4.image.stats.primary_rays == 24u64 * 14u64 * 2u64
@@ -49,7 +54,7 @@ test "glass_room Runner.once pipeline resolves QMC+NEE deterministically with st
 
 test "glass_room 2025-2026 ECS ReSTIR-CGNS fluent Engine traces glass and metal" {
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
-        let res = run_glass_room_restir(20u32, 12u32, 2u64)
+        let res = run_glass_room_restir(test_panel(), 20u32, 12u32, 2u64)
         assert res.frames == 2u64
         assert res.total_rays > 20u64 * 12u64 * 2u64
         assert res.rgb.len() == 20u64 * 12u64 * 3u64

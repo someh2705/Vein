@@ -13,7 +13,7 @@ pub fn ChamberDims.flagship() -> ChamberDims {
     ChamberDims { half_width: 3.5f32, height: 4.4f32, back_z: -2.8f32, front_z: 3.5f32 }
 }
 
-pub fn populate_chamber(mut scene: ichor.RtSceneWorld, d: ChamberDims) {
+pub fn populate_chamber(mut scene: ichor.RtSceneWorld, d: ChamberDims, blocks: ichor.StaticMesh) {
     let plaster = scene.add_material(ichor.RtMaterial.diffuse(vein_math.vec3(0.74f32, 0.73f32, 0.71f32)))
     let red = scene.add_material(ichor.RtMaterial.diffuse(vein_math.vec3(0.65f32, 0.035f32, 0.022f32)))
     let green = scene.add_material(ichor.RtMaterial.diffuse(vein_math.vec3(0.034f32, 0.47f32, 0.065f32)))
@@ -34,9 +34,7 @@ pub fn populate_chamber(mut scene: ichor.RtSceneWorld, d: ChamberDims) {
     scene.spawn_box(vein_math.vec3(-w - t, 0.0f32, z), vein_math.vec3(-w, h, front), red)
     scene.spawn_box(vein_math.vec3(w, 0.0f32, z), vein_math.vec3(w + t, h, front), green)
 
-    // Two steps at different heights provide recognizable edges in both spheres.
-    scene.spawn_box(vein_math.vec3(-3.16f32, 0.0f32, -2.45f32), vein_math.vec3(-1.28f32, 3.03f32, -0.64f32), stone)
-    scene.spawn_box(vein_math.vec3(1.40f32, 0.0f32, -2.36f32), vein_math.vec3(3.14f32, 1.66f32, -0.56f32), stone)
+    let _ = scene.spawn_mesh(blocks, vein_math.Vec3.zero(), 1.0f32, stone)
     scene.spawn_sphere(vein_math.vec3(-1.05f32, 0.91f32, 0.94f32), 0.91f32, mirror)
     scene.spawn_sphere(vein_math.vec3(1.04f32, 0.97f32, 1.16f32), 0.97f32, glass)
     scene.spawn_area_light(
