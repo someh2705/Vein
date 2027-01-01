@@ -25,9 +25,9 @@ pub struct RenderPreset {
 /// Returns the offline QMC preset with a primitive-guided resolve.
 pub fn flagship_preset() -> RenderPreset {
     RenderPreset {
-        seed: 2026_0411u64, width: 768u32, height: 432u32, spp: 128u32,
+        seed: 2026_0411u64, width: 1280u32, height: 720u32, spp: 128u32,
         max_depth: 12u32, rr_start_depth: 6u32, worker_count: 0u32,
-        exposure: 0.71f32, firefly_clamp: 6.0f32,
+        exposure: 0.71f32, firefly_clamp: 1.6f32,
     }
 }
 
@@ -51,15 +51,14 @@ pub struct RenderMetrics {
 /// Builds the BVH + studio materials + NEE light table for the Glass Room chamber.
 pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledRtScene {
     let world = ichor.RtSceneWorld.new()
-    let palette = add_studio_materials(mut world)
-    populate_chamber(mut world, dims, palette)
+    populate_chamber(mut world, dims)
     let base_cam = ichor.Camera3D.new(
-        vein_math.Vec3.new(0.52f32, 1.66f32, 5.35f32),
-        vein_math.Vec3.new(0.0f32, 1.08f32, -0.25f32),
+        vein_math.Vec3.new(0.0f32, 2.7f32, 7.4f32),
+        vein_math.Vec3.new(0.0f32, 1.87f32, 0.0f32),
         preset.width.to_f32(),
         preset.height.to_f32(),
     )
-    world.compile(ichor.Camera3D { fov_y_rad: 0.716f32, ..base_cam })
+    world.compile(ichor.Camera3D { fov_y_rad: 0.846f32, ..base_cam })
 }
 
 pub struct Studio {
@@ -89,8 +88,8 @@ pub fn run_glass_room_app(
                 .with_rr_start(preset.rr_start_depth)
                 .with_exposure(preset.exposure)
                 .with_sky(
-                    vein_math.Vec3.new(0.16f32, 0.10f32, 0.12f32),
-                    vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
+                    vein_math.Vec3.new(0.006f32, 0.008f32, 0.014f32),
+                    vein_math.Vec3.new(0.006f32, 0.008f32, 0.014f32),
                 )
             let eff_workers = ichor.rt_effective_workers(preset.worker_count)
             let t0 = std.sys.Clock.now()
@@ -150,8 +149,8 @@ pub fn run_glass_room_restir(
     let pt = ichor.PathTrace3DState.new(
         move scene,
         cfg,
-        vein_math.Vec3.new(0.16f32, 0.10f32, 0.12f32),
-        vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
+        vein_math.Vec3.new(0.006f32, 0.008f32, 0.014f32),
+        vein_math.Vec3.new(0.006f32, 0.008f32, 0.014f32),
     )
     let done = vein_app.Engine.empty()
         .add_plugin(.PathTrace3D(move pt))

@@ -4,9 +4,9 @@ A game engine written in [Blood](https://github.com/anomalyco/blood). Five small
 
 [Open the scene gallery](https://someh2705.github.io/Vein/) · [Architecture](docs/architecture.md) · [Build and test](CONTRIBUTING.md)
 
-[![A glass sphere refracts the studio window between polished metal spheres](site/assets/glass_room_render.png)](https://someh2705.github.io/Vein/#glass_room)
+[![A glass sphere and a mirror sphere inside a Cornell box](site/assets/glass_room_render.png)](https://someh2705.github.io/Vein/#glass_room)
 
-**Glass Room** · The glass sphere bends the two colored strips at the back of the room. Follow a ray from [camera sampling](pkg/ichor/rt_qmc.blood) through [BVH traversal](pkg/ichor/rt_bvh.blood) to the [edge-aware filter](pkg/ichor/resolve.blood). The default frame uses 128 samples per pixel and up to 12 bounces.
+**Glass Room** · One ceiling light illuminates a Cornell box. Compare the red and green walls in the mirror sphere on the left and the glass sphere on the right. Follow a ray from [camera sampling](pkg/ichor/rt_qmc.blood) through [BVH traversal](pkg/ichor/rt_bvh.blood) to the [edge-aware filter](pkg/ichor/resolve.blood). The default frame uses 128 samples per pixel and up to 12 bounces.
 
 | [Coin Cascade · play](site/assets/cascade.mp4) | [Ocean Balls · play](site/assets/buoyancy.mp4) |
 | --- | --- |
@@ -14,7 +14,7 @@ A game engine written in [Blood](https://github.com/anomalyco/blood). Five small
 | Two three-link arms intercept a stream of 1,080 disks. The [test](examples/coin_cascade/coin_cascade_tests.blood) checks pin alignment and the mapping from solver rows to entities. | Six crossing waves drive both the [surface](pkg/ichor/ocean_renderer.blood) and [buoyancy](pkg/osteon/ocean_buoyancy.blood). The gallery uses 288 bodies. The stress test spawns 4,096. |
 | [Nordic Dining · play](site/assets/interior.mp4) | [Infinite City · play](site/assets/authority.mp4) |
 | ![Window light on a walnut table and folded leaves](site/assets/nordic_dining_render.png) | ![Vehicles and a pedestrian in the procedural city](site/assets/infinite_city_render.png) |
-| A camera moves past procedural walnut, ceramic and foliage. [Folded triangle leaves](examples/nordic_dining/interior.blood) cast two-sided shadows. The interior renderer reuses a radiance cache during the shot. | [Four simulated peers](examples/infinite_city/infinite_city_tests.blood) share a city with 144 vehicles. A test drops peer two at tick 30 and brings it back at tick 50. The peers run inside one process. |
+| The [STL loader](pkg/ichor/stl.blood) brings a [fluted vase](examples/nordic_dining/assets/fluted.stl) into the room. [Folded triangle leaves](examples/nordic_dining/interior.blood) cast two-sided shadows. The interior renderer reuses a radiance cache during the shot. | [Four simulated peers](examples/infinite_city/infinite_city_tests.blood) share a city with 144 vehicles. A test drops peer two at tick 30 and brings it back at tick 50. The peers run inside one process. |
 
 ## Build a frame
 

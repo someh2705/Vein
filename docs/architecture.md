@@ -50,4 +50,8 @@ During playback, [SceneStream](../pkg/vein_app/scene_stream.blood) compares the 
 
 Run the five release commands in CI, then `python3 scripts/check_frames.py` with FFmpeg installed. It checks PPM dimensions, byte counts, contrast, and mean RGB differences against downsampled gallery frames. It catches large composition and exposure changes. Primitive tests cover local visibility and noise rejection.
 
+For publication, run `python3 scripts/check_frames.py --exact` against the release renders used to create the PNGs. This decodes the PNGs and compares every RGB byte with the engine PPM payload. The default CI comparison allows for platform differences. The Glass Room check also measures local wall variation at two radii on the uncompressed frame. Its tone mapping and edge-aware sampling are part of Ichor.
+
 For motion, run `bash scripts/capture.sh coin_cascade`, `bash scripts/capture.sh ocean_balls` or `bash scripts/capture.sh nordic_dining`. Each command renders RGB frames and verifies the encoded count before replacing the clip. Run captures sequentially, with no other scene flags present in `/tmp`. Run `bash scripts/reel.sh` to capture 2,560 city ticks and add English captions and telemetry with FFmpeg, libass and DejaVu Sans.
+
+Video delivery uses lossy H.264. The city recording uses a 640×360 render, integer pixel doubling and a separate caption and telemetry overlay. New captures store the intermediate frames as lossless RGB.

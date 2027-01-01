@@ -1,7 +1,7 @@
 const scenes = {
   glass_room: {
     area: 'Light transport', file: 'ichor/rt_scene',
-    facts: [['Primitives', '105'], ['Area lights', '3'], ['Default sampling', '128 spp']],
+    facts: [['Primitives', '10'], ['Area lights', '1'], ['Default sampling', '128 spp']],
     text: document.querySelector('#detail').textContent,
   },
   coin_cascade: {
@@ -17,7 +17,7 @@ const scenes = {
   nordic_dining: {
     area: 'Interior lighting', video: 'interior', file: 'ichor/src_3d',
     facts: [['Camera', 'Animated'], ['Lighting', 'Radiance cache'], ['Capture', '30 fps']],
-    text: 'Watch the edges of the chairs against the floor as the camera moves. The renderer caches lighting at startup and spends additional samples at changes in depth, surface normal and material.',
+    text: 'The white vase is a binary STL mesh with 2,016 triangles. The renderer caches lighting at startup and spends additional samples at changes in depth, surface normal and material.',
   },
   infinite_city: {
     area: 'Distributed authority', video: 'authority', file: 'capillary/distributed_authority',
@@ -57,7 +57,7 @@ function showScene() {
     media.setAttribute('aria-label', title + ' — silent engine capture')
   } else {
     media.src = poster
-    media.alt = 'Glass and metal spheres under three studio lights'
+    media.alt = 'Mirror and glass spheres under a single panel in a Cornell box'
   }
   document.querySelector('#stage').replaceChildren(media)
   document.querySelector('dl').replaceChildren(...scene.facts.map(([key, value]) => {

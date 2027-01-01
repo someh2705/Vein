@@ -11,15 +11,11 @@ priv fn gr_starts_with(s: str, prefix: str) -> bool {
 test "glass_room chamber compilation auto-syncs NEE lights" {
 
     let compiled = build_chamber(flagship_preset(), ChamberDims.flagship())
-    assert compiled.sphere_count == 6u64
-    assert compiled.box_count == 99u64
-    assert compiled.bvh.prim_count() == 105u64
-    assert compiled.lights.len() == 3u64
-    let base_prim = (compiled.sphere_count + compiled.box_count - 3u64).to_u32()
-    let lv = compiled.lights.view_of()
-    assert lv[0].prim_id == base_prim
-    assert lv[1].prim_id == base_prim + 1u32
-    assert lv[2].prim_id == base_prim + 2u32
+    assert compiled.sphere_count == 2u64
+    assert compiled.box_count == 8u64
+    assert compiled.bvh.prim_count() == 10u64
+    assert compiled.lights.len() == 1u64
+    assert compiled.lights.view_of()[0].prim_id == 9u32
 }
 
 test "glass_room Runner.once pipeline resolves QMC+NEE deterministically with strong contrast" {
