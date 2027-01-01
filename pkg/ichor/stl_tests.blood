@@ -1,0 +1,28 @@
+namespace ichor
+
+test "binary STL validates the full asset and places a triangle in scene coordinates" {
+    let data = Vec.new<u8>()
+    for _ in 0u64..134u64 { data.push(0u8) }
+    assert StaticMesh.from_binary_stl(data.view_of()) is .None
+    data[80] = 1u8
+    assert StaticMesh.from_binary_stl(data.view_of()) is .None
+    // Unit triangle in the XY plane.
+    data[110] = 128u8
+    data[111] = 63u8
+    data[126] = 128u8
+    data[127] = 63u8
+    let .Some(mesh) = StaticMesh.from_binary_stl(data.view_of()) else { assert false; return }
+    assert mesh.facet_count() == 1u64
+    let prims = Vec.new<RtPrim>()
+    assert !mesh.place(mut prims, vein_math.Vec3.zero(), 0.0f32, 8u32)
+    assert mesh.place(mut prims, vein_math.vec3(3.0f32, 2.0f32, 1.0f32), 2.0f32, 8u32)
+    assert prims.len() == 1u64
+    if prims[0] is .Triangle(t) {
+        assert t.mat_id == 8u32 && t.b.x == 5.0f32 && t.c.y == 4.0f32
+    } else { assert false }
+    data[111] = 127u8
+    assert StaticMesh.from_binary_stl(data.view_of()) is .None
+    data[111] = 63u8
+    data[80] = 2u8
+    assert StaticMesh.from_binary_stl(data.view_of()) is .None
+}

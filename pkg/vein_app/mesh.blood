@@ -1,0 +1,9 @@
+namespace vein_app
+
+/// Read and validate one bounded binary STL asset before constructing a scene.
+pub fn load_binary_stl(path: str) -> Option<ichor.StaticMesh> needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read_regular_bounded(path, ichor.MAX_STL_BYTES)?
+        ichor.StaticMesh.from_binary_stl(data.view_of())
+    } catch { std.sys.IoError { .. } => .None }
+}
