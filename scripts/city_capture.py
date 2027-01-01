@@ -12,7 +12,7 @@ try:
     with (out / 'telemetry.txt').open('w', buffering=1) as log, sp.Popen([
         'ffmpeg', '-nostdin', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
         '-s', '640x360', '-r', '20', '-i', '-', '-threads', '2', '-preset', 'ultrafast',
-        '-crf', '12', '-pix_fmt', 'yuv420p', str(out / 'city.mp4')
+        '-c:v', 'libx264rgb', '-crf', '0', '-pix_fmt', 'rgb24', str(out / 'city.mp4')
     ], stdin=sp.PIPE) as enc, sp.Popen([binary], stdout=sp.PIPE) as city:
         for tick in range(2560):
             line = city.stdout.readline(300).decode('ascii')

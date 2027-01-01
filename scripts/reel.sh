@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture the simulation, then typeset the HUD at delivery resolution.
+# Double each source pixel without interpolation. Reserve separate space for captions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=${1:-$(mktemp -d)}
@@ -12,7 +12,7 @@ python3 scripts/city_titles.py "$work/telemetry.txt" > "$work/titles.ass"
 destination=$PWD/site/assets/authority.mp4
 cd "$work"
 ffmpeg -nostdin -v error -i city.mp4 -an -y \
-    -vf 'scale=1280:720:flags=lanczos,pad=1280:900:0:72:color=0x101418,ass=titles.ass' \
+    -vf 'scale=1280:720:flags=neighbor,pad=1280:900:0:72:color=0x101418,ass=titles.ass' \
     -c:v libx264 -crf 19 -preset veryfast -threads 3 -pix_fmt yuv420p -movflags +faststart reel.mp4
 [[ $(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 reel.mp4) == 2560 ]]
 mv reel.mp4 "$destination"
