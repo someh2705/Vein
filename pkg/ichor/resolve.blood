@@ -21,7 +21,7 @@ priv fn resolve_pass(
             let k = 3u64 * i
             // Keep subpixel coverage from the integrator. A center-ray ID
             // alone would snap a partially covered pixel to one surface.
-            if ids[i] == MIXED_PIXEL {
+            if ids[i] == MIXED_PIXEL && stride > 2u64 {
                 dst.push(src[k])
                 dst.push(src[k + 1u64])
                 dst.push(src[k + 2u64])
@@ -69,7 +69,7 @@ priv fn resolve_pass(
                     blue = blue + db * w
                 }
             }
-            if stride == 1u64 && count >= 5u32 && nearest > 0.65f32 {
+            if ids[i] != MIXED_PIXEL && stride == 1u64 && count >= 5u32 && nearest > 0.65f32 {
                 weight = count.to_f32()
                 red = sum_r
                 green = sum_g
@@ -83,6 +83,36 @@ priv fn resolve_pass(
     dst
 }
 
+
+/// The triangulation of a planar face must not become a visible filter edge.
+/// Keep the actual BVH IDs intact for visibility queries and light sampling.
+priv fn planar_guides(bvh: RtBvh) -> Vec<u32> {
+    let groups = std.Map.new<u64, u32>()
+    let ids = Vec.filled<u32>(bvh.prim_count(), 0u32)
+    for i in 0u64..bvh.prim_count() {
+        let id = bvh.prim_ids[i]
+        if id.to_u64() >= ids.len() { continue }
+        ids[id.to_u64()] = id
+        if bvh.prims[i] is .Triangle(t) {
+            let n = t.b.sub(t.a).cross(t.c.sub(t.a)).normalize_or_zero()
+            let key = r3d_fnv1a_u32(14695981039346656037u64, t.mat_id)
+            for value in [n.x, n.y, n.z, n.dot(t.a)] {
+                key = r3d_fnv1a_f32(key, std.f32.round(value * 100000.0f32))
+            }
+            if groups.get_view(key) is .Some(first) {
+                ids[id.to_u64()] = first
+            } else {
+                groups.insert(key, id)
+            }
+        }
+    }
+    ids
+}
+
+priv fn surface_guide(ids: [u32], id: u32) -> u32 {
+    if id.to_u64() < ids.len() { ids[id.to_u64()] } else { id }
+}
+
 /// Trace one visibility guide per pixel. Preserve the original transport statistics.
 pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
     let w = image.width.to_u64()
@@ -90,6 +120,7 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
     if w == 0u64 || h == 0u64 || w * h > std.u64.MAX / 3u64 { return }
     if image.rgb.len() != 3u64 * w * h { return }
     let .Some(basis) = rt_build_camera_basis(camera, image.width, image.height) else { return }
+    let surfaces = planar_guides(bvh)
     let ids = Vec.with_capacity<u32>(w * h)
     let iw = 1.0f32 / w.to_f32()
     let ih = 1.0f32 / h.to_f32()
@@ -97,7 +128,7 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
         for x in 0u32..image.width {
             let ray = rt_primary_ray(basis, x, y, 0.5f32, 0.5f32, iw, ih)
             ids.push(match trace_closest(bvh, ray) {
-                .Some(hit) => hit.prim_id,
+                .Some(hit) => surface_guide(surfaces.view_of(), hit.prim_id),
                 .None => std.u32.MAX,
             })
         }
@@ -115,7 +146,7 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
                     let (u, v) = coverage_offset(sample)
                     let r = rt_primary_ray(basis, x.to_u32(), y.to_u32(), u, v, iw, ih)
                     let other = match trace_closest(bvh, r) {
-                        .Some(hit) => hit.prim_id,
+                        .Some(hit) => surface_guide(surfaces.view_of(), hit.prim_id),
                         .None => std.u32.MAX,
                     }
                     if other != id { mixed = true; break }
