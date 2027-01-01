@@ -6,7 +6,7 @@ A game engine written in [Blood](https://github.com/anomalyco/blood). Five small
 
 [![A glass sphere refracts the studio window between polished metal spheres](site/assets/glass_room_render.png)](https://someh2705.github.io/Vein/#glass_room)
 
-**Glass Room** · The glass sphere bends the two colored strips at the back of the room. Follow a ray from [camera sampling](pkg/ichor/rt_qmc.blood) through [BVH traversal](pkg/ichor/rt_bvh.blood) to the [edge-aware filter](pkg/ichor/resolve.blood). The default frame uses 48 samples per pixel and up to 12 bounces.
+**Glass Room** · The glass sphere bends the two colored strips at the back of the room. Follow a ray from [camera sampling](pkg/ichor/rt_qmc.blood) through [BVH traversal](pkg/ichor/rt_bvh.blood) to the [edge-aware filter](pkg/ichor/resolve.blood). The default frame uses 128 samples per pixel and up to 12 bounces.
 
 | [Coin Cascade · play](site/assets/cascade.mp4) | [Ocean Balls · play](site/assets/buoyancy.mp4) |
 | --- | --- |

@@ -85,6 +85,5 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
             })
         }
     }
-    let first = resolve_pass(image.rgb.view_of(), ids.view_of(), w, h, 1u64)
-    image.rgb = resolve_pass(first.view_of(), ids.view_of(), w, h, 2u64)
+    image.rgb = resolve_pass(image.rgb.view_of(), ids.view_of(), w, h, 1u64)
 }

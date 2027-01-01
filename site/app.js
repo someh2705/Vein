@@ -1,7 +1,7 @@
 const scenes = {
   glass_room: {
     area: 'Light transport', file: 'ichor/rt_scene',
-    facts: [['Primitives', '99'], ['Area lights', '3'], ['Default sampling', '48 spp']],
+    facts: [['Primitives', '105'], ['Area lights', '3'], ['Default sampling', '128 spp']],
     text: document.querySelector('#detail').textContent,
   },
   coin_cascade: {

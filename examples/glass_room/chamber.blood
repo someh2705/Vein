@@ -63,7 +63,7 @@ priv fn studio_light_radiances() -> (vein_math.Vec3, vein_math.Vec3, vein_math.V
 pub fn add_studio_materials(mut scene: ichor.RtSceneWorld) -> StudioPalette {
     let (rad_main, rad_cove_l, rad_cove_r) = studio_light_radiances()
     StudioPalette {
-        floor_dark: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.11f32, 0.13f32, 0.18f32), 0.10f32)),
+        floor_dark: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.11f32, 0.13f32, 0.18f32), 0.012f32)),
         floor_light: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.38f32, 0.39f32, 0.42f32))),
         mullion: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.18f32, 0.20f32, 0.24f32), 0.28f32)),
         wall_left: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.70f32, 0.22f32, 0.14f32))),
@@ -73,11 +73,11 @@ pub fn add_studio_materials(mut scene: ichor.RtSceneWorld) -> StudioPalette {
         light_cove_l: scene.add_material(ichor.RtMaterial.emissive(rad_cove_l)),
         light_cove_r: scene.add_material(ichor.RtMaterial.emissive(rad_cove_r)),
         chrome: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.96f32, 0.97f32, 0.99f32), 0.015f32)),
-        titanium: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.78f32, 0.81f32, 0.86f32), 0.16f32)),
+        titanium: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.78f32, 0.81f32, 0.86f32), 0.025f32)),
         gold: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.99f32, 0.77f32, 0.28f32), 0.05f32)),
-        copper: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.92f32, 0.52f32, 0.34f32), 0.14f32)),
+        copper: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.92f32, 0.52f32, 0.34f32), 0.025f32)),
         glass_wall: scene.add_material(ichor.RtMaterial.dielectric(1.50f32, vein_math.Vec3.new(0.78f32, 0.98f32, 0.93f32), 0.28f32)),
-        glass_crystal: scene.add_material(ichor.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.88f32, 0.98f32, 0.97f32), 0.16f32)),
+        glass_crystal: scene.add_material(ichor.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.88f32, 0.98f32, 0.97f32), 0.035f32)),
         anchor_matte: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.16f32, 0.19f32, 0.24f32))),
         anchor_coral: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.82f32, 0.38f32, 0.26f32))),
     }
@@ -164,7 +164,12 @@ pub fn populate_chamber(
     // 5. Hero metallic & crystal spheres.
     scene.spawn_sphere(vein_math.Vec3.new(-1.46f32, 1.05f32, -1.65f32), 1.04f32, p.chrome)
     scene.spawn_sphere(vein_math.Vec3.new(1.46f32, 0.98f32, -1.75f32), 0.97f32, p.gold)
-    scene.spawn_sphere(vein_math.Vec3.new(0.0f32, 1.62f32, -3.15f32), 0.87f32, p.titanium)
+    // Stripes behind the lens make inversion and edge refraction visible.
+    for i in 0u32..7u32 {
+        let x = -0.66f32 + i.to_f32() * 0.20f32
+        let mat = if i == 2u32 { p.light_cove_l } else if i == 5u32 { p.light_cove_r } else { p.mullion }
+        scene.spawn_box(vein_math.vec3(x, 0.74f32, -3.24f32), vein_math.vec3(x + 0.11f32, 2.56f32, -3.12f32), mat)
+    }
     scene.spawn_sphere(vein_math.Vec3.new(-2.15f32, 0.35f32, 0.92f32), 0.34f32, p.chrome)
     scene.spawn_sphere(vein_math.Vec3.new(2.10f32, 0.35f32, 0.86f32), 0.34f32, p.gold)
     scene.spawn_sphere(vein_math.Vec3.new(-1.05f32, 0.29f32, 1.48f32), 0.28f32, p.copper)

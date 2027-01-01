@@ -2,7 +2,7 @@ namespace glass_room
 
 priv fn studio(move app: vein_app.Engine<Studio>) -> vein_app.Engine<Studio> {
     app
-        .add_system(.Startup, build_chamber_step)
+        .resource_system(.Startup, build_chamber_step)
 }
 
 /// Default output path for the Glass Room P6 PPM image.
@@ -25,9 +25,9 @@ pub struct RenderPreset {
 /// Returns the offline QMC preset with a primitive-guided resolve.
 pub fn flagship_preset() -> RenderPreset {
     RenderPreset {
-        seed: 2026_0411u64, width: 768u32, height: 432u32, spp: 48u32,
+        seed: 2026_0411u64, width: 768u32, height: 432u32, spp: 128u32,
         max_depth: 12u32, rr_start_depth: 6u32, worker_count: 0u32,
-        exposure: 0.82f32, firefly_clamp: 6.0f32,
+        exposure: 0.71f32, firefly_clamp: 6.0f32,
     }
 }
 
@@ -68,8 +68,9 @@ pub struct Studio {
     pub scene: Option<ichor.CompiledRtScene>,
 }
 
-priv fn build_chamber_step(mut ctx: vein_app.Ctx<Studio>) {
-    ctx.state.scene = .Some(build_chamber(ctx.state.preset, ctx.state.dimensions))
+priv fn build_chamber_step(mut studio: Studio, move frame: vein_app.Frame) {
+    let _ = frame
+    studio.scene = .Some(build_chamber(studio.preset, studio.dimensions))
 }
 
 /// Runs the one-shot Glass Room QMC+NEE pipeline via `vein_app.Engine`.
