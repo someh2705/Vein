@@ -16,7 +16,7 @@ for scene in SCENES:
         raise FileNotFoundError(scene)
 
 for clip, count, fps in [('cascade', 360, 60), ('buoyancy', 180, 30),
-                         ('interior', 120, 30), ('authority', 360, 30)]:
+                         ('interior', 120, 30), ('authority', 2560, 20)]:
     streams = json.loads(subprocess.check_output([
         'ffprobe', '-v', 'error', '-of', 'json', '-show_streams',
         '-count_frames', str(ASSETS / f'{clip}.mp4')

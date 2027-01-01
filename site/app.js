@@ -22,7 +22,7 @@ const scenes = {
   infinite_city: {
     area: 'Distributed authority', video: 'authority', file: 'capillary/distributed_authority',
     facts: [['Simulated peers', '4'], ['Vehicles', '144'], ['Tick rates', '2–20 Hz']],
-    text: 'A scripted latency spike hits a four-peer city simulation. The HUD shows the scenario clock and peer state. A separate test disconnects peer two and checks ownership recovery after it rejoins.',
+    text: 'Follow P1 and P2 through the same city. At 1:33, P2 disconnects and P3 takes the right view. P2 returns at 1:52. All four peers run locally. The RTT gauge is scripted.',
   },
 }
 

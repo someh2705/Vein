@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
-# Keep the live instrumentation and crop the original chapter captions.
+# Capture the simulation, then typeset the HUD at delivery resolution.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ffmpeg -nostdin -v error -ss 72 -i media/capillary_showcase_hd60.mp4 -t 12 -an \
-    -vf 'crop=1280:608:0:0,setsar=1' -c:v libx264 -crf 18 -preset fast -threads 3 \
-    -pix_fmt yuv420p -movflags +faststart -y site/assets/authority.mp4
+work=${1:-$(mktemp -d)}
+if [[ $# == 0 ]]; then
+    blood build --release infinite_city.main -o "$work/city"
+    python3 scripts/city_capture.py "$work/city" "$work"
+fi
+[[ $(wc -l < "$work/telemetry.txt") == 2560 ]]
+python3 scripts/city_titles.py "$work/telemetry.txt" > "$work/titles.ass"
+destination=$PWD/site/assets/authority.mp4
+cd "$work"
+ffmpeg -nostdin -v error -i city.mp4 -an -y \
+    -vf 'scale=1280:720:flags=lanczos,pad=1280:900:0:72:color=0x101418,ass=titles.ass' \
+    -c:v libx264 -crf 19 -preset veryfast -threads 3 -pix_fmt yuv420p -movflags +faststart reel.mp4
+[[ $(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 reel.mp4) == 2560 ]]
+mv reel.mp4 "$destination"
