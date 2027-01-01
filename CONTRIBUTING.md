@@ -1,10 +1,10 @@
 # Contributing to Vein
 
-Thank you for contributing to **Vein**. Vein is a deterministic, agent-native game engine written natively in **Blood** (`v0.0.28`), built around a pure `caps: []` core and explicit host boundaries.
+Thank you for contributing to **Vein**. Vein is a deterministic, agent-native game engine written natively in **Blood** (`v0.0.30`), built around a pure `caps: []` core and explicit host boundaries.
 
 ## Prerequisites
 
-- **Blood `0.0.28`** — install from the [Blood releases](https://github.com/anomalyco/blood/releases/tag/v0.0.28) (`blood-0.0.28-linux-x86_64.tar.gz` verified against `SHA256SUMS.txt`). Put `blood` on your `PATH` (for example in `$HOME/.local/blood`).
+- **Blood `0.0.30`** — install from the [Blood releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30) (`blood-0.0.30-linux-x86_64.tar.gz` verified against `SHA256SUMS.txt`). Put `blood` on your `PATH` (for example in `$HOME/.local/blood`).
 - **Clang 16+** — required by Blood's native backend and linker.
 - **Node.js 18+** *(optional)* — used to syntax-check `site/app.js` in CI.
 - **Bash** — used to run `scripts/bench_incremental.sh`.
@@ -20,14 +20,14 @@ clang --version
 
 The workspace manifest lives at `workspace.blood` and lists all library packages and runnable showcases:
 
-- **Pure core packages (`caps: []`)**: `vein_math`, `vein_ecs`, `vein_scene`, `vein_inspect`, `vein_physics`, `vein_render`, `vein_ui`, `vein_audio`, `vein_playtest`, `vein_anim`
-- **Host/application boundary (`caps: [.Clock, .Fs, .Stdio]`)**: `vein_app`, `orbit_sim`, `vein_arena`
+- **Pure core packages (`caps: []`)** include `vein_math`, `vein_ecs`, `vein_scene`, `vein_procgen`, `vein_tilemap`, `ichor`, `osteon` and `capillary`.
+- **Host boundary** includes `vein_app` and the five packages in `examples/`.
 
 ## Architectural Rules
 
 ### 1. Strict Capability Budget (`caps: []`)
 
-Every core and simulation package **must** declare `caps: []` in its `package.blood`. Host I/O (`.Clock`, `.Fs`, `.Stdio`) is permitted only at the outer boundary (`vein_app`, `examples/orbit_sim`, `examples/vein_arena`).
+Every core and simulation package **must** declare `caps: []` in its `package.blood`. Host I/O (`.Clock`, `.Fs`, `.Stdio`) is permitted only at the outer boundary (`vein_app`, the packages in `examples/`).
 
 Do not add filesystem, clock, or stdio dependencies to pure packages. Instead, pass explicit data, ticks, or injected interfaces into pure functions so every simulation subsystem stays deterministic and runnable inside headless tests and autonomous agent loops.
 
@@ -38,7 +38,7 @@ Do not add filesystem, clock, or stdio dependencies to pure packages. Instead, p
 - Use generational `std.SlotMap<T>` handles for stable cross-references across ECS, UI, and simulation tables.
 - Guard edge cases (`dt <= 0.0`, non-finite floats, degenerate lengths, depth limits) and return typed errors rather than panicking.
 
-### 3. Blood `v0.0.28` Code Style
+### 3. Blood `v0.0.30` Code Style
 
 - Do **not** use `let mut`. Bind locals with `let` (locals can be reassigned when needed) and mark mutable function parameters with `mut param: Type`.
 - Use only `//` and `///` comments. Do not use block comments (`/* ... */`).
@@ -76,8 +76,9 @@ blood check && blood lint && blood test
 Also verify the runnable showcases and non-Blood checks touched by your change:
 
 ```sh
-blood run orbit_sim.main
-blood run vein_arena.main
+blood run --release glass_room.main
+blood run --release coin_cascade.main
+blood run --release ocean_balls.main
 node --check site/app.js
 bash -n scripts/bench_incremental.sh
 ```

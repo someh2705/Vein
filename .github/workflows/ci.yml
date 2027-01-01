@@ -26,11 +26,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ensure Clang is installed
+      - name: Install the compiler and frame comparison tools
         run: |
-          if ! command -v clang >/dev/null 2>&1; then
+          if ! command -v clang >/dev/null || ! command -v ffmpeg >/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y clang
+            sudo apt-get install -y clang ffmpeg
           fi
           clang --version
 
@@ -97,8 +97,19 @@ jobs:
       - name: Run coin_cascade 2D rotational physics showcase
         run: blood run --release coin_cascade.main
 
+      - name: Render interior and city
+        run: |
+          blood run --release nordic_dining.main
+          blood run --release infinite_city.main
+
+      - name: Compare the five renders with gallery references
+        run: python3 scripts/check_frames.py
+
       - name: Check site JavaScript syntax
         run: node --check site/app.js
+
+      - name: Decode gallery clips and check scene coverage
+        run: python3 scripts/verify_gallery.py
 
       - name: Check benchmark script syntax
         run: bash -n scripts/bench_incremental.sh

@@ -1,151 +1,74 @@
-(() => {
-  "use strict";
+const scenes = {
+  glass_room: {
+    area: 'Light transport', file: 'ichor/rt_scene',
+    facts: [['Primitives', '99'], ['Area lights', '3'], ['Default sampling', '48 spp']],
+    text: document.querySelector('#detail').textContent,
+  },
+  coin_cascade: {
+    area: 'Rigid bodies', video: 'cascade', file: 'osteon/rigid2d_rot',
+    facts: [['Disks', '1,080'], ['Gears', '5'], ['Fixed steps', '360']],
+    text: 'Follow a coin from the hopper to the floor. Each disk has a generational handle. The solver updates its position and rotation before the renderer reads the component.',
+  },
+  ocean_balls: {
+    area: 'Buoyancy', video: 'buoyancy', file: 'osteon/ocean_buoyancy',
+    facts: [['Bodies', '288'], ['Materials', '10'], ['Wave trains', '6']],
+    text: 'Ice and cork rise with the waves while steel sinks. Each sphere in the ray tracer comes from the position, radius and material of a live buoyancy component.',
+  },
+  nordic_dining: {
+    area: 'Interior lighting', video: 'interior', file: 'ichor/src_3d',
+    facts: [['Camera', 'Animated'], ['Lighting', 'Radiance cache'], ['Capture', '30 fps']],
+    text: 'Watch the edges of the chairs against the floor as the camera moves. The renderer caches lighting at startup and spends additional samples at changes in depth, surface normal and material.',
+  },
+  infinite_city: {
+    area: 'Distributed authority', video: 'authority', file: 'capillary/distributed_authority',
+    facts: [['Simulated peers', '4'], ['Vehicles', '144'], ['Tick rates', '2–20 Hz']],
+    text: 'A scripted latency spike hits a four-peer city simulation. The HUD shows the scenario clock and peer state. A separate test disconnects peer two and checks ownership recovery after it rejoins.',
+  },
+}
 
-  function escapeHtml(str) {
-    return str
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
+const repo = 'https://github.com/someh2705/Vein'
+const links = [...document.querySelectorAll('nav a')]
+function showScene() {
+  const hash = location.hash === '#capillary' ? '#infinite_city' : location.hash
+  const active = links.find(link => link.hash === hash) || links[0]
+  const id = active.hash.slice(1)
+  const scene = scenes[id]
+  for (const link of links) {
+    if (link === active) link.setAttribute('aria-current', 'page')
+    else link.removeAttribute('aria-current')
   }
-
-  async function copyText(text, btn) {
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
-      const orig = btn.textContent;
-      btn.textContent = "Copied";
-      btn.classList.add("copied");
-      setTimeout(() => {
-        btn.textContent = orig;
-        btn.classList.remove("copied");
-      }, 1200);
-    } catch {
-      btn.textContent = "Failed";
-      setTimeout(() => { btn.textContent = "Copy"; }, 1200);
-    }
+  const title = active.textContent
+  document.title = title + ' · Vein'
+  document.querySelector('h1').textContent = title
+  document.querySelector('#label').textContent = '0' + (links.indexOf(active) + 1) + ' / 05　 ·　 ' + scene.area
+  document.querySelector('#detail').textContent = scene.text
+  document.querySelector('#source').href = repo + '/tree/main/examples/' + id
+  document.querySelector('#core').href = repo + '/blob/main/pkg/' + scene.file + '.blood'
+  document.querySelector('code').textContent = 'blood run --release ' + id + '.main'
+  const poster = 'assets/' + id + '_render.png'
+  const media = document.createElement(scene.video ? 'video' : 'img')
+  if (scene.video) {
+    media.controls = true
+    media.playsInline = true
+    media.muted = true
+    media.preload = 'metadata'
+    media.poster = poster
+    media.src = 'assets/' + scene.video + '.mp4'
+    media.setAttribute('aria-label', title + ' — silent engine capture')
+  } else {
+    media.src = poster
+    media.alt = 'Glass and metal spheres under three studio lights'
   }
-
-  document.querySelectorAll(".copy-btn[data-copy-target]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const el = document.getElementById(btn.dataset.copyTarget);
-      if (el) copyText(el.textContent.trim(), btn);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Compact 3-tab compile-time ECS derive + zero-match Runner code preview
-  // ---------------------------------------------------------------------------
-  const snippets = [
-    {
-      label: "Fluent App",
-      file: "examples/coin_cascade/main.blood",
-      desc: "One unified plugin API, declarative run conditions, and automatic physics-to-render extraction.",
-      code: `vein_app.Engine.new(move state)
-    .add_plugin(.Physics2D(move physics_2d))
-    .add_plugin(.Render2D(move render_2d))
-    .add_system(.Startup, setup_cascade_stage)
-    .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
-    .add_system(.FixedUpdate, gear_motor)
-    .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
-    .run_headless(spec.total_ticks, 60u32)`,
-    },
-    {
-      label: "Scene DSL",
-      file: "pkg/vein_scene/vsn.blood",
-      desc: "Pure Blood scene blocks with relative spatial placement, unified physics, and non-destructive variants.",
-      code: `let room = vein_scene.scene("studio") { mut s =>
-    s.material("walnut", .Wood { r: 0.32, g: 0.20, b: 0.12, roughness: 0.34 })
-    s.material("ceramic", .Diffuse { r: 0.92, g: 0.90, b: 0.86, roughness: 0.25 })
-
-    s.group("furniture", vein_math.Vec3.zero()) { mut g =>
-        g.spawn(VsnNode.box_shape("table", 2.2, 0.08, 1.0, "walnut").on_top_of("floor", 0.72).as_static())
-        g.spawn(VsnNode.sphere("bowl", 0.18, "ceramic").on_top_of("table", 0.0).as_dynamic(1.2, 0.3))
-    }
-
-    s.variant("evening") { mut v =>
-        v.override_material("lamp", .Emissive { r: 1.0, g: 0.72, b: 0.42, intensity: 8.0 })
-    }
-}`,
-    },
-    {
-      label: "Capillary City",
-      file: "examples/infinite_city/main.blood",
-      desc: "Engine-managed Streaming & Capillary plugins with tiny, separated ECS components and resources.",
-      code: `vein_app.Engine.new((grid, Fleet.new()))
-    .add_plugin(.Streaming(vein_ecs.StreamingState.default_20hz(chunk_world_size)))
-    .add_plugin(.Capillary(capillary.CapillaryState.new(1u64, 0.05f32, 64u64)))
-    .add_system(.Startup, spawn_fleet)
-    .add_systems(.FixedUpdate, [drive_vehicles, handoff_and_replicate])
-    .run_headless(ticks, 20u32)`,
-    },
-    {
-      label: "3D Walkthrough",
-      file: "examples/nordic_dining/main.blood",
-      desc: "Real-time 3D lighting and camera motion in the exact same structure.",
-      code: `vein_app.Engine.new(WalkthroughRig { frame_idx: 0u64, total_frames: frames, stream })
-    .add_plugin(.Render3D(ichor.Render3DState.new(move scene, cfg)))
-    .add_system(.PreUpdate, walkthrough_camera_step)
-    .run_headless(frames, 30u32)`,
-    },
-  ];
-
-  function highlightBlood(raw) {
-    let html = escapeHtml(raw);
-    html = html.replace(/(\/\/.*)/g, '<span class="tok-cm">$1</span>');
-    html = html.replace(/("(?:\\.|[^"\\])*")/g, '<span class="tok-str">$1</span>');
-    html = html.replace(/\b(let|mut|move|for|in|if|else|try|catch|pub|priv|fn|struct|enum|layer|fails|return|assert|needs|provide)\b/g, '<span class="tok-kw">$1</span>');
-    html = html.replace(/\b(0b[01]+u64|\d+(?:\.\d+)?(?:f32|f64|u8|u16|u32|u64|i32|i64)?)\b/g, '<span class="tok-num">$1</span>');
-    return html;
-  }
-
-  const codeTabs = document.getElementById("codeTabs");
-  const codeDesc = document.getElementById("codeDesc");
-  const codeFile = document.getElementById("codeFile");
-  const codeBody = document.getElementById("codeBody");
-  const copyCodeBtn = document.getElementById("copyCodeBtn");
-  let activeSnippet = 0;
-
-  function renderSnippet(idx) {
-    activeSnippet = idx;
-    const s = snippets[idx];
-    if (codeDesc) codeDesc.textContent = s.desc;
-    if (codeFile) codeFile.textContent = s.file;
-    if (codeBody) codeBody.innerHTML = highlightBlood(s.code);
-    if (codeTabs) {
-      codeTabs.querySelectorAll(".code-tab").forEach((b, i) => {
-        const active = i === idx;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-selected", String(active));
-      });
-    }
-  }
-
-  if (codeTabs) {
-    codeTabs.innerHTML = snippets
-      .map(
-        (s, i) =>
-          `<button type="button" class="code-tab${i === 0 ? " active" : ""}" role="tab" aria-selected="${i === 0}" data-idx="${i}">${escapeHtml(s.label)}</button>`
-      )
-      .join("");
-    codeTabs.querySelectorAll(".code-tab").forEach((btn) => {
-      btn.addEventListener("click", () => renderSnippet(Number(btn.dataset.idx)));
-    });
-    renderSnippet(0);
-  }
-
-  if (copyCodeBtn) {
-    copyCodeBtn.addEventListener("click", () => {
-      copyText(snippets[activeSnippet].code, copyCodeBtn);
-    });
-  }
-})();
+  document.querySelector('#stage').replaceChildren(media)
+  document.querySelector('dl').replaceChildren(...scene.facts.map(([key, value]) => {
+    const row = document.createElement('div')
+    const term = document.createElement('dt')
+    const description = document.createElement('dd')
+    term.textContent = key
+    description.textContent = value
+    row.append(term, description)
+    return row
+  }))
+}
+window.addEventListener('hashchange', showScene)
+showScene()

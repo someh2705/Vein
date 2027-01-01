@@ -1,207 +1,48 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vein — Ichor Graphics, Osteon Physics &amp; Capillary Multiplayer</title>
-  <meta name="description" content="A modern game engine in Blood uniting Ichor graphics, Osteon physics, and Capillary distributed-authority multiplayer — captured directly in 4K." />
-  <meta name="theme-color" content="#090a0e" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090a0e'/%3E%3Cpath d='M8 8l8 16L24 8' fill='none' stroke='%23e11d48' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Vein — A game engine in Blood</title>
+  <link rel="icon" href="mark.svg">
+  <meta name="description" content="Inspect five engine scenes, from a glass chamber to a four-peer traffic simulation. Follow the systems from Blood source to rendered frame.">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="site-header" id="top">
-    <div class="container nav-inner">
-      <a href="#top" class="brand" aria-label="Vein Home">
-        <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-          <rect x="1" y="1" width="30" height="30" rx="7" fill="#13151b" stroke="#272b36" stroke-width="1.5"/>
-          <path d="M8.5 9.5L16 23.5L23.5 9.5" stroke="#e11d48" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>Vein</span>
-      </a>
-
-      <nav class="nav-links" aria-label="Primary">
-        <a href="#capillary">Capillary</a>
-        <a href="#showcases">Showcases</a>
-        <a href="#code">Code</a>
-        <a href="#run">Run</a>
-        <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>
-      </nav>
-    </div>
+  <header>
+    <a class="brand" href="./" aria-label="Vein home"><svg width="33" height="29" viewBox="0 0 33 29" aria-hidden="true"><path fill="currentColor" d="M0 0h8l8.5 17L25 0h8L18 29h-3zM12 0h9l-4.5 9z"/></svg>Vein</a>
+    <span>Game engine in Blood</span>
+    <a href="https://github.com/someh2705/Vein">GitHub</a>
   </header>
-
   <main>
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="container">
-        <p class="hero-kicker">Ichor Graphics · Osteon Physics · Capillary Distributed Multiplayer</p>
-        <h1 id="hero-title">Real-time worlds built from the ground up in Blood.</h1>
-        <div class="hero-ctas">
-          <a href="#capillary" class="btn btn-primary">See Capillary Live</a>
-          <a href="#showcases" class="btn btn-secondary">Explore 4K Showcases</a>
-          <a href="https://github.com/someh2705/Vein" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <nav aria-label="Scenes">
+      <a href="#glass_room">Glass Room</a>
+      <a href="#coin_cascade">Coin Cascade</a>
+      <a href="#ocean_balls">Ocean Balls</a>
+      <a href="#nordic_dining">Nordic Dining</a>
+      <a href="#infinite_city">Infinite City</a>
+    </nav>
+    <article>
+      <div id="stage"><img src="assets/glass_room_render.png" alt="Glass and metal spheres under studio lights"></div>
+      <div class="notes" aria-live="polite">
+        <div><small id="label">01 / 05　 ·　 Light transport</small>
+          <h1>Glass Room</h1>
+          <p id="detail">Three area lights illuminate a chamber of glass and polished metal. The scene compiler assigns each emitter the same primitive ID in the light sampler and the BVH.</p>
         </div>
+        <aside>
+          <dl></dl>
+          <a id="source" href="https://github.com/someh2705/Vein/tree/main/examples/glass_room">Scene source</a>
+          <a id="core" href="https://github.com/someh2705/Vein/blob/main/pkg/ichor/rt_scene.blood">Engine source</a>
+        </aside>
       </div>
-    </section>
-
-    <section class="section" id="capillary" aria-labelledby="capillary-title">
-      <div class="container">
-        <div class="section-head">
-          <h2 id="capillary-title">Capillary — Captured Live Directly From the Vein Engine</h2>
-          <p>Zero mockups. A full two-minute walkthrough recorded directly from the Blood engine with multiple camera angles, live split-screen player views, real WASD character controls, lane-disciplined traffic, simulated network latency spikes, and zero-freeze peer crash recovery.</p>
-        </div>
-
-        <div class="capillary-stage">
-          <video id="capillaryVideo" class="media-frame" autoplay loop muted playsinline controls poster="assets/infinite_city_render.png">
-            <source src="assets/capillary_showcase_hd60.mp4" type="video/mp4" />
-          </video>
-
-          <div class="capillary-pillars">
-            <div class="pillar-card">
-              <h4>Human Players &amp; Smart Traffic</h4>
-              <p>Articulated human players explore sidewalks with live controls while autonomous vehicles keep right-hand lanes, turn at intersections, avoid collisions, and yield at crosswalks.</p>
-            </div>
-            <div class="pillar-card">
-              <h4>Distance-Scaled Streaming</h4>
-              <p>Neighborhoods near players run at full responsiveness while distant blocks step down their update cadence and unload out of memory automatically.</p>
-            </div>
-            <div class="pillar-card">
-              <h4>Latency &amp; Crash Resilience</h4>
-              <p>Even during heavy network latency spikes or sudden peer disconnects, Capillary keeps gameplay smooth and hands off ownership with zero freeze.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="showcases" aria-labelledby="showcases-title">
-      <div class="container">
-        <div class="section-head">
-          <h2 id="showcases-title">4K Showcases</h2>
-          <p>Every image and video below is rendered directly by Vein with no external post-processing.</p>
-        </div>
-
-        <div class="showcase-stack">
-          <article class="media-card">
-            <div class="media-head">
-              <div>
-                <h3>Infinite City</h3>
-                <span class="media-sub">Endless low-poly districts, roads, sidewalks, and four-player Capillary driving</span>
-              </div>
-              <span class="media-pill">4K Render</span>
-            </div>
-            <img class="media-frame" src="assets/infinite_city_render.png" alt="Infinite City 4K showcase" />
-          </article>
-
-          <article class="media-card">
-            <div class="media-head">
-              <div>
-                <h3>Nordic Dining</h3>
-                <span class="media-sub">Sunlit Scandinavian interior walkthrough</span>
-              </div>
-              <span class="media-pill">4K Video</span>
-            </div>
-            <video class="media-frame" autoplay loop muted playsinline controls poster="assets/nordic_dining_render.png">
-              <source src="assets/nordic_dining_walkthrough.mp4" type="video/mp4" />
-            </video>
-          </article>
-
-          <article class="media-card">
-            <div class="media-head">
-              <div>
-                <h3>Ocean Balls</h3>
-                <span class="media-sub">Floating and sinking objects across sunlit ocean waves</span>
-              </div>
-              <span class="media-pill">4K Video</span>
-            </div>
-            <video class="media-frame" autoplay loop muted playsinline controls poster="assets/ocean_balls_render.png">
-              <source src="assets/ocean_balls_4k.mp4" type="video/mp4" />
-            </video>
-          </article>
-
-          <div class="media-pair">
-            <article class="media-card">
-              <div class="media-head">
-                <div>
-                  <h3>Coin Cascade</h3>
-                  <span class="media-sub">2D coins, spinning gears, and articulated arms with soft lighting</span>
-                </div>
-                <span class="media-pill">4K Video</span>
-              </div>
-              <video class="media-frame" autoplay loop muted playsinline controls poster="assets/coin_cascade_render.png">
-                <source src="assets/coin_cascade_4k.mp4" type="video/mp4" />
-              </video>
-            </article>
-
-            <article class="media-card">
-              <div class="media-head">
-                <div>
-                  <h3>Glass Room</h3>
-                  <span class="media-sub">Glass refraction, mirror metals, and soft indirect light</span>
-                </div>
-                <span class="media-pill">4K Render</span>
-              </div>
-              <img class="media-frame" src="assets/glass_room_render.png" alt="Glass Room 4K showcase" />
-            </article>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="code" aria-labelledby="code-title">
-      <div class="container">
-        <div class="section-head">
-          <h2 id="code-title">Clean Game Code</h2>
-          <p>One uniform structure across 2D physics, 3D rendering, procedural streaming, and Capillary multiplayer.</p>
-        </div>
-
-        <div class="code-viewer">
-          <div class="code-tabs" role="tablist" aria-label="Example code" id="codeTabs"></div>
-          <div class="code-panel" role="tabpanel">
-            <div class="code-meta">
-              <p id="codeDesc"></p>
-              <span class="code-file" id="codeFile"></span>
-              <button type="button" class="copy-btn" id="copyCodeBtn">Copy</button>
-            </div>
-            <pre class="code-pre"><code id="codeBody"></code></pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="run" aria-labelledby="run-title">
-      <div class="container">
-        <div class="section-head compact">
-          <h2 id="run-title">Try It Locally</h2>
-          <p>Clone the repository and run any showcase directly.</p>
-        </div>
-        <div class="code-panel">
-          <div class="code-meta">
-            <span class="code-file">terminal</span>
-            <button type="button" class="copy-btn" data-copy-target="runCmds">Copy</button>
-          </div>
-          <pre class="code-pre"><code id="runCmds">git clone https://github.com/someh2705/Vein.git &amp;&amp; cd Vein
-blood run --release infinite_city.main
-blood run --release glass_room.main
-blood run --release nordic_dining.main
-blood run --release ocean_balls.main
-blood run --release coin_cascade.main</code></pre>
-        </div>
-      </div>
+    </article>
+    <section>
+      <h2>Run the scene</h2>
+      <code>blood run --release glass_room.main</code>
+      <p>Blood 0.0.30 · Clang · Linux<br>Default settings write a PPM frame to /tmp. Motion clips use separate output settings.</p>
     </section>
   </main>
-
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <span>Vein · MIT License</span>
-      <div class="footer-links">
-        <a href="#capillary">Capillary</a>
-        <a href="#showcases">Showcases</a>
-        <a href="#code">Code</a>
-        <a href="https://github.com/someh2705/Vein" target="_blank" rel="noopener noreferrer">GitHub</a>
-      </div>
-    </div>
-  </footer>
-
-  <script src="app.js"></script>
+  <footer>Vein <a href="https://github.com/someh2705/Vein/blob/main/docs/architecture.md">Architecture</a><a href="https://github.com/someh2705/Vein/blob/main/LICENSE">License</a></footer>
 </body>
 </html>

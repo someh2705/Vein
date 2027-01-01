@@ -1,5 +1,7 @@
 # Vein v1.0 Feature Evaluation Panel
 
+> Historical planning document. See [current architecture](architecture.md) for the packages and capabilities in this checkout.
+
 To decide what belongs in **Vein v1.0.0** without inheriting unnecessary bloat, three independent evaluators audited classic game-engine features strictly from first principles — **with zero comparisons to other engines**.
 
 Each feature was classified through a three-way filter:

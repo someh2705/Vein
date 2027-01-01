@@ -1,83 +1,47 @@
 # Vein
 
-**A Bevy-inspired game engine for the Blood language — with blazing-fast, sub-second incremental builds.**
+A game engine written in [Blood](https://github.com/anomalyco/blood). Five small programs exercise its CPU renderer, rigid-body solvers and distributed simulation.
 
-Vein unites three purpose-built engines — **Ichor** for graphics, **Osteon** for physics, and **Capillary** for distributed-authority multiplayer. Every image and video below is captured directly from the engine in 4K — with no external post-processing or upscaling.
+[Open the scene gallery](https://someh2705.github.io/Vein/) · [Architecture](docs/architecture.md) · [Build and test](CONTRIBUTING.md)
 
-## Showcases
+[![A glass sphere refracts the studio window between polished metal spheres](site/assets/glass_room_render.png)](https://someh2705.github.io/Vein/#glass_room)
 
-### Infinite City — Capillary Distributed Authority & Seamless Streaming
+**Glass Room** · The glass sphere bends the two colored strips at the back of the room. Follow a ray from [camera sampling](pkg/ichor/rt_qmc.blood) through [BVH traversal](pkg/ichor/rt_bvh.blood) to the [edge-aware filter](pkg/ichor/resolve.blood). The default frame uses 48 samples per pixel and up to 12 bounces.
 
-An endless low-poly city of roads, sidewalks, parks, and distinct district skylines generated seamlessly on the fly around every player. Under **Capillary**, multiple players drive together without a single bottlenecked server: each player simulates their own vehicle and immediate neighborhood at full responsiveness, distant city blocks smoothly step down their update rate and unload out of memory automatically as cars move on, and if any peer drops out, surviving peers pick up its territory and vehicles instantly with zero interruption.
+| [Coin Cascade · play](site/assets/cascade.mp4) | [Ocean Balls · play](site/assets/buoyancy.mp4) |
+| --- | --- |
+| ![Articulated arms below five gears](site/assets/coin_cascade_render.png) | ![Buoyant spheres between wave crests](site/assets/ocean_balls_render.png) |
+| Two three-link arms intercept a stream of 1,080 disks. The [test](examples/coin_cascade/coin_cascade_tests.blood) checks pin alignment and the mapping from solver rows to entities. | Six crossing waves drive both the [surface](pkg/ichor/ocean_renderer.blood) and [buoyancy](pkg/osteon/ocean_buoyancy.blood). The gallery uses 288 bodies. The stress test spawns 4,096. |
+| [Nordic Dining · play](site/assets/interior.mp4) | [Infinite City · play](site/assets/authority.mp4) |
+| ![Window light on a walnut table and folded leaves](site/assets/nordic_dining_render.png) | ![Vehicles and a pedestrian in the procedural city](site/assets/infinite_city_render.png) |
+| A camera moves past procedural walnut, ceramic and foliage. [Folded triangle leaves](examples/nordic_dining/interior.blood) cast two-sided shadows. The interior renderer reuses a radiance cache during the shot. | [Four simulated peers](examples/infinite_city/infinite_city_tests.blood) share a city with 144 vehicles. A test drops peer two at tick 30 and brings it back at tick 50. The peers run inside one process. |
 
-![Infinite City 4K showcase](site/assets/infinite_city_render.png)
+## Build a frame
 
-[Watch HD 60fps 4-Part Capillary Video](site/assets/capillary_showcase_hd60.mp4) · [Interactive Chapter Player on GitHub Pages](https://someh2705.github.io/Vein/#capillary)
-
-### Glass Room — Real-Time Lighting & Reflections
-
-Realistic glass refraction, mirror-like metals, and soft indirect light inside a studio room.
-
-![Glass Room 4K showcase](site/assets/glass_room_render.png)
-
-### Nordic Dining — Sunlit Interior Walkthrough
-
-Warm daylight streaming across timber, plaster, and fabric in a Scandinavian dining room.
-
-![Nordic Dining 4K showcase](site/assets/nordic_dining_render.png)
-
-[Watch 4K Walkthrough Video](site/assets/nordic_dining_walkthrough.mp4)
-
-### Ocean Balls — Sunlit Waves & Buoyancy
-
-Thousands of spheres of different materials floating, sinking, and colliding across rolling ocean waves.
-
-![Ocean Balls 4K showcase](site/assets/ocean_balls_render.png)
-
-[Watch 4K Video](site/assets/ocean_balls_4k.mp4)
-
-### Coin Cascade — 2D Physics & Lighting
-
-Coins pouring through spinning gears and jointed arms with soft 2D global lighting.
-
-![Coin Cascade 4K showcase](site/assets/coin_cascade_render.png)
-
-[Watch 4K Video](site/assets/coin_cascade_4k.mp4)
-
-## Clean, Declarative Game Code
-
-Build your app in a single readable chain and describe entire scenes with natural spatial relationships — no macros, no boilerplate structs.
-
-```blood
-let room = vein_scene.scene("studio") { mut s =>
-    s.material("walnut", .Wood { r: 0.32, g: 0.20, b: 0.12, roughness: 0.34 })
-    s.material("ceramic", .Diffuse { r: 0.92, g: 0.90, b: 0.86, roughness: 0.25 })
-
-    s.group("furniture", vein_math.Vec3.zero()) { mut g =>
-        g.spawn(VsnNode.box_shape("table", 2.2, 0.08, 1.0, "walnut").on_top_of("floor", 0.72).as_static())
-        g.spawn(VsnNode.sphere("bowl", 0.18, "ceramic").on_top_of("table", 0.0).as_dynamic(1.2, 0.3))
-    }
-}
-
-vein_app.Engine.new(move state)
-    .add_plugin(.Physics2D(move physics_2d))
-    .add_plugin(.Render2D(move render_2d))
-    .add_system(.Startup, setup_cascade_stage)
-    .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
-    .add_system(.FixedUpdate, gear_motor)
-    .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
-    .run_headless(ticks, 60u32)
-```
-
-## Try It Yourself
+Use Blood 0.0.30 and Clang on Linux. The [CI workflow](.github/workflows/ci.yml) verifies the compiler archive against its release checksum.
 
 ```sh
-git clone https://github.com/someh2705/Vein.git && cd Vein
-blood run --release infinite_city.main
-blood run --release glass_room.main
-blood run --release nordic_dining.main
-blood run --release ocean_balls.main
+blood check
+blood lint
+blood test
 blood run --release coin_cascade.main
 ```
 
-[Live Showcase](https://someh2705.github.io/Vein/) · [Guide](docs/AGENDA.md) · [MIT License](LICENSE)
+Open `/tmp/vein_coin_cascade.ppm`. Replace `coin_cascade` with `glass_room`, `ocean_balls`, `nordic_dining` or `infinite_city` for the other scenes. Frames are rendered offline. The playback rate of each capture follows its simulation clock.
+
+## How a game installs its systems
+
+From [Coin Cascade](examples/coin_cascade/main.blood), where the app installs this function with `.install(cascade)` after attaching its physics and render plugins.
+
+```blood
+priv fn cascade(move app: vein_app.Engine<Cascade>) -> vein_app.Engine<Cascade> {
+    app
+        .add_system(.Startup, setup_cascade_stage)
+        .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
+        .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
+}
+```
+
+The dispenser chooses the next coin. `ctx.spawn_disk(coin)` creates its entity and binds its solver row. After the fixed step, the renderer reads the live body components. Game code supplies the colors and layout.
+
+[MIT license](LICENSE)
