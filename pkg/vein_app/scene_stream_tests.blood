@@ -1,0 +1,39 @@
+namespace vein_app
+
+test "a scene page follows the chunk entity across eviction and reload" {
+    provide { std.sys.MemFs } {
+        let ecs = vein_ecs.World.new()
+        let world = vein_ecs.StreamingWorld.new()
+        let config = vein_ecs.StreamingLodConfig.default_20hz(16.0f32)
+        let observer = world.spawn_observer(mut ecs, 1u64, 8.0f32, 8.0f32)
+        let stream = SceneStream.new("/city")
+        let boxes = Vec.new<SceneBox>()
+        boxes.push(SceneBox { lo: vein_math.vec3(-2.0f32, -0.2f32, 0.0f32), hi: vein_math.vec3(2.0f32, 7.0f32, 3.0f32), slot: 4u32 })
+        let page = ScenePage { boxes }
+        let bytes = page.encode(1u64)
+        assert ScenePage.decode(bytes.view_of(), 2u64) is .None
+        bytes.push(0u8)
+        assert ScenePage.decode(bytes.view_of(), 1u64) is .None
+        for i in 0u64..3u64 {
+            let x = if i == 1u64 { 408.0f32 } else { 8.0f32 }
+            let _ = world.move_observer(ecs, observer, x, 8.0f32)
+            let _ = ecs.increment_tick()
+            let _ = vein_ecs.streaming_tick_lod_system(mut ecs, mut world, config)
+            if i != 2u64 {
+                assert !stream.sync(world, i)
+                for ch in world.chunks.values_view() { assert stream.bake(ch.cx, ch.cz, page) }
+            }
+            assert stream.sync(world, i)
+            let reads = stream.reads
+            assert stream.sync(world, i)
+            assert stream.reads == reads
+            assert stream.pages.len() == world.chunks.len()
+            assert reads == stream.releases + stream.pages.len()
+            if i > 0u64 { assert stream.releases > 0u64 }
+            for p in stream.pages.values_view() {
+                assert p.boxes[0].hi.y == 7.0f32
+                assert p.boxes[0].slot == 4u32
+            }
+        }
+    }
+}

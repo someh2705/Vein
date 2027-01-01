@@ -1,0 +1,119 @@
+namespace vein_app
+
+/// Static geometry in world space. Material slots belong to the scene author.
+@derive(Copy)
+pub struct SceneBox {
+    pub lo: vein_math.Vec3,
+    pub hi: vein_math.Vec3,
+    pub slot: u32,
+}
+
+pub struct ScenePage {
+    pub boxes: Vec<SceneBox>,
+}
+
+priv fn put_word(mut buf: Vec<u8>, word: u32) {
+    for i in 0u32..4u32 { buf.push(((word >> (8u32 * i)) & 255u32).to_u8()) }
+}
+
+priv fn word_at(buf: [u8], offset: u64) -> u32 {
+    let value = 0u32
+    for i in 0u32..4u32 {
+        value = value | (buf[offset + i.to_u64()].to_u32() << (8u32 * i))
+    }
+    value
+}
+
+priv fn point_at(buf: [u8], offset: u64) -> vein_math.Vec3 {
+    vein_math.vec3(std.f32.from_bits(word_at(buf, offset)),
+        std.f32.from_bits(word_at(buf, offset + 4u64)),
+        std.f32.from_bits(word_at(buf, offset + 8u64)))
+}
+
+priv fn valid_extent(a: f32, b: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && a < b
+}
+
+/// VSP1, little endian. Bind a page to its spatial key to catch swapped files.
+pub fn ScenePage.encode(page: ScenePage, key: u64) -> Vec<u8> {
+    let buf = Vec.new<u8>()
+    put_word(mut buf, 0x31505356u32)
+    put_word(mut buf, (key & 0xffffffffu64).to_u32())
+    put_word(mut buf, (key >> 32u64).to_u32())
+    put_word(mut buf, page.boxes.len().to_u32())
+    for b in page.boxes.view_of() {
+        put_word(mut buf, b.slot)
+        put_word(mut buf, b.lo.x.to_bits())
+        put_word(mut buf, b.lo.y.to_bits())
+        put_word(mut buf, b.lo.z.to_bits())
+        put_word(mut buf, b.hi.x.to_bits())
+        put_word(mut buf, b.hi.y.to_bits())
+        put_word(mut buf, b.hi.z.to_bits())
+    }
+    buf
+}
+
+pub fn ScenePage.decode(buf: [u8], key: u64) -> Option<ScenePage> {
+    if buf.len() < 16u64 || word_at(buf, 0u64) != 0x31505356u32 { return .None }
+    let id = word_at(buf, 4u64).to_u64() | (word_at(buf, 8u64).to_u64() << 32u64)
+    let n = word_at(buf, 12u64).to_u64()
+    if id != key || n > 65536u64 || buf.len() != 16u64 + 28u64 * n { return .None }
+    let boxes = Vec.new<SceneBox>()
+    for i in 0u64..n {
+        let off = 16u64 + i * 28u64
+        let lo = point_at(buf, off + 4u64)
+        let hi = point_at(buf, off + 16u64)
+        if !valid_extent(lo.x, hi.x) || !valid_extent(lo.y, hi.y) || !valid_extent(lo.z, hi.z) { return .None }
+        boxes.push(SceneBox { lo, hi, slot: word_at(buf, off) })
+    }
+    .Some(ScenePage { boxes })
+}
+
+/// The spatial streaming system owns chunk lifetime. Pages share its entity IDs.
+pub struct SceneStream {
+    pub prefix: str,
+    pub pages: vein_ecs.ComponentColumn<ScenePage>,
+    pub reads: u64,
+    pub releases: u64,
+}
+
+pub fn SceneStream.new(move prefix: str) -> SceneStream {
+    SceneStream { prefix, pages: vein_ecs.ComponentColumn.new<ScenePage>(), reads: 0u64, releases: 0u64 }
+}
+
+pub fn SceneStream.path(s: SceneStream, cx: i32, cz: i32) -> str {
+    "${s.prefix}_${cx}_${cz}.vsp"
+}
+
+pub fn SceneStream.bake(s: SceneStream, cx: i32, cz: i32, page: ScenePage) -> bool needs { std.sys.Fs } {
+    let buf = page.encode(vein_ecs.pack_chunk_key(cx, cz))
+    if ScenePage.decode(buf.view_of(), vein_ecs.pack_chunk_key(cx, cz)) is .None { return false }
+    try { std.sys.Fs.write_atomic(s.path(cx, cz), buf.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn SceneStream.sync(mut s: SceneStream, world: vein_ecs.StreamingWorld, tick: u64) -> bool needs { std.sys.Fs } {
+    let i = s.pages.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let e = s.pages.entities_view()[i]
+        if !world.chunks.contains(e) {
+            let _ = s.pages.remove(e)
+            s.releases = s.releases + 1u64
+        }
+    }
+    let chunks = world.chunks.values_view()
+    for j in 0u64..chunks.len() {
+        let e = world.chunks.entities_view()[j]
+        if s.pages.contains(e) { continue }
+        let ch = chunks[j]
+        let path = s.path(ch.cx, ch.cz)
+        let page = try {
+            let bytes = std.sys.Fs.read_regular_bounded(path, 1835024u64)?
+            ScenePage.decode(bytes.view_of(), vein_ecs.pack_chunk_key(ch.cx, ch.cz))
+        } catch { std.sys.IoError { .. } => .None }
+        let .Some(p) = move page else { return false }
+        s.pages.insert(e, move p, tick)
+        s.reads = s.reads + 1u64
+    }
+    true
+}
