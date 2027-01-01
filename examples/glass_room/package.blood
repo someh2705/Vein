@@ -1,13 +1,14 @@
-/// glass_room: Clean ECS-driven raw unbiased QMC + All-Light NEE ray-traced glass room showcase.
+/// glass_room: Raw unbiased 128 SPP R2 QMC + All-Light NEE path tracer (`App` + `Plugin` + typed `Access`).
 Package {
     name: "glass_room"
-    version: "4.11.0"
+    version: "4.18.0"
     src: "."
     entry: "glass_room.main"
     caps: [.Clock, .Fs, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vein_math" }
         Dep { name: "vein_ecs" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "vein_render" }
         Dep { name: "vein_render3d" }
     ]

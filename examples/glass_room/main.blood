@@ -3,13 +3,7 @@ namespace glass_room
 /// Default output path for the raw unfiltered Glass Room P6 PPM image.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_glass_room.ppm"
 
-/// ECS access-set component bits for the Glass Room pipeline schedule.
-pub const COMP_SCENE: u32 = 0u32
-pub const COMP_FRAME: u32 = 1u32
-pub const COMP_METRICS: u32 = 2u32
-
 /// Declarative render preset (`Copy`, zero denoiser — 100% raw unbiased path tracing).
-/// Real SoA ECS components live inside `vein_render3d.RtSceneWorld` (`RtSphereComp`, `RtBoxComp`, `RtAreaLightComp`).
 @derive(Copy, Show)
 pub struct RenderPreset {
     pub seed: u64,
@@ -23,45 +17,26 @@ pub struct RenderPreset {
     pub firefly_clamp: f32,
 }
 
-/// Returns the flagship `v4.11.0` raw QMC render preset (`640x360 @ 128 SPP`, 100% unfiltered).
+// Local Resource keys satisfy Blood's orphan rule for foreign engine types.
+@derive(Copy, Show)
+pub struct SceneRes {}
+impl vein_ecs.Resource for SceneRes { fn type_key() -> str { "glass_room::SceneRes" } }
+@derive(Copy, Show)
+pub struct FrameRes {}
+impl vein_ecs.Resource for FrameRes { fn type_key() -> str { "glass_room::FrameRes" } }
+impl vein_ecs.Resource for RenderPreset { fn type_key() -> str { "glass_room::RenderPreset" } }
+impl vein_ecs.Resource for ChamberDims { fn type_key() -> str { "glass_room::ChamberDims" } }
+
+/// Returns the flagship `v4.18.0` raw QMC render preset (`640x360 @ 128 SPP`, 100% unfiltered).
 pub fn flagship_preset() -> RenderPreset {
     RenderPreset {
-        seed: 2026_0411u64,
-        width: 640u32,
-        height: 360u32,
-        spp: 128u32,
-        max_depth: 12u32,
-        rr_start_depth: 6u32,
-        worker_count: 0u32,
-        exposure: 0.88f32,
-        firefly_clamp: 12.0f32,
+        seed: 2026_0411u64, width: 640u32, height: 360u32, spp: 128u32,
+        max_depth: 12u32, rr_start_depth: 6u32, worker_count: 0u32,
+        exposure: 0.88f32, firefly_clamp: 12.0f32,
     }
 }
 
-/// Pipeline result holding the rendered raw `RtImage`, metrics report, and PPM byte count.
-pub struct GlassRoomOutput {
-    pub image: vein_render3d.RtImage,
-    pub trace_ns: u64,
-    pub eff_workers: u32,
-    pub ppm_bytes: u64,
-    pub report: str,
-}
-
-/// Builds the 3-stage `vein_ecs.Schedule` and compiles its flat CSR `ParallelStagePlan`.
-pub fn build_pipeline_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.Update)
-    let b_scene = vein_ecs.AccessSet.bit(COMP_SCENE)
-    let b_frame = vein_ecs.AccessSet.bit(COMP_FRAME)
-    let b_metrics = vein_ecs.AccessSet.bit(COMP_METRICS)
-    let s_build = sched.add_system("build_chamber_system", vein_ecs.AccessSet.write(b_scene))
-    let s_render = sched.add_system("render_frame_system", vein_ecs.AccessSet.read_write(b_scene, b_frame))
-    let s_write = sched.add_system("write_ppm_system", vein_ecs.AccessSet.read_write(b_frame, b_metrics))
-    sched.before(s_build, s_render)
-    sched.before(s_render, s_write)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_build, s_render, s_write)
-}
-
-/// System 1: compiles the Glass Room `RtSceneWorld` (SoA spheres/boxes/area lights) into `RtBvh`.
+// Named Systems declare only the exact Resources they read or produce.
 pub fn build_chamber_system(preset: RenderPreset, dims: ChamberDims) -> vein_render3d.CompiledRtScene {
     let world = vein_render3d.RtSceneWorld.new()
     let palette = add_studio_materials(mut world)
@@ -72,11 +47,9 @@ pub fn build_chamber_system(preset: RenderPreset, dims: ChamberDims) -> vein_ren
         preset.width.to_f32(),
         preset.height.to_f32(),
     )
-    let cam = vein_render3d.Camera3D { fov_y_rad: 0.837758f32, ..base_cam }
-    world.compile(cam)
+    world.compile(vein_render3d.Camera3D { fov_y_rad: 0.837758f32, ..base_cam })
 }
 
-/// System 2: renders the raw unbiased R2 QMC + All-Light depth-0 NEE frame across OS threads.
 pub fn render_frame_system(
     scene: vein_render3d.CompiledRtScene,
     preset: RenderPreset,
@@ -91,20 +64,13 @@ pub fn render_frame_system(
     let workers = vein_render3d.rt_effective_workers(preset.worker_count)
     let t0 = std.sys.Clock.now()
     let img = vein_render3d.render_path_traced_qmc_nee_parallel(
-        scene.bvh,
-        scene.materials.view_of(),
-        scene.lights.view_of(),
-        scene.camera,
-        cfg,
-        preset.firefly_clamp,
-        preset.worker_count,
+        scene.bvh, scene.materials.view_of(), scene.lights.view_of(),
+        scene.camera, cfg, preset.firefly_clamp, preset.worker_count,
     )
     let t1 = std.sys.Clock.now()
-    let ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
-    (img, ns, workers)
+    (img, if t1 >= t0 { t1 - t0 } else { 0u64 }, workers)
 }
 
-/// System 3: encodes the raw P6 PPM frame, optionally writes it to disk, and formats metrics.
 pub fn write_ppm_system(
     scene: vein_render3d.CompiledRtScene,
     img: vein_render3d.RtImage,
@@ -116,53 +82,54 @@ pub fn write_ppm_system(
 ) -> (u64, str) needs { std.sys.Fs } {
     let ppm = vein_render3d.encode_ppm_p6_image(img)
     let ok = if write_output {
-        try {
-            std.sys.Fs.write_atomic(path, ppm.view_of())?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
+        try { std.sys.Fs.write_atomic(path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
     } else {
         true
     }
     let report = fmt_report(
-        img.width,
-        img.height,
-        img.stats.spp,
-        preset.max_depth,
-        workers,
-        scene.bvh.prim_count(),
-        scene.bvh.node_count(),
-        scene.lights.len(),
-        img.stats.primary_rays,
-        img.stats.bounce_rays,
-        trace_ns,
-        ppm.len(),
-        path,
+        img.width, img.height, img.stats.spp, preset.max_depth, workers,
+        scene.bvh.prim_count(), scene.bvh.node_count(), scene.lights.len(),
+        img.stats.primary_rays, img.stats.bounce_rays, trace_ns, ppm.len(), path,
     )
-    let final_report = if ok { report } else { "${report}WARNING: failed to write PPM output file\n" }
-    (ppm.len(), final_report)
+    (ppm.len(), if ok { report } else { "${report}WARNING: failed to write PPM output file\n" })
 }
 
-/// Runs the 3-stage ECS-scheduled Glass Room pipeline via `ParallelStagePlan`.
-///
-/// Dispatches the 3 sequential owned-state stages directly over `plan.stage_systems(...)`
-/// to avoid `std.sync.Mutex` wrapping around the compiled BVH and framebuffer while
-/// `render_frame_system` uses full multi-core `std.tasks` parallelism inside the stage.
-pub fn run_glass_room_ecs(
+/// Plugin registering the Glass Room one-shot schedule manifest and ordering edges on `App`.
+@derive(Copy, Show)
+pub struct GlassRoomPlugin {}
+
+impl vein_app.Plugin for GlassRoomPlugin {
+    fn name(_p: GlassRoomPlugin) -> str { "GlassRoomPlugin" }
+    fn build(_p: GlassRoomPlugin, mut app: vein_app.App) {
+        let _ = app.register_system(.Startup, "build_chamber", vein_ecs.Access.new()
+            .res<RenderPreset>()
+            .res<ChamberDims>()
+            .res_mut<SceneRes>())
+        let _ = app.register_system(.Update, "render_frame", vein_ecs.Access.new()
+            .res<SceneRes>()
+            .res<RenderPreset>()
+            .res_mut<FrameRes>())
+        let _ = app.register_system(.PostUpdate, "write_ppm", vein_ecs.Access.new()
+            .res<SceneRes>()
+            .res<FrameRes>()
+            .res<RenderPreset>())
+    }
+}
+
+pub struct GlassRoomOutput {
+    pub image: vein_render3d.RtImage,
+    pub trace_ns: u64,
+    pub eff_workers: u32,
+    pub ppm_bytes: u64,
+    pub report: str,
+}
+
+/// Runs the one-shot Glass Room pipeline via `App.with_plugin(HeadlessPlugin.once()).run_stages(...)`.
+pub fn run_glass_room_app(
     preset: RenderPreset,
     write_output: bool,
     output_path: str,
-) -> Option<GlassRoomOutput> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
-    let plan_opt: Option<(vein_ecs.ParallelStagePlan, u64, u64, u64)> = try {
-        .Some(build_pipeline_plan()?)
-    } catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => .None,
-    }
-    let (plan, s_build, s_render, s_write) = match plan_opt {
-        .Some(p) => p,
-        .None => return .None,
-    }
+) -> Option<GlassRoomOutput> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { vein_ecs.ScheduleError } {
     let dims = ChamberDims.flagship()
     let scene_opt: Option<vein_render3d.CompiledRtScene> = .None
     let img_opt: Option<vein_render3d.RtImage> = .None
@@ -171,14 +138,14 @@ pub fn run_glass_room_ecs(
     let ppm_bytes = 0u64
     let report = ""
 
-    for stage_idx in 0u64..plan.stage_count() {
-        let sys_ids = plan.stage_systems(stage_idx)
-        for k in 0u64..sys_ids.len() {
-            let sid = sys_ids[k]
-            if sid == s_build {
-                scene_opt = .Some(build_chamber_system(preset, dims))
-            } else if sid == s_render {
-                match scene_opt {
+    let _ = vein_app.App.new()
+        .with_plugin(vein_app.DefaultPlugins {})
+        .with_plugin(vein_app.HeadlessPlugin.once())
+        .with_plugin(GlassRoomPlugin {})
+        .run_stages({ ctx, mut _ctrl =>
+            match ctx.label {
+                .Startup => scene_opt = .Some(build_chamber_system(preset, dims)),
+                .Update => match scene_opt {
                     .Some(sc) => {
                         let (img, ns, w) = render_frame_system(sc, preset)
                         img_opt = .Some(move img)
@@ -186,36 +153,40 @@ pub fn run_glass_room_ecs(
                         eff_workers = w
                     },
                     .None => {},
-                }
-            } else if sid == s_write {
-                match (scene_opt, img_opt) {
+                },
+                .PostUpdate => match (scene_opt, img_opt) {
                     (.Some(sc), .Some(img)) => {
                         let (bytes, rep) = write_ppm_system(sc, img, preset, trace_ns, eff_workers, write_output, output_path)
                         ppm_bytes = bytes
                         report = rep
                     },
                     _ => {},
-                }
+                },
+                _ => {},
             }
-        }
-    }
+        })?
+
     match img_opt {
         .Some(image) => .Some(GlassRoomOutput { image: move image, trace_ns, eff_workers, ppm_bytes, report }),
         .None => .None,
     }
 }
 
-/// Entry point: runs the clean ECS-scheduled raw QMC + All-Light NEE Glass Room showcase.
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        if run_glass_room_ecs(flagship_preset(), true, OUTPUT_PPM_PATH) is .Some(out) {
+        let res = try {
+            run_glass_room_app(flagship_preset(), true, OUTPUT_PPM_PATH)?
+        } catch {
+            vein_ecs.ScheduleError.CycleDetected { .. }
+            | vein_ecs.ScheduleError.UnknownSystem { .. }
+            | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => {
+                std.sys.Stdio.eprintln("ERROR: invalid glass_room schedule")
+                return
+            },
+        }
+        if res is .Some(out) {
             let buf = std.bytes.of_str(out.report)
-            let _ = try {
-                std.sys.Stdio.write_out(buf.view_of())?
-                true
-            } catch {
-                std.sys.IoError { .. } => false,
-            }
+            let _ = try { std.sys.Stdio.write_out(buf.view_of())?; true } catch { std.sys.IoError { .. } => false }
         }
     }
 }

@@ -3,12 +3,21 @@ namespace ocean_balls
 /// Default output path for the raw sunlit ocean P6 PPM frame.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_ocean_balls.ppm"
 
-/// ECS access-set component bits for the Ocean simulation & render schedule.
-pub const COMP_PHYSICS: u32 = 0u32
-pub const COMP_BROADPHASE_BENCH: u32 = 1u32
-pub const COMP_FRAME: u32 = 2u32
+// Local Resource keys satisfy Blood's orphan rule for foreign engine types.
+@derive(Copy, Show)
+pub struct BuoyancyWorldRes {}
+impl vein_ecs.Resource for BuoyancyWorldRes { fn type_key() -> str { "ocean_balls::BuoyancyWorldRes" } }
+@derive(Copy, Show)
+pub struct BuoyancyCfgRes {}
+impl vein_ecs.Resource for BuoyancyCfgRes { fn type_key() -> str { "ocean_balls::BuoyancyCfgRes" } }
+@derive(Copy, Show)
+pub struct WaveFieldRes {}
+impl vein_ecs.Resource for WaveFieldRes { fn type_key() -> str { "ocean_balls::WaveFieldRes" } }
+impl vein_ecs.Resource for OceanSimSpec { fn type_key() -> str { "ocean_balls::OceanSimSpec" } }
+impl vein_ecs.Resource for OceanRenderSpec { fn type_key() -> str { "ocean_balls::OceanRenderSpec" } }
+impl vein_ecs.Resource for BroadphaseComparison { fn type_key() -> str { "ocean_balls::BroadphaseComparison" } }
 
-/// Complete data-driven preset for the flagship `v4.11.0` Ocean showcase.
+/// Complete data-driven preset for the flagship `v4.18.0` Ocean showcase.
 pub struct OceanDemoSpec {
     pub sim: OceanSimSpec,
     pub render: OceanRenderSpec,
@@ -17,59 +26,111 @@ pub struct OceanDemoSpec {
     pub output_ppm_path: str,
 }
 
-/// Returns the default flagship preset (`4,096` balls, `180` ticks, `640x360 @ 8 SPP` full mode).
 pub fn OceanDemoSpec.flagship() -> OceanDemoSpec {
     OceanDemoSpec.flagship_with(
         OceanSimSpec {
-            seed: 2026_0450u64,
-            ball_count: 4096u64,
-            ticks: 180u32,
-            substeps: 2u32,
-            workers: 0u32,
-            broadphase_bench_iters: 8u32,
-            dt: 1.0f32 / 60.0f32,
-            arena_half_extent: 34.0f32,
-            seabed_y: -8.0f32,
-            min_radius: 0.24f32,
-            max_radius: 0.54f32,
-            cell_size: 1.25f32,
+            seed: 2026_0450u64, ball_count: 4096u64, ticks: 180u32, substeps: 2u32, workers: 0u32,
+            broadphase_bench_iters: 8u32, dt: 1.0f32 / 60.0f32, arena_half_extent: 34.0f32,
+            seabed_y: -8.0f32, min_radius: 0.24f32, max_radius: 0.54f32, cell_size: 1.25f32,
         },
         OceanRenderSpec {
-            seed: 2026_0450u64,
-            width: 640u32,
-            height: 360u32,
-            spp: 8u32,
-            workers: 0u32,
-            fast_mode: false,
-            exposure: 0.78f32,
-            max_dist: 240.0f32,
-            seabed_y: -8.0f32,
+            seed: 2026_0450u64, width: 640u32, height: 360u32, spp: 8u32, workers: 0u32,
+            fast_mode: false, exposure: 0.78f32, max_dist: 240.0f32, seabed_y: -8.0f32,
             sun_dir: vein_math.Vec3.new(0.25f32, 0.185f32, -0.950f32).normalize_or_zero(),
             sun_radiance: vein_math.Vec3.new(11.0f32, 9.0f32, 6.4f32),
         },
     )
 }
 
-/// Builds a preset with custom `sim` and `render` specifications.
 pub fn OceanDemoSpec.flagship_with(sim: OceanSimSpec, render: OceanRenderSpec) -> OceanDemoSpec {
-    OceanDemoSpec {
-        sim,
-        render,
-        waves: vein_math.OceanWaveField.sunlit_swell(),
-        materials: build_coastal_palette(),
-        output_ppm_path: OUTPUT_PPM_PATH,
+    OceanDemoSpec { sim, render, waves: vein_math.OceanWaveField.sunlit_swell(), materials: build_coastal_palette(), output_ppm_path: OUTPUT_PPM_PATH }
+}
+
+// Named Systems declare only the exact Resources they read or mutate.
+pub fn ocean_physics_system(
+    mut world: vein_physics3d.BuoyancyWorld3D,
+    waves: vein_math.OceanWaveField,
+    cfg: vein_physics3d.BuoyancyConfig,
+    sim: OceanSimSpec,
+) -> (u64, u64, u64, f32, u32) needs { std.sys.Clock, std.tasks.Tasks } {
+    let subs = if cfg.substeps < 1u32 { 1u32 } else { cfg.substeps }
+    if sim.min_radius < 0.15f32 && subs < 2u32 { subs = 2u32 }
+    let h = sim.dt / subs.to_f32()
+    let wb_ns = 0u64
+    let contacts_ns = 0u64
+    let active = 0u64
+    let peak_g = 0.0f32
+    for _ in 0u32..subs {
+        world.sim_time = world.sim_time + h
+        let t0 = std.sys.Clock.now()
+        let (ag, _) = world.step_buoyancy_stage(waves, h, cfg)
+        let t1 = std.sys.Clock.now()
+        if ag > peak_g { peak_g = ag }
+        if t1 >= t0 { wb_ns = wb_ns + (t1 - t0) }
+        let (ac, _, _) = world.step_contacts_stage(cfg)
+        let t2 = std.sys.Clock.now()
+        active = ac
+        if t2 >= t1 { contacts_ns = contacts_ns + (t2 - t1) }
+    }
+    (wb_ns, contacts_ns, active, peak_g, subs)
+}
+
+pub fn broadphase_bench_system(
+    world: vein_physics3d.BuoyancyWorld3D,
+    sim: OceanSimSpec,
+) -> BroadphaseComparison needs { std.sys.Clock } {
+    benchmark_broadphase(world, sim)
+}
+
+pub fn ocean_render_system(
+    world: vein_physics3d.BuoyancyWorld3D,
+    waves: vein_math.OceanWaveField,
+    materials: [vein_render3d.RtMaterial],
+    render: OceanRenderSpec,
+) -> (vein_render3d.RtImage, u64, u64, u32) needs { std.sys.Clock, std.tasks.Tasks } {
+    let bvh = build_spheres_bvh(world)
+    let nodes = bvh.node_count()
+    let cam = build_ocean_camera(render.width, render.height)
+    let rcfg = to_ocean_render_config(render, world.sim_time)
+    let eff_w = vein_render3d.rt_effective_workers(render.workers)
+    let rgb = Vec.with_capacity<u8>(render.width.to_u64() * render.height.to_u64() * 3u64)
+    let t0 = std.sys.Clock.now()
+    let stats = vein_render3d.render_ocean_rgb24_into(bvh, materials, waves, cam, rcfg, render.fast_mode, render.workers, mut rgb)
+    let t1 = std.sys.Clock.now()
+    let ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
+    (vein_render3d.RtImage { width: render.width, height: render.height, rgb: move rgb, stats }, nodes, ns, eff_w)
+}
+
+/// Plugin registering the Ocean Balls schedule manifest and ordering edges on `App`.
+/// Mutable `SoA`/resource values stay as caller locals passed into `App.run_stages`.
+@derive(Copy, Show)
+pub struct OceanBallsPlugin {}
+
+impl vein_app.Plugin for OceanBallsPlugin {
+    fn name(_p: OceanBallsPlugin) -> str { "OceanBallsPlugin" }
+    fn build(_p: OceanBallsPlugin, mut app: vein_app.App) {
+        let _ = app.register_system(.FixedUpdate, "ocean_physics", vein_ecs.Access.new()
+            .res_mut<BuoyancyWorldRes>()
+            .res<WaveFieldRes>()
+            .res<BuoyancyCfgRes>()
+            .res<OceanSimSpec>())
+        let s_bench = app.register_system(.PostUpdate, "broadphase_bench", vein_ecs.Access.new()
+            .res<BuoyancyWorldRes>()
+            .res<OceanSimSpec>()
+            .res_mut<BroadphaseComparison>())
+        let s_ren = app.register_system(.PostUpdate, "ocean_render", vein_ecs.Access.new()
+            .res<BuoyancyWorldRes>()
+            .res<WaveFieldRes>()
+            .res<OceanRenderSpec>())
+        app.order_before(.PostUpdate, s_bench, s_ren)
     }
 }
 
-/// ECS simulation state carried cleanly across the 3-stage pipeline.
-/// Real SoA components (`BuoyantBodyHot`, `BuoyantBodyCold`) live inside `BuoyancyWorld3D`.
-pub struct OceanEcsState {
+pub struct OceanOutput {
+    pub world: vein_physics3d.BuoyancyWorld3D,
+    pub waves: vein_math.OceanWaveField,
     pub sim: OceanSimSpec,
     pub render: OceanRenderSpec,
-    pub waves: vein_math.OceanWaveField,
-    pub cfg: vein_physics3d.BuoyancyConfig,
-    pub world: vein_physics3d.BuoyancyWorld3D,
-    pub materials: Vec<vein_render3d.RtMaterial>,
     pub effective_substeps: u32,
     pub wb_ns: u64,
     pub contacts_ns: u64,
@@ -80,165 +141,85 @@ pub struct OceanEcsState {
     pub bvh_nodes: u64,
     pub render_ns: u64,
     pub eff_workers: u32,
-    pub schedule_err: str,
 }
 
-/// Builds the 3-stage `vein_ecs.Schedule` and compiles its flat CSR `ParallelStagePlan`.
-pub fn build_ocean_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.Update)
-    let b_phys = vein_ecs.AccessSet.bit(COMP_PHYSICS)
-    let b_bench = vein_ecs.AccessSet.bit(COMP_BROADPHASE_BENCH)
-    let b_frame = vein_ecs.AccessSet.bit(COMP_FRAME)
-    let s_phys = sched.add_system("ocean_physics_system", vein_ecs.AccessSet.write(b_phys))
-    let s_bench = sched.add_system("broadphase_bench_system", vein_ecs.AccessSet.read_write(b_phys, b_bench))
-    let s_ren = sched.add_system("ocean_render_system", vein_ecs.AccessSet.read_write(b_bench, b_frame))
-    sched.before(s_phys, s_bench)
-    sched.before(s_bench, s_ren)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_phys, s_bench, s_ren)
-}
-
-/// System 1: advances Gerstner wave sampling, Archimedes buoyancy, added mass, drag,
-/// `XzCsrGrid` broadphase, and deterministic sphere-sphere contact resolution.
-pub fn ocean_physics_system(mut st: OceanEcsState) needs { std.sys.Clock, std.tasks.Tasks } {
-    let subs = if st.cfg.substeps < 1u32 { 1u32 } else { st.cfg.substeps }
-    if st.sim.min_radius < 0.15f32 && subs < 2u32 { subs = 2u32 }
-    st.effective_substeps = subs
-    let h = st.sim.dt / subs.to_f32()
-    for _ in 0u32..st.sim.ticks {
-        for _ in 0u32..subs {
-            st.world.sim_time = st.world.sim_time + h
-            let t0 = std.sys.Clock.now()
-            let (ag, _) = st.world.step_buoyancy_stage(st.waves, h, st.cfg)
-            let t1 = std.sys.Clock.now()
-            if ag > st.peak_accel_g { st.peak_accel_g = ag }
-            if t1 >= t0 { st.wb_ns = st.wb_ns + (t1 - t0) }
-            let tc0 = std.sys.Clock.now()
-            let (ac, _, _) = st.world.step_contacts_stage(st.cfg)
-            let tc1 = std.sys.Clock.now()
-            st.active_contacts = ac
-            if tc1 >= tc0 { st.contacts_ns = st.contacts_ns + (tc1 - tc0) }
-        }
-    }
-}
-
-/// System 2: runs the head-to-head `XzCsrGrid` vs cold `Bvh3D` parity benchmark.
-pub fn broadphase_bench_system(mut st: OceanEcsState) needs { std.sys.Clock } {
-    st.bp_cmp = .Some(benchmark_broadphase(st.world, st.sim))
-}
-
-/// System 3: builds `RtBvh` over all simulated spheres and renders the sunlit ocean frame.
-pub fn ocean_render_system(mut st: OceanEcsState) needs { std.sys.Clock, std.tasks.Tasks } {
-    let bvh = build_spheres_bvh(st.world)
-    let nodes = bvh.node_count()
-    let cam = build_ocean_camera(st.render.width, st.render.height)
-    let rcfg = to_ocean_render_config(st.render, st.world.sim_time)
-    st.eff_workers = vein_render3d.rt_effective_workers(st.render.workers)
-    let rgb = Vec.with_capacity<u8>(st.render.width.to_u64() * st.render.height.to_u64() * 3u64)
-    let t0 = std.sys.Clock.now()
-    let stats = vein_render3d.render_ocean_rgb24_into(
-        bvh,
-        st.materials.view_of(),
-        st.waves,
-        cam,
-        rcfg,
-        st.render.fast_mode,
-        st.render.workers,
-        mut rgb,
-    )
-    let t1 = std.sys.Clock.now()
-    st.render_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
-    st.bvh_nodes = nodes
-    st.image = .Some(vein_render3d.RtImage { width: st.render.width, height: st.render.height, rgb: move rgb, stats })
-}
-
-/// Executes the 3-stage ECS-scheduled ocean physics, broadphase benchmark, and render pipeline.
-///
-/// Dispatches sequential owned-state stages directly over `plan.stage_systems(...)` to avoid
-/// `std.sync.Mutex` wrapping around `BuoyancyWorld3D` and the framebuffer while buoyancy and
-/// rendering execute across all OS cores via `std.tasks`.
-pub fn run_ocean_ecs(move spec: OceanDemoSpec) -> OceanEcsState needs { std.sys.Clock, std.tasks.Tasks } {
+/// Runs the Ocean simulation via `App.with_plugin(...).run_stages(...)`.
+pub fn run_ocean_app(
+    move spec: OceanDemoSpec,
+) -> OceanOutput needs { std.sys.Clock, std.tasks.Tasks } fails { vein_ecs.ScheduleError } {
     let world = spawn_ocean_bodies(spec.sim, spec.waves)
-    let init = OceanEcsState {
-        sim: spec.sim,
-        render: spec.render,
-        waves: spec.waves,
-        cfg: to_buoyancy_config(spec.sim),
-        world,
-        materials: spec.materials,
-        effective_substeps: if spec.sim.substeps < 1u32 { 1u32 } else { spec.sim.substeps },
-        wb_ns: 0u64,
-        contacts_ns: 0u64,
-        active_contacts: 0u64,
-        peak_accel_g: 0.0f32,
-        bp_cmp: .None,
-        image: .None,
-        bvh_nodes: 0u64,
-        render_ns: 0u64,
-        eff_workers: 1u32,
-        schedule_err: "",
-    }
-    let plan_opt: Option<(vein_ecs.ParallelStagePlan, u64, u64, u64)> = try {
-        .Some(build_ocean_plan()?)
-    } catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => .None,
-    }
-    let (plan, s_phys, s_bench, s_ren) = match plan_opt {
-        .Some(p) => p,
-        .None => {
-            init.schedule_err = "ERROR: failed to compile ocean ECS schedule\n"
-            return init
-        },
-    }
-    let st = init
-    for stage_idx in 0u64..plan.stage_count() {
-        let sys_ids = plan.stage_systems(stage_idx)
-        for k in 0u64..sys_ids.len() {
-            let sid = sys_ids[k]
-            if sid == s_phys {
-                ocean_physics_system(mut st)
-            } else if sid == s_bench {
-                broadphase_bench_system(mut st)
-            } else if sid == s_ren {
-                ocean_render_system(mut st)
+    let cfg = to_buoyancy_config(spec.sim)
+    let wb_ns = 0u64
+    let contacts_ns = 0u64
+    let active_contacts = 0u64
+    let peak_accel_g = 0.0f32
+    let eff_substeps = if cfg.substeps < 1u32 { 1u32 } else { cfg.substeps }
+    let bp_cmp: Option<BroadphaseComparison> = .None
+    let image: Option<vein_render3d.RtImage> = .None
+    let bvh_nodes = 0u64
+    let render_ns = 0u64
+    let eff_workers = 1u32
+
+    let _ = vein_app.App.new()
+        .with_plugin(vein_app.DefaultPlugins {})
+        .with_plugin(vein_app.HeadlessPlugin.new(spec.sim.ticks.to_u64(), 60u32))
+        .with_plugin(OceanBallsPlugin {})
+        .run_stages({ ctx, mut _ctrl =>
+            match ctx.label {
+                .FixedUpdate => {
+                    let (dw, dc, ac, ag, es) = ocean_physics_system(mut world, spec.waves, cfg, spec.sim)
+                    wb_ns = wb_ns + dw
+                    contacts_ns = contacts_ns + dc
+                    active_contacts = ac
+                    if ag > peak_accel_g { peak_accel_g = ag }
+                    eff_substeps = es
+                },
+                .PostUpdate => {
+                    if ctx.is_last_tick {
+                        bp_cmp = .Some(broadphase_bench_system(world, spec.sim))
+                        let (img, nodes, rns, ew) = ocean_render_system(world, spec.waves, spec.materials.view_of(), spec.render)
+                        image = .Some(move img)
+                        bvh_nodes = nodes
+                        render_ns = rns
+                        eff_workers = ew
+                    }
+                },
+                _ => {},
             }
-        }
+        })?
+
+    OceanOutput {
+        world: move world, waves: spec.waves, sim: spec.sim, render: spec.render,
+        effective_substeps: eff_substeps, wb_ns, contacts_ns, active_contacts,
+        peak_accel_g, bp_cmp, image, bvh_nodes, render_ns, eff_workers,
     }
-    st
 }
 
-/// Entry point: runs the ECS flagship showcase, writes `/tmp/vein_ocean_balls.ppm`, and reports metrics.
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
-        let spec = OceanDemoSpec.flagship()
-        let out_path = OUTPUT_PPM_PATH
-        let st = run_ocean_ecs(move spec)
-        if st.schedule_err.len() > 0u64 {
-            std.sys.Stdio.eprintln(st.schedule_err)
-            return
-        }
-        let img = match st.image { .Some(v) => v, .None => return }
-        let bp = match st.bp_cmp { .Some(v) => v, .None => return }
-        let ppm = vein_render3d.encode_ppm_p6_image(img)
-        let _ = try {
-            std.sys.Fs.write_atomic(out_path, ppm.view_of())?
-            true
+        let out = try {
+            run_ocean_app(OceanDemoSpec.flagship())?
         } catch {
-            std.sys.IoError { .. } => false,
+            vein_ecs.ScheduleError.CycleDetected { .. }
+            | vein_ecs.ScheduleError.UnknownSystem { .. }
+            | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => {
+                std.sys.Stdio.eprintln("ERROR: invalid ocean_balls schedule")
+                return
+            },
         }
-        let mat_stats = summarize_materials(st.world, st.waves)
+        let img = match out.image { .Some(v) => v, .None => return }
+        let bp = match out.bp_cmp { .Some(v) => v, .None => return }
+        let ppm = vein_render3d.encode_ppm_p6_image(img)
+        let _ = try { std.sys.Fs.write_atomic(OUTPUT_PPM_PATH, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        let mat_stats = summarize_materials(out.world, out.waves)
         let rep = fmt_ocean_report(
-            st.world.body_count(), st.sim.ticks, st.effective_substeps, st.world.sim_time, st.waves.wave_count,
-            st.eff_workers, st.wb_ns, st.contacts_ns, st.active_contacts, st.peak_accel_g,
-            bp, mat_stats.view_of(), img.width, img.height, img.stats.spp, st.render.fast_mode,
-            st.world.body_count(), st.bvh_nodes, img.stats.primary_rays, img.stats.bounce_rays,
-            st.render_ns, ppm.len(), out_path,
+            out.world.body_count(), out.sim.ticks, out.effective_substeps, out.world.sim_time,
+            out.waves.wave_count, out.eff_workers, out.wb_ns, out.contacts_ns, out.active_contacts,
+            out.peak_accel_g, bp, mat_stats.view_of(), img.width, img.height, img.stats.spp,
+            out.render.fast_mode, out.world.body_count(), out.bvh_nodes, img.stats.primary_rays,
+            img.stats.bounce_rays, out.render_ns, ppm.len(), OUTPUT_PPM_PATH,
         )
         let rep_buf = std.bytes.of_str(rep)
-        let _ = try {
-            std.sys.Stdio.write_out(rep_buf.view_of())?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
+        let _ = try { std.sys.Stdio.write_out(rep_buf.view_of())?; true } catch { std.sys.IoError { .. } => false }
     }
 }

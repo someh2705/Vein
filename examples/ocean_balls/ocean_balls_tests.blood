@@ -16,46 +16,28 @@ priv fn ob_bytes_starts_with(buf: [u8], prefix: str) -> bool {
     true
 }
 
-test "ocean_balls ECS pipeline separates floating vs sunken materials with exact broadphase parity" {
+test "ocean_balls App plugin separates floating vs sunken materials with exact broadphase parity" {
     provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
         let base = OceanDemoSpec.flagship()
         let sim = OceanSimSpec {
-            seed: 99u64,
-            ball_count: 20u64,
-            ticks: 60u32,
-            substeps: 1u32,
-            workers: 2u32,
-            broadphase_bench_iters: 1u32,
-            dt: 1.0f32 / 30.0f32,
-            arena_half_extent: 12.0f32,
-            seabed_y: -8.0f32,
-            min_radius: 0.30f32,
-            max_radius: 0.45f32,
-            cell_size: 1.2f32,
+            seed: 99u64, ball_count: 20u64, ticks: 60u32, substeps: 1u32, workers: 2u32,
+            broadphase_bench_iters: 1u32, dt: 1.0f32 / 30.0f32, arena_half_extent: 12.0f32,
+            seabed_y: -8.0f32, min_radius: 0.30f32, max_radius: 0.45f32, cell_size: 1.2f32,
         }
         let render = OceanRenderSpec {
-            seed: 99u64,
-            width: 16u32,
-            height: 9u32,
-            spp: 1u32,
-            workers: 2u32,
-            fast_mode: true,
-            exposure: base.render.exposure,
-            max_dist: base.render.max_dist,
-            seabed_y: base.render.seabed_y,
-            sun_dir: base.render.sun_dir,
-            sun_radiance: base.render.sun_radiance,
+            seed: 99u64, width: 16u32, height: 9u32, spp: 1u32, workers: 2u32, fast_mode: true,
+            exposure: base.render.exposure, max_dist: base.render.max_dist,
+            seabed_y: base.render.seabed_y, sun_dir: base.render.sun_dir, sun_radiance: base.render.sun_radiance,
         }
-        let spec = OceanDemoSpec.flagship_with(sim, render)
-        let st = run_ocean_ecs(move spec)
-        let bp = match st.bp_cmp { .Some(v) => v, .None => { assert false; return } }
-        let img = match st.image { .Some(v) => v, .None => { assert false; return } }
+        let out = run_ocean_app(OceanDemoSpec.flagship_with(sim, render))?
+        let bp = match out.bp_cmp { .Some(v) => v, .None => { assert false; return } }
+        let img = match out.image { .Some(v) => v, .None => { assert false; return } }
 
-        assert st.world.body_count() == 20u64
+        assert out.world.body_count() == 20u64
         assert bp.parity_exact
-        assert std.f32.is_finite(st.peak_accel_g) && st.peak_accel_g > 0.0f32
+        assert std.f32.is_finite(out.peak_accel_g) && out.peak_accel_g > 0.0f32
 
-        let stats = summarize_materials(st.world, st.waves)
+        let stats = summarize_materials(out.world, out.waves)
         let ms = stats.view_of()
         assert ms[0].floating == ms[0].total
         assert ms[1].floating == ms[1].total
@@ -67,10 +49,10 @@ test "ocean_balls ECS pipeline separates floating vs sunken materials with exact
         assert ob_bytes_starts_with(p6.view_of(), "P6\n16 9\n255\n")
         assert p6.len() == 12u64 + 16u64 * 9u64 * 3u64
         let rep = fmt_ocean_report(
-            20u64, 60u32, 1u32, st.world.sim_time, st.waves.wave_count, 2u32,
-            st.wb_ns, st.contacts_ns, st.active_contacts, st.peak_accel_g,
-            bp, ms, 16u32, 9u32, 1u32, true, 20u64, st.bvh_nodes,
-            img.stats.primary_rays, img.stats.bounce_rays, st.render_ns, p6.len(), OUTPUT_PPM_PATH,
+            20u64, 60u32, out.effective_substeps, out.world.sim_time, out.waves.wave_count, 2u32,
+            out.wb_ns, out.contacts_ns, out.active_contacts, out.peak_accel_g,
+            bp, ms, 16u32, 9u32, 1u32, true, 20u64, out.bvh_nodes,
+            img.stats.primary_rays, img.stats.bounce_rays, out.render_ns, p6.len(), OUTPUT_PPM_PATH,
         )
         assert ob_starts_with(rep, "=== Vein v4.11.0 Sunlit Ocean & Multi-Material Balls (ECS) ===\n")
     }

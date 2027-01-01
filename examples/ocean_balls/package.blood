@@ -1,13 +1,14 @@
-/// ocean_balls: Clean ECS-driven sunlit ocean & 4,096 multi-material floating/sinking balls showcase.
+/// ocean_balls: 4,096-ball sunlit ocean physics + raytracer (`App` + `Plugin` + typed `Access`).
 Package {
     name: "ocean_balls"
-    version: "4.11.0"
+    version: "4.18.0"
     src: "."
     entry: "ocean_balls.main"
     caps: [.Clock, .Fs, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vein_math" }
         Dep { name: "vein_ecs" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "vein_physics3d" }
         Dep { name: "vein_render3d" }
     ]

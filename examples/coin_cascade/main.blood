@@ -1,233 +1,210 @@
 namespace coin_cascade
 
-// Pure Vein ECS components (`@derive(Copy, std.SoA)`).
+// Local Components (`@derive(Copy, std.SoA)`) & Resources using `"module::TypeName"` keys.
 @derive(Copy, std.SoA, Show)
 pub struct Coin {
     pub kind: u32,
     pub radius: f32,
 }
+impl vein_ecs.Component for Coin { fn type_key() -> str { "coin_cascade::Coin" } }
 
 @derive(Copy, std.SoA, Show)
 pub struct Gear {
     pub gear_idx: u64,
     pub motor_omega: f32,
 }
+impl vein_ecs.Component for Gear { fn type_key() -> str { "coin_cascade::Gear" } }
 
-@derive(Copy, std.SoA, Show)
-pub struct ArmLink {
-    pub body_idx: u64,
-    pub arm_id: u32,
-}
-
-@derive(Copy, std.SoA, Show)
+@derive(Copy, Show)
 pub struct Dispenser {
     pub spawned: u64,
     pub target_total: u64,
     pub rate_per_tick: u64,
 }
+impl vein_ecs.Resource for Dispenser { fn type_key() -> str { "coin_cascade::Dispenser" } }
 
-/// Pure simulation state driven across ECS stages.
-pub struct CascadeState {
-    pub spec: CascadeSpec,
-    pub cfg: vein_physics.RotStepConfig2D,
-    pub world: vein_physics.PhysicsWorld2DRot,
-    pub rng: CascadeRng,
-    pub coins: Coin.SoA,
-    pub gears: Gear.SoA,
-    pub arms: ArmLink.SoA,
-    pub dispenser: Dispenser.SoA,
-    pub render_bufs: CascadeRenderBuffers,
-    pub last_stats: vein_physics.RotStepStats2D,
-    pub physics_ns: u64,
-    pub render_ns: u64,
-    pub render_this_tick: bool,
+// Local resource marker tags satisfy Blood's orphan rule for foreign engine types.
+@derive(Copy, Show)
+pub struct Physics2DRes {}
+impl vein_ecs.Resource for Physics2DRes { fn type_key() -> str { "coin_cascade::Physics2DRes" } }
+
+@derive(Copy, Show)
+pub struct PhysicsStatsRes {}
+impl vein_ecs.Resource for PhysicsStatsRes { fn type_key() -> str { "coin_cascade::PhysicsStatsRes" } }
+
+impl vein_ecs.Resource for CascadeSpec { fn type_key() -> str { "coin_cascade::CascadeSpec" } }
+impl vein_ecs.Resource for CascadeRng { fn type_key() -> str { "coin_cascade::CascadeRng" } }
+impl vein_ecs.Resource for CascadeRenderBuffers { fn type_key() -> str { "coin_cascade::CascadeRenderBuffers" } }
+
+// Named Systems declare only the exact Components and Resources they touch.
+pub fn coin_dispenser_system(
+    mut coins: Coin.SoA,
+    mut disp: Dispenser,
+    mut world: vein_physics.PhysicsWorld2DRot,
+    mut rng: CascadeRng,
+) {
+    if disp.spawned >= disp.target_total { return }
+    let rem = disp.target_total - disp.spawned
+    let batch = if disp.rate_per_tick < rem { disp.rate_per_tick } else { rem }
+    let next = spawn_coin_batch(mut world, mut rng, batch, disp.spawned)
+    let wd = world.disks.view_of()
+    for i in disp.spawned..next {
+        coins.push(Coin { kind: wd.kind[i], radius: wd.radius[i] })
+    }
+    disp.spawned = next
 }
 
-pub fn CascadeState.new(spec: CascadeSpec) -> CascadeState {
-    let world = vein_physics.PhysicsWorld2DRot.new()
-    build_cascade_machine(mut world)
-
-    let gears = Gear.SoA.new()
-    for i in 0u64..world.gear_count() {
-        gears.push(Gear { gear_idx: i, motor_omega: world.gears[i].motor_omega })
-    }
-    let arms = ArmLink.SoA.new()
-    for i in 0u64..world.capsule_count() {
-        arms.push(ArmLink { body_idx: i, arm_id: if i < 3u64 { 0u32 } else { 1u32 } })
-    }
-    let dispenser = Dispenser.SoA.new()
-    dispenser.push(Dispenser { spawned: 0u64, target_total: spec.total_coins, rate_per_tick: spec.coins_per_tick })
-
-    CascadeState {
-        spec, cfg: CascadeSpec.physics_config(), world, rng: CascadeRng { state: spec.seed },
-        coins: Coin.SoA.new(), gears, arms, dispenser,
-        render_bufs: CascadeRenderBuffers.new(spec.total_coins),
-        last_stats: vein_physics.RotStepStats2D {
-            disk_count: 0u64, active_disk_pairs: 0u64, gear_hits: 0u64,
-            capsule_hits: 0u64, segment_hits: 0u64, max_joint_error: 0.0f32, max_speed: 0.0f32,
-        },
-        physics_ns: 0u64, render_ns: 0u64, render_this_tick: false,
-    }
-}
-
-// Explicit named ECS Systems.
-pub fn coin_dispenser_system(mut st: CascadeState) {
-    let dv = st.dispenser.view_of()
-    let spawned = dv.spawned[0u64]
-    let target = dv.target_total[0u64]
-    if spawned >= target { return }
-    let rem = target - spawned
-    let rate = dv.rate_per_tick[0u64]
-    let batch = if rate < rem { rate } else { rem }
-    let next_spawned = spawn_coin_batch(mut st.world, mut st.rng, batch, spawned)
-    let wd = st.world.disks.view_of()
-    for i in spawned..next_spawned {
-        st.coins.push(Coin { kind: wd.kind[i], radius: wd.radius[i] })
-    }
-    let dm = st.dispenser.view_of_mut()
-    dm.spawned[0u64] = next_spawned
-}
-
-pub fn gear_motor_system(mut st: CascadeState) {
-    let gv = st.gears.view_of()
-    let gm = st.world.gears.view_of_mut()
-    for i in 0u64..st.gears.len() {
+pub fn gear_motor_system(gears: Gear.SoA, mut world: vein_physics.PhysicsWorld2DRot) {
+    let gv = gears.view_of()
+    let gm = world.gears.view_of_mut()
+    for i in 0u64..gears.len() {
         let idx = gv.gear_idx[i]
         if idx < gm.len() { gm[idx].motor_omega = gv.motor_omega[i] }
     }
 }
 
-pub fn physics_2d_system(mut st: CascadeState) needs { std.sys.Clock } {
+pub fn physics_2d_system(
+    mut world: vein_physics.PhysicsWorld2DRot,
+    cfg: vein_physics.RotStepConfig2D,
+    mut stats: vein_physics.RotStepStats2D,
+    dt: f32,
+) -> u64 needs { std.sys.Clock } {
     let t0 = std.sys.Clock.now()
-    st.last_stats = st.world.step(st.spec.dt, st.cfg)
-    st.physics_ns = st.physics_ns + (std.sys.Clock.now() - t0)
+    stats = world.step(dt, cfg)
+    std.sys.Clock.now() - t0
 }
 
-pub fn raster_frame_system(mut st: CascadeState) needs { std.sys.Clock, std.tasks.Tasks } {
-    if !st.render_this_tick { return }
+pub fn raster_frame_system(
+    world: vein_physics.PhysicsWorld2DRot,
+    spec: CascadeSpec,
+    mut bufs: CascadeRenderBuffers,
+) -> u64 needs { std.sys.Clock, std.tasks.Tasks } {
     let t0 = std.sys.Clock.now()
-    sync_render_buffers(st.world, mut st.render_bufs)
+    sync_render_buffers(world, mut bufs)
     let view = vein_render.Raster2DView {
-        width: st.spec.width, height: st.spec.height, center_x: 0.0f32, center_y: 0.0f32,
-        world_height: st.spec.world_height, workers: st.spec.workers, show_grid: true,
+        width: spec.width, height: spec.height, center_x: 0.0f32, center_y: 0.0f32,
+        world_height: spec.world_height, workers: spec.workers, show_grid: true,
     }
     vein_render.render_raster2d_rgb24_into(
-        view, st.render_bufs.disks.view_of(), st.render_bufs.gears.view_of(),
-        st.render_bufs.capsules.view_of(), st.render_bufs.pins.view_of(),
-        st.render_bufs.segments.view_of(), st.render_bufs.rects.view_of(), mut st.render_bufs.rgb,
+        view, bufs.disks.view_of(), bufs.gears.view_of(),
+        bufs.capsules.view_of(), bufs.pins.view_of(),
+        bufs.segments.view_of(), bufs.rects.view_of(), mut bufs.rgb,
     )
-    st.render_ns = st.render_ns + (std.sys.Clock.now() - t0)
+    std.sys.Clock.now() - t0
 }
 
-// ECS Schedule -> ParallelStagePlan -> Blood Effect DI (`StageSystem`).
-pub shareable service CascadeSlot {
-    fn run_stage(sys_id: u64);
-    fn set_render(flag: bool);
-    fn flush_stdout();
-    fn take_state() -> Option<CascadeState>;
-}
+/// Plugin registering the Coin Cascade schedule manifest and explicit ordering edges on `App`.
+@derive(Copy, Show)
+pub struct CoinCascadePlugin {}
 
-priv fn wrap_cascade_mutex(move initial: CascadeState) -> std.sync.Mutex<Option<CascadeState>> {
-    std.sync.Mutex.new(.Some(move initial))
-}
-
-priv layer CascadeSlot.From(
-    move initial: CascadeState,
-    s_disp: u64,
-    s_gear: u64,
-    s_phys: u64,
-    s_draw: u64,
-): CascadeSlot needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    let slot: std.sync.Mutex<Option<CascadeState>> = wrap_cascade_mutex(move initial)
-
-    fn run_stage(sys_id: u64) {
-        slot.with { mut opt =>
-            match std.mem.take(mut opt) {
-                .Some(st) => {
-                    if sys_id == s_disp { coin_dispenser_system(mut st) }
-                    else if sys_id == s_gear { gear_motor_system(mut st) }
-                    else if sys_id == s_phys { physics_2d_system(mut st) }
-                    else if sys_id == s_draw { raster_frame_system(mut st) }
-                    opt = .Some(move st)
-                },
-                .None => {},
-            }
-        }
+impl vein_app.Plugin for CoinCascadePlugin {
+    fn name(_p: CoinCascadePlugin) -> str { "CoinCascadePlugin" }
+    fn build(_p: CoinCascadePlugin, mut app: vein_app.App) {
+        let s_disp = app.register_system(.FixedUpdate, "coin_dispenser", vein_ecs.Access.new()
+            .write<Coin>()
+            .res_mut<Dispenser>()
+            .res_mut<Physics2DRes>()
+            .res_mut<CascadeRng>())
+        let s_gear = app.register_system(.FixedUpdate, "gear_motor", vein_ecs.Access.new()
+            .read<Gear>()
+            .res_mut<Physics2DRes>())
+        let s_phys = app.register_system(.FixedUpdate, "physics_2d", vein_ecs.Access.new()
+            .read<Coin>()
+            .read<Gear>()
+            .res_mut<Physics2DRes>()
+            .res_mut<PhysicsStatsRes>())
+        let _ = app.register_system(.PostUpdate, "raster_frame", vein_ecs.Access.new()
+            .res<Physics2DRes>()
+            .res<CascadeSpec>()
+            .res_mut<CascadeRenderBuffers>())
+        let chain = [s_disp, s_gear, s_phys]
+        app.order_chain(.FixedUpdate, chain)
     }
-    fn set_render(flag: bool) {
-        slot.with { mut opt =>
-            match std.mem.take(mut opt) {
-                .Some(st) => { st.render_this_tick = flag; opt = .Some(move st) },
-                .None => {},
-            }
-        }
-    }
-    fn flush_stdout() {
-        slot.with { opt =>
-            match opt {
-                .Some(st) => { let _ = try { std.sys.Stdio.write_out_or_broken_pipe(st.render_bufs.rgb.view_of())? } catch { std.sys.IoError { .. } => false } },
-                .None => {},
-            }
-        }
-    }
-    fn take_state() -> Option<CascadeState> { slot.with { mut opt => std.mem.take(mut opt) } }
-}
-
-priv layer CascadeSystems: vein_ecs.StageSystem needs { CascadeSlot } {
-    fn run(sys_id: u64) -> u64 { CascadeSlot.run_stage(sys_id); sys_id }
-}
-
-pub fn build_cascade_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.FixedUpdate)
-    let s_disp = sched.add_system("coin_dispenser", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(0u32)))
-    let s_gear = sched.add_system("gear_motor", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(1u32)))
-    let s_phys = sched.add_system("physics_2d", vein_ecs.AccessSet.read_write(0b11u64, 0b111u64))
-    let s_draw = sched.add_system("raster_frame", vein_ecs.AccessSet.read(0b111u64))
-    sched.before(s_disp, s_phys)
-    sched.before(s_gear, s_phys)
-    sched.before(s_phys, s_draw)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_disp, s_gear, s_phys, s_draw)
 }
 
 @derive(Copy, Eq, Show)
-pub enum CascadeMode {
-    HeroPpm,
-    StreamVideo,
+pub enum CascadeMode { HeroPpm, StreamVideo }
+
+pub struct CascadeResult {
+    pub coins: Coin.SoA,
+    pub world: vein_physics.PhysicsWorld2DRot,
+    pub rgb: Vec<u8>,
+    pub stats: vein_physics.RotStepStats2D,
+    pub physics_ns: u64,
+    pub render_ns: u64,
 }
 
-pub fn run_cascade_sim(spec: CascadeSpec, mode: CascadeMode) -> CascadeState needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    let state = CascadeState.new(spec)
-    let (plan, s_disp, s_gear, s_phys, s_draw) = try { build_cascade_plan()? } catch {
-        vein_ecs.ScheduleError.CycleDetected { .. } | vein_ecs.ScheduleError.UnknownSystem { .. } | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => return state,
+/// Runs the Coin Cascade simulation via `App.with_plugin(...).run_stages(...)`.
+pub fn run_cascade_sim(
+    spec: CascadeSpec,
+    mode: CascadeMode,
+) -> CascadeResult needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { vein_ecs.ScheduleError } {
+    let world = vein_physics.PhysicsWorld2DRot.new()
+    build_cascade_machine(mut world)
+    let gears = Gear.SoA.new()
+    for i in 0u64..world.gear_count() {
+        gears.push(Gear { gear_idx: i, motor_omega: world.gears[i].motor_omega })
     }
-    let exec_buf = Vec.with_capacity<u64>(4u64)
-    let render_all = mode == .StreamVideo
-    provide { CascadeSlot.From(move state, s_disp, s_gear, s_phys, s_draw), CascadeSystems } {
-        for tick in 0u64..spec.total_ticks {
-            CascadeSlot.set_render(render_all || tick + 1u64 == spec.total_ticks)
-            let _ = plan.execute_service_into(1u32, mut exec_buf)
-            if render_all { CascadeSlot.flush_stdout() }
-        }
-        CascadeSlot.take_state() ?? CascadeState.new(spec)
+    let coins = Coin.SoA.new()
+    let disp = Dispenser { spawned: 0u64, target_total: spec.total_coins, rate_per_tick: spec.coins_per_tick }
+    let rng = CascadeRng { state: spec.seed }
+    let cfg = CascadeSpec.physics_config()
+    let bufs = CascadeRenderBuffers.new(spec.total_coins)
+    let stats = vein_physics.RotStepStats2D {
+        disk_count: 0u64, active_disk_pairs: 0u64, gear_hits: 0u64,
+        capsule_hits: 0u64, segment_hits: 0u64, max_joint_error: 0.0f32, max_speed: 0.0f32,
     }
+    let physics_ns = 0u64
+    let render_ns = 0u64
+    let stream = mode == .StreamVideo
+
+    let _ = vein_app.App.new()
+        .with_plugin(vein_app.DefaultPlugins {})
+        .with_plugin(vein_app.HeadlessPlugin.new(spec.total_ticks, 60u32))
+        .with_plugin(CoinCascadePlugin {})
+        .run_stages({ ctx, mut _ctrl =>
+            match ctx.label {
+                .FixedUpdate => {
+                    coin_dispenser_system(mut coins, mut disp, mut world, mut rng)
+                    gear_motor_system(gears, mut world)
+                    physics_ns = physics_ns + physics_2d_system(mut world, cfg, mut stats, spec.dt)
+                },
+                .PostUpdate => {
+                    if stream || ctx.is_last_tick {
+                        render_ns = render_ns + raster_frame_system(world, spec, mut bufs)
+                        if stream {
+                            let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bufs.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
+                        }
+                    }
+                },
+                _ => {},
+            }
+        })?
+
+    CascadeResult { coins: move coins, world: move world, rgb: move bufs.rgb, stats, physics_ns, render_ns }
 }
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
         let spec = CascadeSpec.flagship()
         let stream_mode = try { std.sys.Fs.exists("/tmp/vein_coin_cascade_video.flag")? } catch { std.sys.IoError { .. } => false }
-        if stream_mode {
-            let _ = run_cascade_sim(spec, .StreamVideo)
-            return
+        let mode: CascadeMode = if stream_mode { .StreamVideo } else { .HeroPpm }
+        let res = try {
+            run_cascade_sim(spec, mode)?
+        } catch {
+            vein_ecs.ScheduleError.CycleDetected { .. }
+            | vein_ecs.ScheduleError.UnknownSystem { .. }
+            | vein_ecs.ScheduleError.TooManyAccessKeys { .. } => {
+                std.sys.Stdio.eprintln("ERROR: invalid coin_cascade schedule")
+                return
+            },
         }
-        let st = run_cascade_sim(spec, .HeroPpm)
+        if stream_mode { return }
         let ppm_path = "/tmp/vein_coin_cascade.ppm"
-        let ppm = vein_render.encode_raster2d_ppm_p6(spec.width, spec.height, st.render_bufs.rgb.view_of())
+        let ppm = vein_render.encode_raster2d_ppm_p6(spec.width, spec.height, res.rgb.view_of())
         let wrote = try { std.sys.Fs.write_atomic(ppm_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
-        let s = st.last_stats
-        let phys_ms = st.physics_ns.to_f64() / 1.0e6
-        let rend_ms = st.render_ns.to_f64() / 1.0e6
-        let report = "Vein Coin Cascade v4.14.0\nCoins: ${s.disk_count} | Ticks: ${st.spec.total_ticks} (6.00 s @ 60 Hz) | Gears: ${st.world.gear_count()} | Articulated links: ${st.world.capsule_count()}\nContacts (final tick): active_pairs=${s.active_disk_pairs} | gear_hits=${s.gear_hits} | link_hits=${s.capsule_hits} | wall_hits=${s.segment_hits}\nStability: max_joint_error=${s.max_joint_error} | max_speed=${s.max_speed}\nTiming: physics=${phys_ms} ms | hero_render=${rend_ms} ms | wrote=${wrote} | output=${ppm_path}\n"
+        let s = res.stats
+        let report = "Vein Coin Cascade v4.18.0\nCoins: ${s.disk_count} | Ticks: ${spec.total_ticks} (6.00 s @ 60 Hz) | Gears: ${res.world.gear_count()} | Articulated links: ${res.world.capsule_count()}\nContacts (final tick): active_pairs=${s.active_disk_pairs} | gear_hits=${s.gear_hits} | link_hits=${s.capsule_hits} | wall_hits=${s.segment_hits}\nStability: max_joint_error=${s.max_joint_error} | max_speed=${s.max_speed}\nTiming: physics=${res.physics_ns.to_f64() / 1.0e6} ms | hero_render=${res.render_ns.to_f64() / 1.0e6} ms | wrote=${wrote} | output=${ppm_path}\n"
         let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }
     }
 }
