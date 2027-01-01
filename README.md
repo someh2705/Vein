@@ -14,7 +14,7 @@ A game engine written in [Blood](https://github.com/anomalyco/blood). Five small
 | Two three-link arms intercept a stream of 1,080 disks. The [test](examples/coin_cascade/coin_cascade_tests.blood) checks pin alignment and the mapping from solver rows to entities. | Six crossing waves drive both the [surface](pkg/ichor/ocean_renderer.blood) and [buoyancy](pkg/osteon/ocean_buoyancy.blood). The gallery uses 288 bodies. The stress test spawns 4,096. |
 | [Nordic Dining · play](site/assets/interior.mp4) | [Infinite City · play](site/assets/authority.mp4) |
 | ![Window light on a walnut table and folded leaves](site/assets/nordic_dining_render.png) | ![Vehicles and a pedestrian in the procedural city](site/assets/infinite_city_render.png) |
-| The [STL loader](pkg/ichor/stl.blood) brings a [fluted vase](examples/nordic_dining/assets/fluted.stl) into the room. [Folded triangle leaves](examples/nordic_dining/interior.blood) cast two-sided shadows. The interior renderer reuses a radiance cache during the shot. | [Four simulated peers](examples/infinite_city/infinite_city_tests.blood) share a city with 144 vehicles. A test drops peer two at tick 30 and brings it back at tick 50. The peers run inside one process. |
+| The [glTF reader](pkg/ichor/glb.blood) loads the [room](examples/nordic_dining/assets/room.glb), fluted vase, pendant shades and saucer. [Folded triangle leaves](examples/nordic_dining/interior.blood) cast two-sided shadows. The interior renderer reuses a radiance cache during the shot. | [Four simulated peers](examples/infinite_city/infinite_city_tests.blood) share a city with 144 vehicles. A test drops peer two at tick 30 and brings it back at tick 50. The peers run inside one process. |
 
 ## Build a frame
 

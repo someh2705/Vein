@@ -1,7 +1,7 @@
 const scenes = {
   glass_room: {
     area: 'Light transport', file: 'ichor/rt_scene',
-    facts: [['Primitives', '10'], ['Area lights', '1'], ['Default sampling', '128 spp']],
+    facts: [['Primitives', '32'], ['Area lights', '1'], ['Default sampling', '128 spp']],
     text: document.querySelector('#detail').textContent,
   },
   coin_cascade: {
@@ -17,7 +17,7 @@ const scenes = {
   nordic_dining: {
     area: 'Interior lighting', video: 'interior', file: 'ichor/src_3d',
     facts: [['Camera', 'Animated'], ['Lighting', 'Radiance cache'], ['Capture', '30 fps']],
-    text: 'The white vase is a binary STL mesh with 2,016 triangles. The renderer caches lighting at startup and spends additional samples at changes in depth, surface normal and material.',
+    text: 'Four glTF files supply the room, vase, saucer and pendant shades. The renderer caches lighting at startup and spends additional samples at changes in depth, surface normal and material.',
   },
   infinite_city: {
     area: 'Distributed authority', video: 'authority', file: 'capillary/distributed_authority',

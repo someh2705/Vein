@@ -25,11 +25,24 @@ The city and studio plugins each accept a named state type. A plugin for the wro
 
 ## Static mesh assets
 
-Run the examples from the repository root. Nordic Dining loads [fluted.stl](../examples/nordic_dining/assets/fluted.stl) once at startup. Replace it with a binary STL exported with Y up, a centered base at the origin, and millimeters as the source units. The included vase is 239 mm tall. Run `python3 scripts/make_vase.py` to regenerate it.
+Run examples from the repository root. The default scenes load glTF 2.0 binary assets directly. Blender is optional and only needed for offline conversion.
 
-- [vein_app.load_binary_stl](../pkg/vein_app/mesh.blood) owns file access. A missing or invalid file returns `.None`.
-- [ichor.StaticMesh.from_binary_stl](../pkg/ichor/stl.blood) accepts up to one million triangles. It checks the facet count and rejects degenerate or non-finite geometry. It derives flat normals from winding.
-- [build_dining_room_scene](../examples/nordic_dining/interior.blood) borrows the mesh. Calling `vase.place(mut prims, origin, 0.001f32, p.glossy_white)` converts millimeters to meters and assigns a scene material. Each placement adds triangles to the BVH input. STL has no standard UVs or scene hierarchy.
+| Asset | Placement |
+| --- | --- |
+| [Dining room](../examples/nordic_dining/assets/room.glb) | The room shell, window, table, storage and picture frames use named material slots. The example maps these names to Ichor shaders. |
+| [Vase](../examples/nordic_dining/assets/fluted.glb), [shade](../examples/nordic_dining/assets/pendant.glb), [saucer](../examples/nordic_dining/assets/saucer.glb) | Local Y-up coordinates in meters. Both pendant fixtures reuse one asset. |
+| [Cornell blocks](../examples/glass_room/assets/blocks.glb) | One mesh entity contributes 24 triangles to the BVH after analytic primitives and emitters. |
+
+[The GLB reader](../pkg/ichor/glb.blood) accepts a self-contained file up to 64 MB. It reads mesh zero in local space, with at most 256 indexed triangle primitives and one million triangles total. POSITION uses float32 VEC3. Indices use unsigned 8-, 16- or 32-bit values. `load_glb` expects one primitive. `load_glb_parts` retains material names across primitives. Meshes use geometric normals. Scene node transforms, sparse accessors, skins, animations, UV textures and glTF PBR shading are outside this runtime profile.
+
+To bake transformed static objects into a single material slot, run this command with Blender 4.3 and replace the input and output paths. FBX, .gltf and .glb inputs are supported. The converter triangulates evaluated meshes and applies node transforms. It never renders images.
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python scripts/import_static.py -- model.fbx model.glb
+```
+
+The room is an independent authored GLB. Run `python3 scripts/build_models.py` to regenerate the smaller props and Cornell blocks. The vase source is a binary STL in millimeters. `python3 scripts/make_vase.py` rebuilds that source.
 
 ## City scene streaming
 
