@@ -2,7 +2,7 @@ namespace ocean_balls
 
 priv fn sun_cycle(move app: vein_app.Engine<OceanSunState>) -> vein_app.Engine<OceanSunState> {
     app
-        .add_system_if(.Update, in_capture_window, advance_ocean_sun)
+        .resource_system(.Update, advance_ocean_sun)
 }
 
 /// Default output path for the raw sunlit ocean P6 PPM frame.
@@ -45,23 +45,18 @@ pub struct OceanSunState {
     pub render: OceanRenderSpec,
 }
 
-/// Run condition: true only when the current frame is inside `[start_frame, total_frames)`.
-pub fn in_capture_window(ctx: vein_app.Ctx<OceanSunState>) -> bool {
-    ctx.frame.index >= ctx.state.start_frame
-}
-
-/// Conditional Update system: advances the sunrise-to-sunset solar arc along the sky dome.
-pub fn advance_ocean_sun(mut ctx: vein_app.Ctx<OceanSunState>) {
-    let denom = if ctx.state.total_frames > 1u64 { (ctx.state.total_frames - 1u64).to_f32() } else { 1.0f32 }
-    let u = ctx.frame.index.to_f32() / denom
+pub fn advance_ocean_sun(mut sun: OceanSunState, move frame: vein_app.Frame) {
+    if frame.index < sun.start_frame || frame.index >= sun.total_frames { return }
+    let denom = if sun.total_frames > 1u64 { (sun.total_frames - 1u64).to_f32() } else { 1.0f32 }
+    let u = frame.index.to_f32() / denom
     let arc = std.f32.sin(u * std.f32.PI)
     let sun_dir = vein_math.Vec3.new(-0.68f32 + 1.36f32 * u, 0.035f32 + 0.52f32 * arc, -0.78f32).normalize_or_zero()
     let warm = 1.0f32 - arc
-    ctx.state.render = OceanRenderSpec {
+    sun.render = OceanRenderSpec {
         exposure: 0.74f32 + 0.20f32 * warm,
         sun_dir,
         sun_radiance: vein_math.Vec3.new(11.6f32 + 2.8f32 * warm, 10.6f32 - 5.2f32 * warm, 9.2f32 - 6.8f32 * warm),
-        ..ctx.state.render
+        ..sun.render
     }
 }
 

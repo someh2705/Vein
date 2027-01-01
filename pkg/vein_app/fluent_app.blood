@@ -63,9 +63,16 @@ pub struct EmptyState {}
 
 /// Single scheduled system with an optional Bevy-style `run_if` condition.
 @derive(Copy)
-pub struct SystemEntry<S> {
+priv enum Scheduled<S> {
+    Context(fn(mut Ctx<S>)),
+    Resource(fn(mut S, move Frame)),
+    Camera(fn(S, Frame, mut ichor.Camera3D)),
+}
+
+@derive(Copy)
+priv struct SystemEntry<S> {
     pub cond: Option<fn(Ctx<S>) -> bool>,
-    pub sys: fn(mut Ctx<S>),
+    pub sys: Scheduled<S>,
 }
 
 /// Built-in run condition: true only on the first frame (`frame.index == 0`).
@@ -182,9 +189,21 @@ priv fn push_entry<S>(mut e: Engine<S>, stage: Stage, entry: SystemEntry<S>) {
     }
 }
 
+/// Restrict a system to its writable resource and immutable frame clock.
+pub fn Engine.resource_system<S>(move e: Engine<S>, stage: Stage, sys: fn(mut S, move Frame)) -> Engine<S> {
+    push_entry(mut e, stage, SystemEntry { cond: .None, sys: .Resource(sys) })
+    e
+}
+
+/// Query active camera entities. Systems borrow read-only state and one camera.
+pub fn Engine.camera_system<S>(move e: Engine<S>, stage: Stage, sys: fn(S, Frame, mut ichor.Camera3D)) -> Engine<S> {
+    push_entry(mut e, stage, SystemEntry { cond: .None, sys: .Camera(sys) })
+    e
+}
+
 /// Registers an unconditional system function on `stage`.
 pub fn Engine.add_system<S>(move e: Engine<S>, stage: Stage, sys: fn(mut Ctx<S>)) -> Engine<S> {
-    push_entry(mut e, stage, SystemEntry { cond: .None, sys })
+    push_entry(mut e, stage, SystemEntry { cond: .None, sys: .Context(sys) })
     e
 }
 
@@ -195,14 +214,14 @@ pub fn Engine.add_system_if<S>(
     cond: fn(Ctx<S>) -> bool,
     sys: fn(mut Ctx<S>),
 ) -> Engine<S> {
-    push_entry(mut e, stage, SystemEntry { cond: .Some(cond), sys })
+    push_entry(mut e, stage, SystemEntry { cond: .Some(cond), sys: .Context(sys) })
     e
 }
 
 /// Registers multiple unconditional system functions on `stage` in declaration order.
 pub fn Engine.add_systems<S>(move e: Engine<S>, stage: Stage, systems: [fn(mut Ctx<S>)]) -> Engine<S> {
     for sys in systems {
-        push_entry(mut e, stage, SystemEntry { cond: .None, sys })
+        push_entry(mut e, stage, SystemEntry { cond: .None, sys: .Context(sys) })
     }
     e
 }
@@ -219,8 +238,21 @@ priv fn run_stage_entries<S>(mut ctx: Ctx<S>, entries: [SystemEntry<S>]) {
             .None => true,
         }
         if should_run {
-            let f = entry.sys
-            f(mut ctx)
+            let frame = ctx.frame
+            match entry.sys {
+                .Context(f) => f(mut ctx),
+                .Resource(f) => f(mut ctx.state, move frame),
+                .Camera(f) => {
+                    let tick = ctx.world.change_tick()
+                    for i in 0u64..ctx.cameras.len() {
+                        let id = ctx.cameras.entities_view()[i]
+                        let comp = ctx.cameras.values_view()[i]
+                        if !comp.active || !ctx.world.is_alive(id) { continue }
+                        f(ctx.state, frame, mut comp.camera)
+                        let _ = ctx.cameras.set(id, comp, tick)
+                    }
+                },
+            }
         }
     }
 }

@@ -2,37 +2,27 @@ namespace nordic_dining
 
 priv fn walkthrough(move app: vein_app.Engine<WalkthroughRig>) -> vein_app.Engine<WalkthroughRig> {
     app
-        .add_system(.PreUpdate, walkthrough_camera_step)
+        .camera_system(.PreUpdate, walkthrough_camera_step)
 }
 
 /// Walkthrough camera state (`@derive(Copy, Show, vein_ecs.Resource)`).
 @derive(Copy, Show, vein_ecs.Resource)
 pub struct WalkthroughRig {
-    pub frame_idx: u64,
+    pub start_frame: u64,
     pub total_frames: u64,
     pub stream: bool,
 }
 
 /// Advances the smooth walkthrough camera along the architectural dining room trajectory.
-pub fn walkthrough_camera_step(mut ctx: vein_app.Ctx<WalkthroughRig>) {
-    let t = if ctx.state.total_frames <= 1u64 {
-        0.0f32
+pub fn walkthrough_camera_step(rig: WalkthroughRig, frame: vein_app.Frame, mut camera: ichor.Camera3D) {
+    let width = camera.viewport_w.to_u32()
+    let height = camera.viewport_h.to_u32()
+    camera = if rig.total_frames <= 1u64 {
+        hero_camera(width, height)
     } else {
-        ctx.state.frame_idx.to_f32() / (ctx.state.total_frames - 1u64).to_f32()
+        let t = (rig.start_frame + frame.index).to_f32() / (rig.total_frames - 1u64).to_f32()
+        walkthrough_camera(t, width, height)
     }
-    if ctx.render_3d is .Some(r3) {
-        let cameras = ctx.cameras.values_mut_mark(ctx.world.change_tick())
-        for i in 0u64..cameras.len() {
-            if cameras[i].active {
-                cameras[i].camera = if ctx.state.total_frames <= 1u64 {
-                    hero_camera(r3.cfg.width, r3.cfg.height)
-                } else {
-                    walkthrough_camera(t, r3.cfg.width, r3.cfg.height)
-                }
-            }
-        }
-    }
-    ctx.state.frame_idx = ctx.state.frame_idx + 1u64
 }
 
 /// Result of running the Nordic Dining Room walkthrough or hero frame.
@@ -62,7 +52,7 @@ pub fn run_dining_walkthrough(
         ..ichor.Src3DConfig.default_for(width, height)
     }
 
-    let done = vein_app.Engine.new(WalkthroughRig { frame_idx: 0u64, total_frames: frames, stream })
+    let done = vein_app.Engine.new(WalkthroughRig { start_frame: 0u64, total_frames: frames, stream })
         .add_plugin(.Render3D(ichor.Render3DState.new(move scene, cfg)))
         .install(walkthrough)
         .run_with(vein_app.Runner.headless(frames, 30u32)) { ctx =>
@@ -104,7 +94,7 @@ pub fn run_dining_walkthrough_range(
         ..ichor.Src3DConfig.default_for(width, height)
     }
     let count = if end_f > start_f { end_f - start_f } else { 0u64 }
-    let _ = vein_app.Engine.new(WalkthroughRig { frame_idx: start_f, total_frames, stream: true })
+    let _ = vein_app.Engine.new(WalkthroughRig { start_frame: start_f, total_frames, stream: true })
         .add_plugin(.Render3D(ichor.Render3DState.new(move scene, cfg)))
         .install(walkthrough)
         .run_with(vein_app.Runner.headless(count, 30u32)) { ctx =>
