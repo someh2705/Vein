@@ -1,6 +1,6 @@
 """Check CPU renders against gallery frames, optionally requiring identical RGB bytes."""
 from pathlib import Path
-from statistics import mean
+from statistics import mean, pstdev
 import subprocess
 import sys
 
@@ -36,6 +36,32 @@ def check_glass(rgb, width):
             )
             if deviation > limit:
                 raise ValueError(f"Glass wall residual {deviation:.2f} at x={x0}, radius={radius}")
+
+    # Read the native RGB buffer, including partially covered pixels.
+    def brightness(x, y):
+        k = y * pitch + 3 * x
+        return sum(rgb[k:k+3]) / 3
+
+    # The ceiling seam should be smooth along its tangent. Averaging the
+    # whole wall hides a noisy single-pixel row.
+    seam = max(pstdev(brightness(x, y) for x in range(600, 675))
+               for y in range(130, 135))
+    if seam > 3:
+        raise ValueError(f"Ceiling seam flicker across a scanline: {seam:.2f}")
+
+    # Convert the column of partial coverage on the tall block to a floating
+    # edge position. Adjacent rows should advance by a fraction of a pixel.
+    positions = []
+    for y in range(252, 360):
+        dark, light = brightness(529, y), brightness(545, y)
+        if light - dark < 15:
+            raise ValueError("Missing contrast on the tall block")
+        positions.append(sum(max(0, min(1, (light - brightness(x, y)) / (light - dark)))
+                             for x in range(530, 545)))
+    largest = max(abs(a-b) for a, b in zip(positions, positions[1:]))
+    if largest > 0.35:
+        raise ValueError(f"Large step on the tall block: {largest:.2f} pixels")
+    print(f"Glass seam deviation {seam:.2f}/255, largest edge step {largest:.2f} px")
 
     # Preserve the Cornell box color convention and the ceiling emitter.
     for x, channel in [(140, 0), (1140, 1)]:
