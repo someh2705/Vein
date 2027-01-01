@@ -2,6 +2,7 @@ namespace ichor
 
 /// glTF 2.0 binary mesh profile. A GLB stores a JSON descriptor followed by
 /// one BIN chunk. All offsets below are checked before accessing the payload.
+@derive(Copy)
 priv enum GlbError { Invalid }
 
 priv fn glb_opt(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { GlbError } {
@@ -68,7 +69,12 @@ priv fn glb_span(root: std.json.Cursor, index: u64, limit: u64, position: bool) 
     GlbSpan { start: base + offset, step, count, size }
 }
 
-priv fn glb_mesh(data: [u8]) -> StaticMesh fails { GlbError } {
+pub struct MeshPart {
+    pub material: str,
+    pub mesh: StaticMesh,
+}
+
+priv fn glb_parts(data: [u8]) -> Vec<MeshPart> fails { GlbError } {
     if data.len() < 28u64 || data.len() > 64000000u64 { fail .Invalid }
     if mesh_u32_le(data, 0u64) != 0x46546c67u32 || mesh_u32_le(data, 4u64) != 2u32 || mesh_u32_le(data, 8u64).to_u64() != data.len() { fail .Invalid }
     let n = mesh_u32_le(data, 12u64).to_u64()
@@ -87,12 +93,35 @@ priv fn glb_mesh(data: [u8]) -> StaticMesh fails { GlbError } {
     let mesh_list = glb_field(root, "meshes")?
     let mesh = glb_item(mut mesh_list, 0u64)?
     let primitive_list = glb_field(mesh, "primitives")?
-    let primitive = glb_item(mut primitive_list, 0u64)?
+    let parts = Vec.new<MeshPart>()
+    let remaining = 3000000u64
+    while true {
+        let next = try { primitive_list.next_elem()? } catch { std.json.Bad { .. } => fail .Invalid }
+        let .Some(primitive) = next else { break }
+        if parts.len() >= 256u64 { fail .Invalid }
+        let slot = glb_num(primitive, "material", 65536u64)?
+        let name = if slot == 65536u64 { "" } else {
+            let materials = glb_field(root, "materials")?
+            let material = glb_item(mut materials, slot)?
+            if glb_opt(material, "name")? is .Some(_) { glb_string(material, "name")? } else { "" }
+        }
+        let part = glb_primitive(root, primitive, data, start, length, remaining)?
+        remaining = remaining - part.facet_count() * 3u64
+        parts.push(MeshPart { material: name, mesh: part })
+    }
+    if parts.is_empty() { fail .Invalid }
+    parts
+}
+
+priv fn glb_primitive(
+    root: std.json.Cursor, primitive: std.json.Cursor, data: [u8],
+    start: u64, length: u64, remaining: u64,
+) -> StaticMesh fails { GlbError } {
     if glb_num(primitive, "mode", 4u64)? != 4u64 { fail .Invalid }
     let attrs = glb_field(primitive, "attributes")?
     let pos = glb_span(root, glb_num(attrs, "POSITION", 65536u64)?, length, true)?
     let indices = glb_span(root, glb_num(primitive, "indices", 65536u64)?, length, false)?
-    if indices.count % 3u64 != 0u64 { fail .Invalid }
+    if indices.count > remaining || indices.count % 3u64 != 0u64 { fail .Invalid }
     let vertices = Vec.with_capacity<vein_math.Vec3>(indices.count)
     for i in 0u64..indices.count {
         let k = start + indices.start + i * indices.step
@@ -114,7 +143,15 @@ priv fn glb_mesh(data: [u8]) -> StaticMesh fails { GlbError } {
     StaticMesh { vertices }
 }
 
-/// Read mesh zero, primitive zero in local space, without applying scene nodes.
+/// Read all indexed triangle primitives of mesh zero in local space.
+pub fn decode_glb_parts(data: [u8]) -> Option<Vec<MeshPart>> {
+    try { .Some(glb_parts(data)?) } catch { GlbError.Invalid => .None }
+}
+
+/// Single-material convenience path. Reject extra parts instead of dropping them.
 pub fn StaticMesh.from_glb(data: [u8]) -> Option<StaticMesh> {
-    try { .Some(glb_mesh(data)?) } catch { GlbError.Invalid => .None }
+    let .Some(parts) = decode_glb_parts(data) else { return .None }
+    if parts.len() != 1u64 { return .None }
+    let part = try { parts.pop()? } catch { std.NotFound => return .None }
+    .Some(move part.mesh)
 }

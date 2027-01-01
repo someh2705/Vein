@@ -1,0 +1,38 @@
+namespace ichor
+
+priv fn test_glb_word(mut bytes: Vec<u8>, word: u32) {
+    for i in 0u32..4u32 { bytes.push(((word >> (i * 8u32)) & 255u32).to_u8()) }
+}
+
+test "GLB bounds every index against its own accessor" {
+    let data = Vec.new<u8>()
+    assert StaticMesh.from_glb(data.view_of()) is .None
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":42}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"type\":\"VEC3\",\"count\":3,\"componentType\":5126},{\"bufferView\":1,\"type\":\"SCALAR\",\"count\":3,\"componentType\":5123}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    let n = json.len().to_u32()
+    for word in [0x46546c67u32, 2u32, n + 72u32, n, 0x4e4f534au32] { test_glb_word(mut data, word) }
+    for i in 0u64..json.len() { data.push(json.byte(i)) }
+    test_glb_word(mut data, 44u32)
+    test_glb_word(mut data, 0x004e4942u32)
+    for x in [0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32, 1u32, 0u32] {
+        test_glb_word(mut data, x.to_f32().to_bits())
+    }
+    test_glb_word(mut data, 65536u32)
+    test_glb_word(mut data, 2u32)
+    let .Some(mesh) = StaticMesh.from_glb(data.view_of()) else { assert false; return }
+    assert mesh.facet_count() == 1u64
+    let last = data.len() - 4u64
+    data[last] = 3u8
+    assert StaticMesh.from_glb(data.view_of()) is .None
+    data[last] = 2u8
+    data[12] = 255u8
+    assert StaticMesh.from_glb(data.view_of()) is .None
+}
+
+test "a partially covered pixel survives every resolve level" {
+    let src = [0u8, 0u8, 0u8, 32u8, 41u8, 52u8, 64u8, 64u8, 64u8]
+    let ids = [1u32, MIXED_PIXEL, 2u32]
+    for step in [1u64, 2u64, 4u64, 8u64] {
+        let out = resolve_pass(src, ids, 3u64, 1u64, step)
+        assert out[3] == 32u8 && out[4] == 41u8 && out[5] == 52u8
+    }
+}
