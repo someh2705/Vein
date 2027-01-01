@@ -47,7 +47,8 @@ pub struct Vehicle {
     pub speed: f32,
     pub target_speed: f32,
     pub braking: bool,
-    pub turn_cooldown: u32,
+    pub goal_x: f32,
+    pub goal_z: f32,
 }
 
 /// Marker component linking a player `Entity` to its streaming observer `Entity`.
@@ -237,28 +238,28 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<City>) {
                 let policy: capillary.OwnershipPolicy = if (j % 3u64) == 0u64 { .Transferable } else { .Distributable }
                 let owner = (j % 4u64) + 1u64
                 let band_idx = ((j / 12u64).to_i32() - 3) * p
-                let slot = ((j % 12u64).to_f32() - 3.0f32) * 14.0f32
+                let cross_band = ((j % 12u64).to_i32() - 3) * p
                 let horiz = (j % 2u64) == 0u64
                 let reverse = ((j / 2u64) % 2u64) == 1u64
                 let (tx, tz, dx, dz) = if horiz {
-                    let rz = first_arterial_near(grid.seed ^ 0x55AA_55AAu64, rz0 + band_idx, p)
+                    let rz = first_arterial_near(grid.seed ^ 0x55AA_55AAu64, band_idx, p)
                     let rc = road_center(rz, ts)
                     if reverse {
                         // Westbound (-X) -> north right-hand lane
-                        (road_center(rx0, ts) + slot, rc - LANE_OFFSET, -1.0f32, 0.0f32)
+                        (road_center(first_arterial_near(grid.seed, cross_band, p), ts) + 6.0f32, rc - LANE_OFFSET, -1.0f32, 0.0f32)
                     } else {
                         // Eastbound (+X) -> south right-hand lane
-                        (road_center(rx0, ts) + slot, rc + LANE_OFFSET, 1.0f32, 0.0f32)
+                        (road_center(first_arterial_near(grid.seed, cross_band, p), ts) + 6.0f32, rc + LANE_OFFSET, 1.0f32, 0.0f32)
                     }
                 } else {
-                    let rx = first_arterial_near(grid.seed, rx0 + band_idx, p)
+                    let rx = first_arterial_near(grid.seed, band_idx, p)
                     let rc = road_center(rx, ts)
                     if reverse {
                         // Northbound (-Z) -> east right-hand lane
-                        (rc + LANE_OFFSET, road_center(rz0, ts) + slot, 0.0f32, -1.0f32)
+                        (rc + LANE_OFFSET, road_center(first_arterial_near(grid.seed ^ 0x55AA_55AAu64, cross_band, p), ts) + 6.0f32, 0.0f32, -1.0f32)
                     } else {
                         // Southbound (+Z) -> west right-hand lane
-                        (rc - LANE_OFFSET, road_center(rz0, ts) + slot, 0.0f32, 1.0f32)
+                        (rc - LANE_OFFSET, road_center(first_arterial_near(grid.seed ^ 0x55AA_55AAu64, cross_band, p), ts) + 6.0f32, 0.0f32, 1.0f32)
                     }
                 }
                 let spd = 8.5f32 + (j % 5u64).to_f32() * 1.4f32
@@ -274,7 +275,8 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<City>) {
                         speed: spd,
                         target_speed: spd,
                         braking: false,
-                        turn_cooldown: 10u32 + (j % 15u64).to_u32(),
+                        goal_x: tx + dx * 35.0f32 - dz * 24.0f32,
+                        goal_z: tz + dz * 35.0f32 + dx * 24.0f32,
                     },
                 )
                 assert added
@@ -355,125 +357,75 @@ pub fn drive_humans(mut ctx: vein_app.Ctx<City>) {
 pub fn drive_vehicles(mut ctx: vein_app.Ctx<City>) {
     let dt = 1.0f32 / 20.0f32
     let grid = ctx.state.grid
-    let ts = grid.tile_size
-    let p = grid.arterial_period
     let tick = ctx.world.change_tick()
-    let st_tick = ctx.state.clock.server_ticks
-
-    // Snapshot positions of humans & vehicles for clean O(N) collision avoidance checks.
-    let h_xs = Vec.new<f32>()
-    let h_zs = Vec.new<f32>()
-    let hview = ctx.state.fleet.humans.values_view()
-    for i in 0u64..hview.len() {
-        h_xs.push(hview[i].x)
-        h_zs.push(hview[i].z)
+    let pedestrians = ctx.state.fleet.humans.values_view()
+    let cars = ctx.state.fleet.vehicles.values_mut_mark(tick)
+    // Sixteen metre bins cover stopping distance plus one fixed step.
+    // Keep the start-of-step links stable while vehicles reserve their poses.
+    let heads = Vec.filled<u64>(1024u64, cars.len())
+    let links = Vec.with_capacity<u64>(cars.len())
+    for i in 0u64..cars.len() {
+        let bin = traffic_bin(world_to_tile(cars[i].x, 16.0f32), world_to_tile(cars[i].z, 16.0f32))
+        links.push(heads[bin])
+        heads[bin] = i
     }
-
-    let v_xs = Vec.new<f32>()
-    let v_zs = Vec.new<f32>()
-    let vview = ctx.state.fleet.vehicles.values_view()
-    let nv = vview.len()
-    for i in 0u64..nv {
-        v_xs.push(vview[i].x)
-        v_zs.push(vview[i].z)
-    }
-
-    let vvals = ctx.state.fleet.vehicles.values_mut_mark(tick)
-    for i in 0u64..nv {
-        let vx = vvals[i].x
-        let vz = vvals[i].z
-        let dx = vvals[i].dir_x
-        let dz = vvals[i].dir_z
-        // Right perpendicular vector for lateral lane clearance
-        let rx = -dz
-        let rz = dx
-
-        // 1. Pedestrian yielding at crosswalks
-        let ped_blocked = for hi in 0u64..h_xs.len() {
-            let ox = h_xs[hi] - vx
-            let oz = h_zs[hi] - vz
-            let fwd = ox * dx + oz * dz
-            let lat = std.f32.abs(ox * rx + oz * rz)
-            if fwd > 0.5f32 && fwd < 6.8f32 && lat < 2.2f32 {
-                break true
-            }
-        } else {
-            false
+    let neighbours = Vec.new<u64>()
+    let phase = ctx.state.clock.server_ticks / 360u64
+    for i in 0u64..cars.len() {
+        let v = cars[i]
+        // Shift destinations between districts as the observers stream new blocks.
+        if ctx.state.clock.server_ticks % 360u64 == 1u64 && !pedestrians.is_empty() {
+            let observer = pedestrians[i % pedestrians.len()]
+            let key = hash_u64(i + phase * 149u64)
+            v.goal_x = observer.x + ((key % 7u64).to_f32() - 3.0f32) * 18.0f32
+            v.goal_z = observer.z + (((key >> 8u64) % 7u64).to_f32() - 3.0f32) * 18.0f32
         }
-
-        // 2. Vehicle-to-vehicle forward following & intersection collision avoidance
-        let blocked = if ped_blocked {
-            true
-        } else {
-            for j in 0u64..nv {
-                if j == i { continue }
-                let ox = v_xs[j] - vx
-                let oz = v_zs[j] - vz
-                let d2 = ox * ox + oz * oz
-                if d2 > 42.0f32 { continue }
-                let fwd = ox * dx + oz * dz
-                let lat = std.f32.abs(ox * rx + oz * rz)
-                if fwd > 0.2f32 && fwd < 5.6f32 && lat < 1.65f32 {
-                    break true
-                }
-            } else {
-                false
-            }
-        }
-
-        if blocked {
-            let decel = vvals[i].speed - 22.0f32 * dt
-            vvals[i].speed = if decel > 0.0f32 { decel } else { 0.0f32 }
-            vvals[i].braking = true
-        } else {
-            let accel = vvals[i].speed + 9.0f32 * dt
-            vvals[i].speed = if accel < vvals[i].target_speed { accel } else { vvals[i].target_speed }
-            vvals[i].braking = false
-        }
-
-        let nx = vx + dx * vvals[i].speed * dt
-        let nz = vz + dz * vvals[i].speed * dt
-        vvals[i].x = nx
-        vvals[i].z = nz
-
-        if vvals[i].turn_cooldown > 0u32 {
-            vvals[i].turn_cooldown = vvals[i].turn_cooldown - 1u32
-        } else {
-            // Check if vehicle just reached an arterial intersection center -> clean 90-deg turn onto right-hand lane!
-            let gx = world_to_tile(nx, ts)
-            let gz = world_to_tile(nz, ts)
-            if vein_procgen.is_arterial_line(grid.seed, gx, p) && vein_procgen.is_arterial_line(grid.seed ^ 0x55AA_55AAu64, gz, p) {
-                let cx = road_center(gx, ts)
-                let cz = road_center(gz, ts)
-                if std.f32.abs(nx - cx) < 1.35f32 && std.f32.abs(nz - cz) < 1.35f32 {
-                    let choice = hash_u64(i * 131u64 + st_tick + (gx + 100000).to_u64() * 17u64 + (gz + 100000).to_u64() * 31u64) % 4u64
-                    if choice == 1u64 {
-                        // Right turn
-                        let ndx = -dz
-                        let ndz = dx
-                        vvals[i].dir_x = ndx
-                        vvals[i].dir_z = ndz
-                        if std.f32.abs(ndx) > 0.5f32 {
-                            vvals[i].z = cz + (if ndx > 0.0f32 { LANE_OFFSET } else { -LANE_OFFSET })
-                        } else {
-                            vvals[i].x = cx + (if ndz > 0.0f32 { -LANE_OFFSET } else { LANE_OFFSET })
-                        }
-                    } else if choice == 2u64 {
-                        // Left turn
-                        let ndx = dz
-                        let ndz = -dx
-                        vvals[i].dir_x = ndx
-                        vvals[i].dir_z = ndz
-                        if std.f32.abs(ndx) > 0.5f32 {
-                            vvals[i].z = cz + (if ndx > 0.0f32 { LANE_OFFSET } else { -LANE_OFFSET })
-                        } else {
-                            vvals[i].x = cx + (if ndz > 0.0f32 { -LANE_OFFSET } else { LANE_OFFSET })
-                        }
-                    }
-                    vvals[i].turn_cooldown = 28u32
+        let bx = world_to_tile(v.x, 16.0f32)
+        let bz = world_to_tile(v.z, 16.0f32)
+        neighbours.clear()
+        for z in (bz - 1)..(bz + 2) {
+            for x in (bx - 1)..(bx + 2) {
+                let j = heads[traffic_bin(x, z)]
+                while j < cars.len() {
+                    if j != i { neighbours.push(j) }
+                    j = links[j]
                 }
             }
         }
+        let gap = 30.0f32
+        for j in neighbours.view_of() {
+            let x = cars[j].x - v.x
+            let z = cars[j].z - v.z
+            let forward = x * v.dir_x + z * v.dir_z
+            if forward > 0.0f32 && std.f32.abs(x * v.dir_z - z * v.dir_x) < 1.36f32 {
+                gap = std.f32.min(gap, forward - 2.85f32)
+            }
+        }
+        for h in pedestrians {
+            let x = h.x - v.x
+            let z = h.z - v.z
+            let forward = x * v.dir_x + z * v.dir_z
+            if forward > 0.0f32 && std.f32.abs(x * v.dir_z - z * v.dir_x) < 1.25f32 {
+                gap = std.f32.min(gap, forward - 2.1f32)
+            }
+        }
+        let safe = std.f32.sqrt(2.0f32 * 8.0f32 * std.f32.max(gap, 0.0f32))
+        let speed = std.f32.min(safe, std.f32.min(v.target_speed, v.speed + 5.0f32 * dt))
+        v.braking = speed < v.speed || speed == 0.0f32
+        v.speed = speed
+        let next = v
+        route_step(mut next, grid, std.f32.min(speed * dt, std.f32.max(0.0f32, gap)))
+        // Reserve the destination before committing the pose. Later vehicles
+        // see earlier reservations, including cars entering from a side road.
+        for j in neighbours.view_of() {
+            if overlaps(next, cars[j]) {
+                next = v
+                next.speed = 0.0f32
+                next.braking = true
+                break
+            }
+        }
+        cars[i] = next
     }
 }
 

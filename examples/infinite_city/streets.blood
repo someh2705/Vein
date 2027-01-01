@@ -50,3 +50,45 @@ priv fn walk(mut h: HumanPlayer, grid: CityGrid, tick: u64, dt: f32) {
         h.dir_z = next_z
     }
 }
+
+/// Route toward the assigned district along the long axis first. Reconsider at
+/// every junction. A driver who overshoots goes around the block.
+priv fn route_step(mut v: Vehicle, grid: CityGrid, distance: f32) {
+    let horizontal = v.dir_x != 0.0f32
+    let axis = if horizontal { v.x } else { v.z }
+    let sign = if horizontal { v.dir_x } else { v.dir_z }
+    let seed = if horizontal { grid.seed } else { grid.seed ^ 0x55AA_55AAu64 }
+    let line = world_to_tile(axis, grid.tile_size)
+    let advance = distance
+    if vein_procgen.is_arterial_line(seed, line, grid.arterial_period) {
+        let center = road_center(line, grid.tile_size)
+        let remaining = (if horizontal { v.goal_x } else { v.goal_z }) - center
+        let lateral = if horizontal { v.goal_z - v.z } else { v.goal_x - v.x }
+        if remaining * sign <= 0.0f32 || std.f32.abs(lateral) > std.f32.abs(remaining) {
+            let side = if lateral >= 0.0f32 { 1.0f32 } else { -1.0f32 }
+            let lane = center + (if horizontal { -side } else { side }) * LANE_OFFSET
+            let gap = (lane - axis) * sign
+            if gap >= 0.0f32 && gap <= advance {
+                v.x = v.x + v.dir_x * gap
+                v.z = v.z + v.dir_z * gap
+                advance = advance - gap
+                v.dir_x = if horizontal { 0.0f32 } else { side }
+                v.dir_z = if horizontal { side } else { 0.0f32 }
+            }
+        }
+    }
+    v.x = v.x + v.dir_x * advance
+    v.z = v.z + v.dir_z * advance
+}
+
+/// The dimensions come from the occupied envelope including lights.
+priv fn overlaps(a: Vehicle, b: Vehicle) -> bool {
+    let parallel = std.f32.abs(a.dir_x) == std.f32.abs(b.dir_x)
+    let x = if !parallel { 1.96f32 } else if a.dir_x != 0.0f32 { 2.60f32 } else { 1.32f32 }
+    let z = if !parallel { 1.96f32 } else if a.dir_z != 0.0f32 { 2.60f32 } else { 1.32f32 }
+    std.f32.abs(a.x - b.x) < x && std.f32.abs(a.z - b.z) < z
+}
+
+priv fn traffic_bin(x: i32, z: i32) -> u64 {
+    ((x & 31) + (z & 31) * 32).to_u64()
+}

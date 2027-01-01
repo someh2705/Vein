@@ -53,3 +53,24 @@ test "a pedestrian stays clear of generated lots through twenty turns" {
     }
     assert turns >= 20u32
 }
+
+test "traffic holds the correct lane and reserves disjoint footprints" {
+    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        let grid = CityGrid.default()
+        let done = run_infinite_city(grid, ScenarioClock.continuous(), 80u64)
+        let cars = done.state.fleet.vehicles.values_view()
+        let turns = 0u64
+        for i in 0u64..cars.len() {
+            let v = cars[i]
+            let horizontal = v.dir_x != 0.0f32
+            if horizontal != (i % 2u64 == 0u64) { turns = turns + 1u64 }
+            let lane = if horizontal { v.z - v.dir_x * LANE_OFFSET } else { v.x + v.dir_z * LANE_OFFSET }
+            let line = world_to_tile(lane, grid.tile_size)
+            assert std.f32.abs(lane - road_center(line, grid.tile_size)) < 0.001f32
+            let seed = if horizontal { grid.seed ^ 0x55AA_55AAu64 } else { grid.seed }
+            assert vein_procgen.is_arterial_line(seed, line, grid.arterial_period)
+            for j in 0u64..i { assert !overlaps(v, cars[j]) }
+        }
+        assert turns > 0u64
+    }
+}
