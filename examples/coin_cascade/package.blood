@@ -1,5 +1,4 @@
-/// coin_cascade: 2,000+ spinning metallic coins pouring through counter-rotating gears
-/// and two 3-link articulated arms into a containment bin (`App` + `Plugin` + typed `Access`).
+/// Coin Cascade — articulated arms and rotating gear contacts.
 Package {
     name: "coin_cascade"
     version: "4.18.0"

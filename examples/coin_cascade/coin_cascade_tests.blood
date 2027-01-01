@@ -14,8 +14,14 @@ test "coin_cascade fluent Engine simulates spinning coins with tight pin joints"
             world_height: 18.0f32,
             workers: 1u32,
         }
-        let res = run_cascade_sim(spec, .HeroPpm)
+        let .Some(res) = run_cascade_sim(spec, .HeroPpm) else {
+            assert false
+            return
+        }
         assert res.coins.len() == 24u64
+        assert res.entities.entity_count() == 29u64
+        let ids = res.coins.entities_view()
+        let bodies = res.coins.values_view()
         assert res.world.disk_count() == 24u64
         assert res.world.gear_count() == 5u64
         assert res.world.capsule_count() == 6u64
@@ -28,6 +34,9 @@ test "coin_cascade fluent Engine simulates spinning coins with tight pin joints"
         let dv = res.world.disks.view_of()
         let spinning = 0u64
         for i in 0u64..res.world.disk_count() {
+            assert res.entities.is_alive(ids[i])
+            assert bodies[i].body_index == i
+            assert bodies[i].x == dv.x[i] && bodies[i].angle == dv.angle[i]
             assert std.f32.is_finite(dv.x[i]) && std.f32.is_finite(dv.y[i])
             assert std.f32.is_finite(dv.omega[i])
             assert dv.y[i] >= -8.5f32

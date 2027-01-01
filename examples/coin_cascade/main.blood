@@ -1,16 +1,24 @@
 namespace coin_cascade
 
-// Components (`@derive(Copy, std.SoA, vein_ecs.Component)`) and Resources (`@derive(vein_ecs.Resource)`).
-@derive(Copy, std.SoA, Show, vein_ecs.Component)
-pub struct Coin {
-    pub kind: u32,
-    pub radius: f32,
+priv fn cascade(move app: vein_app.Engine<Cascade>) -> vein_app.Engine<Cascade> {
+    app
+        .add_system(.Startup, setup_cascade_stage)
+        .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
+        .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
 }
 
-@derive(Copy, std.SoA, Show, vein_ecs.Component)
-pub struct Gear {
-    pub gear_idx: u64,
-    pub motor_omega: f32,
+@derive(Copy)
+pub struct Cascade {
+    pub dispenser: Dispenser,
+    pub rng: CascadeRng,
+}
+
+priv fn machine_style(part: vein_app.MachinePart, i: u64) -> u32 {
+    match part {
+        .Gear => if i == 2u64 { 2u32 } else { (i % 2u64).to_u32() },
+        .Capsule => if i < 3u64 { 1u32 } else { 0u32 },
+        .Segment => if i == 0u64 { 1u32 } else if i == 3u64 || i == 4u64 { 2u32 } else { 0u32 },
+    }
 }
 
 @derive(Copy, Show, vein_ecs.Resource)
@@ -21,12 +29,13 @@ pub struct Dispenser {
 }
 
 /// Run condition: true while the top hopper still has coins left to dispense.
-pub fn has_remaining_coins(ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser, CascadeRng)>) -> bool {
-    ctx.state.2.spawned < ctx.state.2.target_total
+pub fn has_remaining_coins(ctx: vein_app.Ctx<Cascade>) -> bool {
+    ctx.state.dispenser.spawned < ctx.state.dispenser.target_total
 }
 
 /// Startup system: places the static hopper housing and 2D HRC studio lights once.
-pub fn setup_cascade_stage(mut ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser, CascadeRng)>) {
+pub fn setup_cascade_stage(mut ctx: vein_app.Ctx<Cascade>) {
+    ctx.style = machine_style
     match move ctx.render_2d {
         .Some(r2) => {
             r2.scene.rects.push(ichor.RasterRect2D {
@@ -45,41 +54,18 @@ pub fn setup_cascade_stage(mut ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser,
 }
 
 /// FixedUpdate system: spawns batches of coins from the top hopper into the 2D physics world.
-pub fn coin_dispenser(mut ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser, CascadeRng)>) {
-    let rem = ctx.state.2.target_total - ctx.state.2.spawned
-    let batch = if ctx.state.2.rate_per_tick < rem { ctx.state.2.rate_per_tick } else { rem }
-    match move ctx.physics_2d {
-        .Some(p2) => {
-            let next = spawn_coin_batch(mut p2.world, mut ctx.state.3, batch, ctx.state.2.spawned)
-            let wd = p2.world.disks.view_of()
-            for i in ctx.state.2.spawned..next {
-                ctx.state.0.push(Coin { kind: wd.kind[i], radius: wd.radius[i] })
-            }
-            ctx.state.2.spawned = next
-            ctx.physics_2d = .Some(move p2)
-        },
-        .None => { ctx.physics_2d = .None },
-    }
-}
-
-/// FixedUpdate system: drives motorized gears from the `Gear.SoA` component table.
-pub fn gear_motor(mut ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser, CascadeRng)>) {
-    match move ctx.physics_2d {
-        .Some(p2) => {
-            let gv = ctx.state.1.view_of()
-            let gm = p2.world.gears.view_of_mut()
-            for i in 0u64..ctx.state.1.len() {
-                let idx = gv.gear_idx[i]
-                if idx < gm.len() { gm[idx].motor_omega = gv.motor_omega[i] }
-            }
-            ctx.physics_2d = .Some(move p2)
-        },
-        .None => { ctx.physics_2d = .None },
+pub fn coin_dispenser(mut ctx: vein_app.Ctx<Cascade>) {
+    let rem = ctx.state.dispenser.target_total - ctx.state.dispenser.spawned
+    let batch = if ctx.state.dispenser.rate_per_tick < rem { ctx.state.dispenser.rate_per_tick } else { rem }
+    for _ in 0u64..batch {
+        let coin = next_coin(mut ctx.state.rng, ctx.state.dispenser.spawned)
+        if ctx.spawn_disk(coin) is .None { return }
+        ctx.state.dispenser.spawned = ctx.state.dispenser.spawned + 1u64
     }
 }
 
 /// Conditional Update system: enables the final hero frame render (automatic 2D extraction handles geometry).
-pub fn enable_final_render(mut ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser, CascadeRng)>) {
+pub fn enable_final_render(mut ctx: vein_app.Ctx<Cascade>) {
     match move ctx.render_2d {
         .Some(r2) => {
             r2.enabled = true
@@ -93,7 +79,8 @@ pub fn enable_final_render(mut ctx: vein_app.Ctx<(Coin.SoA, Gear.SoA, Dispenser,
 pub enum CascadeMode { HeroPpm, StreamVideo }
 
 pub struct CascadeResult {
-    pub coins: Coin.SoA,
+    pub coins: vein_ecs.ComponentColumn<osteon.RigidBody2DComp>,
+    pub entities: vein_ecs.World,
     pub world: osteon.PhysicsWorld2DRot,
     pub rgb: Vec<u8>,
     pub stats: osteon.RotStepStats2D,
@@ -105,13 +92,9 @@ pub struct CascadeResult {
 pub fn run_cascade_sim(
     spec: CascadeSpec,
     mode: CascadeMode,
-) -> CascadeResult needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+) -> Option<CascadeResult> needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     let pw = osteon.PhysicsWorld2DRot.new()
     build_cascade_machine(mut pw)
-    let gears = Gear.SoA.new()
-    for i in 0u64..pw.gear_count() {
-        gears.push(Gear { gear_idx: i, motor_omega: pw.gears[i].motor_omega })
-    }
     let physics_2d = osteon.Physics2DState.new(move pw, CascadeSpec.physics_config(), spec.dt)
     physics_2d.use_avbd = true
     physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 0u64, base_omega: 1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 0.0f32, max_torque: 95.0f32 })
@@ -132,13 +115,10 @@ pub fn run_cascade_sim(
     let disp = Dispenser { spawned: 0u64, target_total: spec.total_coins, rate_per_tick: spec.coins_per_tick }
     let rng = CascadeRng { state: spec.seed }
 
-    let done = vein_app.Engine.new((Coin.SoA.new(), move gears, disp, rng))
+    let done = vein_app.Engine.new(Cascade { dispenser: disp, rng })
         .add_plugin(.Physics2D(move physics_2d))
         .add_plugin(.Render2D(ichor.Render2DState.new(move scene, render_cfg, stream)))
-        .add_system(.Startup, setup_cascade_stage)
-        .add_system_if(.FixedUpdate, has_remaining_coins, coin_dispenser)
-        .add_system(.FixedUpdate, gear_motor)
-        .add_system_if(.Update, vein_app.on_last_frame, enable_final_render)
+        .install(cascade)
         .run_with(vein_app.Runner.headless(spec.total_ticks, 60u32)) { ctx =>
             if stream {
                 if ctx.render_2d is .Some(r2) {
@@ -147,29 +127,20 @@ pub fn run_cascade_sim(
             }
         }
 
-    let (final_world, final_stats) = match move done.physics_2d {
-        .Some(p2) => (move p2.world, p2.stats),
-        .None => (
-            osteon.PhysicsWorld2DRot.new(),
-            osteon.RotStepStats2D {
-                disk_count: 0u64, active_disk_pairs: 0u64, gear_hits: 0u64,
-                capsule_hits: 0u64, segment_hits: 0u64, max_joint_error: 0.0f32, max_speed: 0.0f32,
-            },
-        ),
-    }
-    let final_rgb = match move done.render_2d {
-        .Some(r2) => move r2.output.rgb,
-        .None => Vec.new<u8>(),
-    }
-
-    CascadeResult {
-        coins: move done.state.0,
-        world: move final_world,
-        rgb: move final_rgb,
-        stats: final_stats,
-        physics_ns: done.timings.fixed_ns,
-        render_ns: done.timings.render_ns,
-    }
+    let physics_ns = done.timings.fixed_ns
+    let render_ns = done.timings.render_ns
+    let .Some(render) = move done.render_2d else { return .None }
+    done.render_2d = .None
+    let .Some((entities, machine, physics)) = done.finish_machine() else { return .None }
+    .Some(CascadeResult {
+        coins: move machine.bodies,
+        entities: move entities,
+        world: move physics.world,
+        rgb: move render.output.rgb,
+        stats: physics.stats,
+        physics_ns,
+        render_ns,
+    })
 }
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
@@ -179,14 +150,14 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let hero_4k = try { std.sys.Fs.exists("/tmp/vein_coin_cascade_4k.flag")? } catch { std.sys.IoError { .. } => false }
         let stream_mode = video_4k || (try { std.sys.Fs.exists("/tmp/vein_coin_cascade_video.flag")? } catch { std.sys.IoError { .. } => false })
         let spec = if video_4k {
-            CascadeSpec { width: 3840u32, height: 2160u32, total_ticks: 360u64, coins_per_tick: 6u64, ..base_spec }
+            CascadeSpec { width: 3840u32, height: 2160u32, total_ticks: 360u64, coins_per_tick: 3u64, ..base_spec }
         } else if hero_4k {
             CascadeSpec { width: 3840u32, height: 2160u32, ..base_spec }
         } else {
             base_spec
         }
         let mode: CascadeMode = if stream_mode { .StreamVideo } else { .HeroPpm }
-        let res = run_cascade_sim(spec, mode)
+        let .Some(res) = run_cascade_sim(spec, mode) else { return }
         if stream_mode { return }
         let ppm_path = "/tmp/vein_coin_cascade.ppm"
         let ppm = ichor.encode_restir_ppm_p6(spec.width, spec.height, res.rgb.view_of())
