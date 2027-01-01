@@ -36,13 +36,14 @@ pub struct DiningRunResult {
 
 /// Runs `frames` of the 2026 Split Radiance Cascades walkthrough via `vein_app.Engine`.
 pub fn run_dining_walkthrough(
+    vase: ichor.StaticMesh,
     width: u32,
     height: u32,
     frames: u64,
     stream: bool,
     workers: u32,
 ) -> DiningRunResult needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    let scene = build_dining_room_scene(width, height)
+    let scene = build_dining_room_scene(width, height, vase)
     let cfg = ichor.Src3DConfig {
         exposure: 1.18f32,
         sun_intensity: 5.2f32,
@@ -78,13 +79,14 @@ pub fn run_dining_walkthrough(
 }
 
 pub fn run_dining_walkthrough_range(
+    vase: ichor.StaticMesh,
     width: u32,
     height: u32,
     total_frames: u64,
     start_f: u64,
     end_f: u64,
 ) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    let scene = build_dining_room_scene(width, height)
+    let scene = build_dining_room_scene(width, height, vase)
     let cfg = ichor.Src3DConfig {
         exposure: 1.18f32,
         sun_intensity: 5.2f32,
@@ -106,29 +108,34 @@ pub fn run_dining_walkthrough_range(
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } {
+        let path = "examples/nordic_dining/assets/fluted.stl"
+        let .Some(vase) = vein_app.load_binary_stl(path) else {
+            std.sys.Stdio.eprintln("Cannot load binary STL: ${path}")
+            return
+        }
         let p1 = try { std.sys.Fs.exists("/tmp/vein_dining_4k_p1.flag")? } catch { std.sys.IoError { .. } => false }
         let p2 = try { std.sys.Fs.exists("/tmp/vein_dining_4k_p2.flag")? } catch { std.sys.IoError { .. } => false }
         let p3 = try { std.sys.Fs.exists("/tmp/vein_dining_4k_p3.flag")? } catch { std.sys.IoError { .. } => false }
         if p1 || p2 || p3 {
             let sf = if p1 { 0u64 } else if p2 { 60u64 } else { 120u64 }
             let ef = if p1 { 60u64 } else if p2 { 120u64 } else { 180u64 }
-            run_dining_walkthrough_range(3840u32, 2160u32, 180u64, sf, ef)
+            run_dining_walkthrough_range(vase, 3840u32, 2160u32, 180u64, sf, ef)
             return
         }
         let video_4k = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
         if video_4k {
-            let _ = run_dining_walkthrough(3840u32, 2160u32, 180u64, true, 0u32)
+            let _ = run_dining_walkthrough(vase, 3840u32, 2160u32, 180u64, true, 0u32)
             return
         }
         let video_mode = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_video.flag")? } catch { std.sys.IoError { .. } => false }
         if video_mode {
-            let _ = run_dining_walkthrough(768u32, 432u32, 120u64, true, 0u32)
+            let _ = run_dining_walkthrough(vase, 768u32, 432u32, 120u64, true, 0u32)
             return
         }
         let hero_4k = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_4k.flag")? } catch { std.sys.IoError { .. } => false }
         let w = if hero_4k { 3840u32 } else { 960u32 }
         let h = if hero_4k { 2160u32 } else { 540u32 }
-        let res = run_dining_walkthrough(w, h, 1u64, false, 0u32)
+        let res = run_dining_walkthrough(vase, w, h, 1u64, false, 0u32)
         let ppm_path = "/tmp/vein_nordic_dining.ppm"
         let ppm = ichor.encode_restir_ppm_p6(w, h, res.rgb.view_of())
         let wrote = try { std.sys.Fs.write_atomic(ppm_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }

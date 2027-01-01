@@ -23,6 +23,14 @@ Use `resource_system` for updates that need only the game resource and frame clo
 
 The city and studio plugins each accept a named state type. A plugin for the wrong state fails type checking. The built-in plugins remain runtime choices. A missing 2D solver makes `spawn_disk` return `.None` without allocating an entity.
 
+## Static mesh assets
+
+Run the examples from the repository root. Nordic Dining loads [fluted.stl](../examples/nordic_dining/assets/fluted.stl) once at startup. Replace it with a binary STL exported with Y up, a centered base at the origin, and millimeters as the source units. The included vase is 239 mm tall. Run `python3 scripts/make_vase.py` to regenerate it.
+
+- [vein_app.load_binary_stl](../pkg/vein_app/mesh.blood) owns file access. A missing or invalid file returns `.None`.
+- [ichor.StaticMesh.from_binary_stl](../pkg/ichor/stl.blood) accepts up to one million triangles. It checks the facet count and rejects degenerate or non-finite geometry. It derives flat normals from winding.
+- [build_dining_room_scene](../examples/nordic_dining/interior.blood) borrows the mesh. Calling `vase.place(mut prims, origin, 0.001f32, p.glossy_white)` converts millimeters to meters and assigns a scene material. Each placement adds triangles to the BVH input. STL has no standard UVs or scene hierarchy.
+
 ## City scene streaming
 
 [The authoring pass](../examples/infinite_city/bake.blood) runs the scripted route without rendering. It writes missing 24 m districts as versioned files under `/tmp/vein_city_v1_*.vsp`. A still prepares only the final visible set. Each file carries a spatial key, record count, world-space bounds and material slots. Change the prefix version when authoring rules change.

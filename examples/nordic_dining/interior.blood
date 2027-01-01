@@ -104,7 +104,7 @@ priv fn add_curved_chair(
 }
 
 /// Builds the complete sunlit Scandinavian dining room interior BVH and lighting rig.
-pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
+pub fn build_dining_room_scene(width: u32, height: u32, vase: ichor.StaticMesh) -> ichor.Src3DScene {
     let mats = Vec.new<ichor.Src3DMaterial>()
     let p = build_palette(mut mats)
     let prims = Vec.new<ichor.RtPrim>()
@@ -160,11 +160,8 @@ pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
     // Matte black round serving tray + smooth lathed white ceramic vase & delicate foliage + small planter + magazine
     push_cyl(mut prims, -0.45f32, -0.05f32, 0.78f32, 0.796f32, 0.28f32, p.matte_black)
     push_cone(mut prims, -0.45f32, -0.05f32, 0.794f32, 0.842f32, 0.28f32, 0.285f32, p.matte_black, 0u32)
-    // 4-tier smooth lathed ceramic vase profile
-    push_cone(mut prims, -0.34f32, 0.02f32, 0.796f32, 0.845f32, 0.056f32, 0.078f32, p.glossy_white, 1u32)
-    push_cone(mut prims, -0.34f32, 0.02f32, 0.845f32, 0.915f32, 0.078f32, 0.076f32, p.glossy_white, 1u32)
-    push_cone(mut prims, -0.34f32, 0.02f32, 0.915f32, 0.985f32, 0.076f32, 0.042f32, p.glossy_white, 1u32)
-    push_cone(mut prims, -0.34f32, 0.02f32, 0.985f32, 1.035f32, 0.042f32, 0.032f32, p.glossy_white, 1u32)
+    // The artist asset is Y-up in millimeters. Scene coordinates are meters.
+    let _ = vase.place(mut prims, vein_math.vec3(-0.34f32, 0.796f32, 0.02f32), 0.001f32, p.glossy_white)
     // Sculpted eucalyptus branches with layered botanical leaf blades
     push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.27f32, 1.46f32, 0.06f32, 0.0040f32, p.leaf_green)
     push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.42f32, 1.41f32, -0.05f32, 0.0040f32, p.leaf_green)

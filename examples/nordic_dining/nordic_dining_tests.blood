@@ -1,8 +1,18 @@
 namespace nordic_dining
 
 test "nordic_dining fluent Engine builds radiance cache and renders walkthrough frames" {
-    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
-        let scene = build_dining_room_scene(12u32, 8u32)
+    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, std.sys.MemFs } {
+        assert vein_app.load_binary_stl("/vase.stl") is .None
+        let data = Vec.new<u8>()
+        for _ in 0u64..134u64 { data.push(0u8) }
+        data[80] = 1u8
+        data[110] = 200u8
+        data[111] = 66u8
+        data[126] = 200u8
+        data[127] = 66u8
+        std.sys.Fs.write("/vase.stl", data)?
+        let .Some(vase) = vein_app.load_binary_stl("/vase.stl") else { assert false; return }
+        let scene = build_dining_room_scene(12u32, 8u32, vase)
         let cfg = ichor.Src3DConfig {
             probe_nx: 2u32,
             probe_ny: 2u32,
