@@ -56,3 +56,17 @@ test "glass_room Runner.once pipeline renders raw QMC+NEE deterministically with
         assert gr_starts_with(o4.report, "=== Vein v4.11.0 Glass Room")
     }
 }
+
+test "glass_room 2025-2026 ECS ReSTIR-CGNS pipeline validates at compile time and traces glass/metal" {
+    assert GlassRoomRestirPipeline.pass_count() == 5u64
+    assert GlassRoomRestirSchedule.system_count() == 5u64
+    assert GlassRoomRestirPipeline.pipeline_plan().contains("rt_restir_spatial_cgns_system")
+
+    provide { std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        let res = run_glass_room_restir(20u32, 12u32, 2u64)
+        assert res.frames == 2u64
+        assert res.total_rays > 20u64 * 12u64 * 2u64
+        assert res.rgb.len() == 20u64 * 12u64 * 3u64
+    }
+}
+

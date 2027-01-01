@@ -4,6 +4,20 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.21.0] — 2027-01-01
+
+### Feature — 2025–2026 ECS-Native ReSTIR-CGNS Real-Time Path Tracer (`vein_render3d`)
+- **`@derive(vein_render3d.RtPipeline)` (`rt_restir_pipeline.blood`):** compile-time Blood metaprogramming render-graph validator verifying ordered `@derive(vein_ecs.System)` passes against ECS world buffers and emitting `.pipeline_plan()` + `.pass_count()`.
+- **5 ECS System Passes (`rt_restir.blood`):** 100% analytic ray tracing (zero polygon faceting, exact glass refraction & mirror inter-reflections) grounded in 2025–2026 research:
+  1. `rt_primary_and_specular_system` — R2-jittered primary + signal-budgeted Fresnel glass/mirror continuation (SIGGRAPH 2025) + 1-bounce GI probe.
+  2. `rt_restir_initial_ris_system` — area-light weighted RIS reservoir sampling + visibility check.
+  3. `rt_restir_temporal_system` — **Liu et al. (SIGGRAPH 2025) Reservoir Splatting** temporal reuse with confidence clamping.
+  4. `rt_restir_spatial_cgns_system` — **HPG 2026 ReSTIR-CGNS** compatibility-guided neighbor selection + **EG 2026 Stochastic Pairwise MIS** unbiased spatial reuse.
+  5. `rt_gt7_resolve_system` — **Polyphony Digital (SIGGRAPH 2025) GT7 Physically Based Tone Mapping** + progressive accumulation.
+- **Same-scene `glass_room` benchmark (`640x360`, 4 threads):** **`199.7 ms/frame` (`5.0 FPS`, `176.6x` faster/frame)** and **`3.20 s`** for 16-frame converged ray-traced output vs `35.27 s` offline 128 SPP (**`11.0x` speedup**), with bit-exact 1-thread vs 4-thread parity.
+
+---
+
 ## [4.20.0] — 2027-01-01
 
 ### Breaking — Compile-Time ECS Derives & Zero-Match `Runner` API

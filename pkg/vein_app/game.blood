@@ -41,6 +41,7 @@ pub const SCHEDULE_FIELDS: [str; 7] = ["startup", "first", "pre_update", "fixed_
 
 priv const CAP_NAMES: [str; 4] = ["Clock", "Tasks", "Stdio", "Fs"]
 
+@derive(Copy)
 priv struct SysEntry {
     stage: u32,
     def: std.meta.Def,

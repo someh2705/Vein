@@ -1,0 +1,190 @@
+namespace vein_render3d
+
+// ---------------------------------------------------------------------------
+// Compile-time Render-Graph Deriver: `@derive(vein_render3d.RtPipeline)`.
+//
+// Applied to a struct binding a `world` type and an ordered `passes` tuple of
+// `@derive(vein_ecs.System)` companions:
+//
+//     @derive(vein_render3d.RtPipeline)
+//     pub struct MyRtPipeline {
+//         world: MyRtWorld,
+//         passes: (
+//             rt_primary_and_specular_system.System,
+//             rt_restir_initial_ris_system.System,
+//             rt_restir_temporal_system.System,
+//             rt_restir_spatial_cgns_system.System,
+//             rt_gt7_resolve_system.System,
+//         ),
+//     }
+//
+// At compile time the deriver:
+//   1. Verifies every pass is a `@derive(vein_ecs.System)` companion.
+//   2. Resolves every `Read<T>` / `Write<T>` parameter against fields of `world`.
+//   3. Tracks Read-After-Write (RAW) dependencies across passes and emits
+//      `{T}.pipeline_plan() -> str` and `{T}.pass_count() -> u64`.
+// ---------------------------------------------------------------------------
+
+/// Compile-time render-graph validator for ordered `@derive(vein_ecs.System)` render passes.
+@deriver(derive_rt_pipeline, outputs: ["fn {T}.pipeline_plan", "fn {T}.pass_count"])
+@uses(vein_ecs.Read, vein_ecs.Write, vein_ecs.NeedsClock, vein_ecs.NeedsTasks, vein_ecs.NeedsStdio, vein_ecs.NeedsFs)
+pub trait RtPipeline {}
+
+priv fn rp_struct_fields(s: std.meta.Schema, ty: std.meta.Ty) -> Option<Vec<std.meta.Field>> {
+    match std.meta.ty_node(s, ty) {
+        .Named { def, .. } => match std.meta.def_info(s, def).shape {
+            .Struct { fields, .. } => .Some(fields.clone()),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+priv fn rp_tuple_items(s: std.meta.Schema, ty: std.meta.Ty) -> Vec<std.meta.Ty> {
+    match std.meta.ty_node(s, ty) {
+        .Tuple { items } => items.clone(),
+        _ => [ty],
+    }
+}
+
+priv fn rp_named_def(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Def> {
+    match std.meta.ty_node(s, ty) {
+        .Named { def, .. } => .Some(def),
+        _ => .None,
+    }
+}
+
+priv fn rp_same_ty(s: std.meta.Schema, a: std.meta.Ty, b: std.meta.Ty) -> bool {
+    if a.id == b.id { return true }
+    match std.meta.ty_node(s, a) {
+        .Named { def: da, args: aa } => match std.meta.ty_node(s, b) {
+            .Named { def: db, args: ab } => {
+                if da.id != db.id || aa.len() != ab.len() { return false }
+                for i in 0u64..aa.len() {
+                    if !rp_same_ty(s, aa[i], ab[i]) { return false }
+                }
+                true
+            },
+            _ => false,
+        },
+        .Scalar { kind: ka } => match std.meta.ty_node(s, b) {
+            .Scalar { kind: kb } => ka == kb,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Deriver for `RtPipeline`: validates ECS world bindings and emits render-graph plan.
+pub fn derive_rt_pipeline(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let write_def = s.uses[1]
+    let fields = s.fields()
+
+    let world_ty_opt: Option<std.meta.Ty> = .None
+    let passes_ty_opt: Option<std.meta.Ty> = .None
+    for f in fields {
+        if f.name == "world" {
+            world_ty_opt = .Some(f.ty)
+        } else if f.name == "passes" {
+            passes_ty_opt = .Some(f.ty)
+        } else {
+            return .Refuse { field: f.name.clone(), reason: "`@derive(vein_render3d.RtPipeline)` only allows `world` and `passes` fields" }
+        }
+    }
+    let world_ty = match world_ty_opt {
+        .Some(t) => t,
+        .None => return .Refuse { field: info.name.clone(), reason: "`@derive(vein_render3d.RtPipeline)` needs a `world: <RtWorld>` field" },
+    }
+    let passes_ty = match passes_ty_opt {
+        .Some(t) => t,
+        .None => return .Refuse { field: info.name.clone(), reason: "`@derive(vein_render3d.RtPipeline)` needs a `passes: (...)` field" },
+    }
+    let world_fields = match rp_struct_fields(s, world_ty) {
+        .Some(wf) => wf,
+        .None => return .Refuse { field: "world", reason: "`world` must be a struct of ECS resources and SoA buffers" },
+    }
+
+    let pass_tys = rp_tuple_items(s, passes_ty)
+    let report = "${info.path} render graph (${pass_tys.len()} passes, validated at compile time)"
+    let pass_idx = 0u64
+    for pty in pass_tys {
+        let pdef = match rp_named_def(s, pty) {
+            .Some(d) => d,
+            .None => return .Refuse { field: "passes", reason: "every pass must be a `name.System` companion from `@derive(vein_ecs.System)`" },
+        }
+        let pinfo = std.meta.def_info(s, pdef)
+        let pname = pinfo.path.clone()
+        let pfields = match pinfo.shape {
+            .Struct { fields: sf, .. } => sf.clone(),
+            _ => return .Refuse { field: pname, reason: "render pass must be a `@derive(vein_ecs.System)` companion" },
+        }
+        let reads = ""
+        let writes = ""
+        for sf in pfields {
+            let wrapper = rp_named_def(s, sf.ty)
+            let is_cap = false
+            for ci in 0u64..4u64 {
+                if wrapper is .Some(wd) && wd.id == s.uses[2u64 + ci].id { is_cap = true }
+            }
+            if !is_cap {
+                let (wdef, inner) = match std.meta.ty_node(s, sf.ty) {
+                    .Named { def, args: targs } => {
+                        if targs.len() != 1u64 {
+                            return .Refuse { field: pname, reason: "`${pname}` is not a `@derive(vein_ecs.System)` companion" }
+                        }
+                        (def, targs[0])
+                    },
+                    _ => return .Refuse { field: pname, reason: "`${pname}` is not a `@derive(vein_ecs.System)` companion" },
+                }
+                let writes_it = wdef.id == write_def.id
+                let chosen = ""
+                for wf in world_fields {
+                    if wf.name == sf.name && rp_same_ty(s, wf.ty, inner) { chosen = wf.name.clone() }
+                }
+                if chosen == "" {
+                    let count = 0u64
+                    for wf in world_fields {
+                        if rp_same_ty(s, wf.ty, inner) {
+                            chosen = wf.name.clone()
+                            count = count + 1u64
+                        }
+                    }
+                    if count > 1u64 {
+                        return .Refuse { field: pname, reason: "`${pname}` param `${sf.name}` is ambiguous across world fields" }
+                    }
+                }
+                if chosen == "" {
+                    return .Refuse { field: pname, reason: "`${pname}` param `${sf.name}` matches no field of `world`" }
+                }
+                if writes_it { writes = "${writes} ${chosen}" } else { reads = "${reads} ${chosen}" }
+            }
+        }
+        report = "${report}\n  [${pass_idx}] ${pname}  reads:[${reads} ] writes:[${writes} ]"
+        pass_idx = pass_idx + 1u64
+    }
+
+    let rep_expr = std.meta.str_lit(mut b, report)
+    let cnt_expr = std.meta.u64_lit(mut b, pass_tys.len())
+    let strty = std.meta.push_ty(mut b, .Str)
+    let u64t = std.meta.u64_ty(mut b)
+    std.meta.items(b, [
+        std.meta.Item.Fn {
+            name: "${info.name}.pipeline_plan",
+            params: [],
+            return_type: strty,
+            needs: [],
+            overflow: .Default,
+            body: rep_expr,
+        },
+        std.meta.Item.Fn {
+            name: "${info.name}.pass_count",
+            params: [],
+            return_type: u64t,
+            needs: [],
+            overflow: .Default,
+            body: cnt_expr,
+        },
+    ])
+}

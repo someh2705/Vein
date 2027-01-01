@@ -16,18 +16,24 @@ namespace vein_ecs
 // ---------------------------------------------------------------------------
 
 /// Read access to `T` inside a system companion type (compile-time marker, zero-sized).
+@derive(Copy)
 pub struct Read<T> {}
 
 /// Write access to `T` inside a system companion type (compile-time marker, zero-sized).
+@derive(Copy)
 pub struct Write<T> {}
 
 /// Capability marker: the system needs `std.sys.Clock`.
+@derive(Copy)
 pub struct NeedsClock {}
 /// Capability marker: the system needs `std.tasks.Tasks` (parallel workers).
+@derive(Copy)
 pub struct NeedsTasks {}
 /// Capability marker: the system needs `std.sys.Stdio`.
+@derive(Copy)
 pub struct NeedsStdio {}
 /// Capability marker: the system needs `std.sys.Fs`.
+@derive(Copy)
 pub struct NeedsFs {}
 
 /// Marks a function as an ECS system. See the module comment for the generated items.
