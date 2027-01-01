@@ -4,6 +4,19 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [5.3.0] — 2027-01-01
+
+### Refactor — Full Legacy Cleanup & Single-Architecture Unification
+- **Removed All Superseded Boilerplate Derivers:**
+  - Deleted legacy `pkg/vein_app/game.blood` (`@derive(Plugin)` / `@derive(Schedule)`), `pkg/vein_app/game_derive.blood`, `pkg/vein_ecs/app_derive.blood`, `pkg/ichor/rt_restir_pipeline.blood` (`@derive(RenderPipeline)` / `@derive(RtPipeline)`), and `pkg/osteon/pipeline.blood` (`@derive(PhysicsPipeline)`).
+  - Removed unused dummy `*Plugin` structs from `pkg/ichor/bundles.blood` and `pkg/osteon/bundles.blood` and removed dead `SysArgs`/`SystemExec` codegen from `pkg/vein_ecs/system.blood`.
+- **100% Unified Examples on `vein_app.Engine<S>`:**
+  - Removed remaining legacy `GlassRoomWorld`, `GlassRoomPlugin`, `GlassRoomSchedule`, and `Runner.once().run_stages(...)` from `examples/glass_room/main.blood`, unifying both QMC and ReSTIR paths on `vein_app.Engine`.
+  - Unified the 4K video rendering loop in `examples/ocean_balls/main.blood` onto `vein_app.Engine.empty().use_physics_3d(...).run_with(...)`.
+  - Cleaned all test suites (`ichor`, `osteon`, `vein_app`, `examples/*`) so zero legacy `Schedule`/`Pipeline`/`World` definitions remain anywhere in the workspace.
+
+---
+
 ## [5.2.0] — 2027-01-01
 
 ### Feature — Bevy-Style Fluent `Engine<S>` API + Blood-Native **VSN (Vein Scene Notation)** DSL

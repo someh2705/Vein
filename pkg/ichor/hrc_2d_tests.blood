@@ -1,31 +1,6 @@
 namespace ichor
 
-/// Test ECS world proving 2D HRC+GT7 uses the exact same `@derive(ichor.RenderPipeline)` as 3D.
-priv struct Hrc2DTestWorld {
-    scene: Ichor2DScene,
-    cfg: Ichor2DConfig,
-    sdf: Ichor2DSdfBuffer,
-    hrc: Ichor2DHrcBuffer,
-    output: Ichor2DOutput,
-}
 
-@derive(RenderPipeline)
-priv struct Hrc2DTestPipeline {
-    world: Hrc2DTestWorld,
-    passes: (
-        ichor_2d_sdf_raster_system.System,
-        ichor_2d_hrc_gi_system.System,
-        ichor_2d_gt7_resolve_system.System,
-    ),
-}
-
-test "RenderPipeline derive validates 3-pass 2D HRC+GT7 ECS render graph at compile time" {
-    assert Hrc2DTestPipeline.pass_count() == 3u64
-    let plan = Hrc2DTestPipeline.pipeline_plan()
-    assert plan.contains("ichor_2d_sdf_raster_system")
-    assert plan.contains("ichor_2d_hrc_gi_system")
-    assert plan.contains("ichor_2d_gt7_resolve_system")
-}
 
 test "2025 HRC 2D GI propagates emitter radiance and occludes behind opaque barrier" {
     provide { std.tasks.Tasks.Deterministic } {

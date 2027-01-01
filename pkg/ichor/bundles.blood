@@ -1,13 +1,12 @@
 namespace ichor
 
 // ---------------------------------------------------------------------------
-// Engine-managed Ichor rendering plugins (`ichor.Render2D`, `ichor.Render3D`,
-// `ichor.PathTrace3D`).
+// Engine-managed Ichor rendering states (`Render2DState`, `Render3DState`,
+// `PathTrace3DState`).
 //
 // Encapsulate all multi-pass intermediate buffers (2D SDF + HRC GI, 3D SRC
-// radiance cache + G-buffer, 3D ReSTIR-CGNS hit/reservoir buffers) behind
-// 1-line plugins for `@derive(vein_app.Game)` — zero RenderPipeline boilerplate
-// in application code.
+// radiance cache + G-buffer, 3D ReSTIR-CGNS hit/reservoir buffers) for
+// `vein_app.Engine.use_render_2d` / `use_render_3d` / `use_pathtrace_3d`.
 // ---------------------------------------------------------------------------
 
 /// Engine-managed 2D SDF + Holographic Radiance Cascades GI + GT7 renderer state.
@@ -45,12 +44,7 @@ pub fn ichor_render_2d_system(mut render_2d: Render2DState) needs { std.tasks.Ta
     render_2d.frames_rendered = render_2d.frames_rendered + 1u64
 }
 
-/// 1-line 2D rendering plugin for `@derive(vein_app.Game)`.
-pub struct Render2DPlugin {
-    post_update: ichor_render_2d_system.System,
-}
-
-/// Engine-managed real-time 3D Surface Radiance Cache + GT7 renderer state.
+/// Engine-managed real-time 3D Surface Radiance Cache + GT7 renderer state for `vein_app.Engine.use_render_3d`.
 @derive(vein_ecs.Resource)
 pub struct Render3DState {
     pub scene: Src3DScene,
@@ -88,13 +82,7 @@ pub fn ichor_render_3d_system(mut render_3d: Render3DState) needs { std.tasks.Ta
     render_3d.frames_rendered = render_3d.frames_rendered + 1u64
 }
 
-/// 1-line real-time 3D SRC rendering plugin for `@derive(vein_app.Game)`.
-pub struct Render3DPlugin {
-    startup: ichor_render_3d_init_system.System,
-    update: ichor_render_3d_system.System,
-}
-
-/// Engine-managed 3D ReSTIR-CGNS path-tracing renderer state.
+/// Engine-managed 3D ReSTIR-CGNS path-tracing renderer state for `vein_app.Engine.use_pathtrace_3d`.
 @derive(vein_ecs.Resource)
 pub struct PathTrace3DState {
     pub scene: CompiledRtScene,
@@ -131,9 +119,4 @@ pub fn ichor_pathtrace_3d_system(mut pathtrace_3d: PathTrace3DState) needs { std
     rt_restir_spatial_cgns_system(pathtrace_3d.scene, pathtrace_3d.cfg, pathtrace_3d.hits, mut pathtrace_3d.reservoirs, mut pathtrace_3d.output)
     rt_gt7_resolve_system(pathtrace_3d.cfg, pathtrace_3d.hits, pathtrace_3d.reservoirs, mut pathtrace_3d.output)
     pathtrace_3d.frames_rendered = pathtrace_3d.frames_rendered + 1u64
-}
-
-/// 1-line 3D ReSTIR-CGNS path-tracing plugin for `@derive(vein_app.Game)`.
-pub struct PathTrace3DPlugin {
-    update: ichor_pathtrace_3d_system.System,
 }

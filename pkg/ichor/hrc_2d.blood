@@ -9,9 +9,9 @@ namespace ichor
 //   - Polyphony Digital (SIGGRAPH 2025), "GT7 Physically Based Tone Mapping"
 //
 // Unified with Ichor 3D:
-//   - Uses the exact same `@derive(ichor.RenderPipeline)` compile-time render-graph
-//     validator, `@derive(vein_ecs.System)` standalone passes, `@derive(vein_ecs.Resource)`
-//     buffers, and `tonemap_gt7_2025` tone mapper as the 3D ReSTIR-CGNS path tracer.
+//   - Driven via `Render2DState` and `vein_app.Engine.use_render_2d`, sharing
+//     the same `@derive(vein_ecs.Resource)` buffers and `tonemap_gt7_2025` tone
+//     mapper as the 3D ReSTIR-CGNS path tracer.
 // ---------------------------------------------------------------------------
 
 priv const HRC_STRIP_ROWS: u32 = 16u32

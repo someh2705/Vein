@@ -1,7 +1,6 @@
 namespace vein_app
 
-// Tests for `Runner` (per-stage closures, zero match dispatch) and
-// compile-time `@derive(vein_app.Schedule)` / `@derive(vein_app.Plugin)` / `@derive(vein_ecs.System)`.
+// Tests for `Runner` (per-stage closures, zero match dispatch) and `@derive(vein_ecs.System)`.
 
 @derive(Copy, std.SoA, vein_ecs.Component)
 priv struct RtPos {
@@ -60,19 +59,6 @@ priv fn rt_count_update(mut stats: RtStats, frame: Frame) {
 @derive(vein_ecs.System)
 priv fn rt_exit_gate(stats: RtStats, exit_after: u64, mut control: Control) {
     if exit_after > 0u64 && stats.updates >= exit_after { control.exit() }
-}
-
-@derive(Plugin)
-priv struct RtMotionPlugin {
-    startup: rt_startup.System,
-    fixed_update: rt_integrate.System,
-}
-
-@derive(Schedule)
-priv struct RtSchedule {
-    world: RtWorld,
-    plugins: RtMotionPlugin,
-    update: (rt_count_update.System, rt_exit_gate.System),
 }
 
 priv fn run_rt_world(move runner: Runner, move world: RtWorld) -> RtWorld needs { std.sys.Clock } {
@@ -135,16 +121,6 @@ test "runner window paces FixedUpdate from Clock deltas" {
         assert w.stats.fixed_calls >= 4u64
         assert (w.stats.fixed_dt - 1.0f32 / 60.0f32).abs() < 1.0e-4f32
     }
-}
-
-test "schedule derive validates wiring and reports inferred access per stage" {
-    let rep = RtSchedule.plan()
-    assert RtSchedule.system_count() == 4u64
-    assert rep.contains("fixed_update:")
-    assert rep.contains("rt_integrate")
-    assert rep.contains("writes:[ bodies stats ]")
-    assert rep.contains("reads:[ stats exit_after ]")
-    assert RtMotionPlugin.plugin_name().contains("RtMotionPlugin")
 }
 
 test "system derive emits forwarding run companion" {

@@ -1,11 +1,11 @@
 namespace osteon
 
 // ---------------------------------------------------------------------------
-// Engine-managed Osteon physics plugins (`osteon.Physics2D`, `osteon.Physics3D`).
+// Engine-managed Osteon physics states (`Physics2DState`, `Physics3DState`).
 //
 // Encapsulate all internal solver buffers (AVBD dual multipliers, broadphase
-// grids, sub-step accumulators) behind a single 1-line plugin in
-// `@derive(vein_app.Game)` — zero solver-stage boilerplate in application code.
+// grids, sub-step accumulators) for `vein_app.Engine.use_physics_2d` /
+// `use_physics_3d` — zero solver-stage boilerplate in application code.
 // ---------------------------------------------------------------------------
 
 /// Engine-managed 2D rigid-body + SIGGRAPH 2025 AVBD solver state.
@@ -60,12 +60,7 @@ pub fn osteon_step_physics_2d_system(mut physics_2d: Physics2DState) {
     physics_2d.ticks = physics_2d.ticks + 1u64
 }
 
-/// 1-line 2D physics plugin for `@derive(vein_app.Game)`.
-pub struct Physics2DPlugin {
-    fixed_update: osteon_step_physics_2d_system.System,
-}
-
-/// Engine-managed 3D buoyant/rigid-body solver state.
+/// Engine-managed 3D buoyant/rigid-body solver state for `vein_app.Engine.use_physics_3d`.
 @derive(vein_ecs.Resource)
 pub struct Physics3DState {
     pub world: BuoyancyWorld3D,
@@ -78,7 +73,7 @@ pub struct Physics3DState {
     pub ticks: u64,
 }
 
-/// Creates a `Physics3DState` ready for `osteon.Physics3DPlugin`.
+/// Creates a `Physics3DState` ready for `vein_app.Engine.use_physics_3d`.
 pub fn Physics3DState.new(
     move world: BuoyancyWorld3D,
     move waves: vein_math.OceanWaveField,
@@ -115,9 +110,4 @@ pub fn osteon_step_physics_3d_system(mut physics_3d: Physics3DState) needs { std
     physics_3d.active_contacts = st.active_contacts
     physics_3d.last_stats = st
     physics_3d.ticks = physics_3d.ticks + 1u64
-}
-
-/// 1-line 3D physics plugin for `@derive(vein_app.Game)`.
-pub struct Physics3DPlugin {
-    fixed_update: osteon_step_physics_3d_system.System,
 }

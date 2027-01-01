@@ -1,27 +1,6 @@
 namespace osteon
 
-priv struct TestOsteonWorld {
-    cfg: AvbdConfig2D,
-    dual: AvbdJointDualState,
-    world: PhysicsWorld2DRot,
-}
 
-@derive(PhysicsPipeline)
-priv struct TestOsteonPipeline {
-    world: TestOsteonWorld,
-    stages: (
-        osteon_avbd_motor_system.System,
-        osteon_avbd_joints_system.System,
-    ),
-}
-
-test "PhysicsPipeline derive validates Osteon ECS physics stages at compile time" {
-    assert TestOsteonPipeline.stage_count() == 2u64
-    let plan = TestOsteonPipeline.physics_plan()
-    assert plan.contains("osteon_avbd_motor_system")
-    assert plan.contains("osteon_avbd_joints_system")
-    assert plan.contains("writes:[ dual world ]")
-}
 
 test "AVBD 2025 motorized articulated pin joint holds tight error under high angular drive" {
     let w = PhysicsWorld2DRot.new()

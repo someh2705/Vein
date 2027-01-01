@@ -1,32 +1,6 @@
 namespace ichor
 
-priv struct Src3DTestWorld {
-    scene: Src3DScene,
-    cfg: Src3DConfig,
-    cache: Src3DRadianceCache,
-    gbuf: Src3DGBuffer,
-    output: Src3DOutput,
-}
 
-@derive(RenderPipeline)
-priv struct Src3DTestPipeline {
-    world: Src3DTestWorld,
-    passes: (
-        ichor_3d_src_build_cache_system.System,
-        ichor_3d_src_primary_system.System,
-        ichor_3d_src_shade_system.System,
-        ichor_3d_src_gt7_resolve_system.System,
-    ),
-}
-
-test "RenderPipeline validates 4-pass 2026 Split Radiance Cascades 3D pipeline" {
-    assert Src3DTestPipeline.pass_count() == 4u64
-    let plan = Src3DTestPipeline.pipeline_plan()
-    assert plan.contains("ichor_3d_src_build_cache_system")
-    assert plan.contains("ichor_3d_src_primary_system")
-    assert plan.contains("ichor_3d_src_shade_system")
-    assert plan.contains("ichor_3d_src_gt7_resolve_system")
-}
 
 test "Analytic Cone, Capsule, and Arc BVH primitives intersect cleanly with unit normals" {
     let prims = Vec.new<RtPrim>()

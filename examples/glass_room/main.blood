@@ -43,18 +43,6 @@ pub struct RenderMetrics {
     pub ppm_bytes: u64,
 }
 
-/// World owning all Glass Room resources (zero global state).
-pub struct GlassRoomWorld {
-    pub preset: RenderPreset,
-    pub dims: ChamberDims,
-    pub scene: Option<ichor.CompiledRtScene>,
-    pub image: Option<ichor.RtImage>,
-    pub metrics: RenderMetrics,
-    pub report: str,
-    pub write_output: bool,
-    pub output_path: str,
-}
-
 /// Builds the BVH + studio materials + NEE light table for the Glass Room chamber.
 pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledRtScene {
     let world = ichor.RtSceneWorld.new()
@@ -69,121 +57,67 @@ pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledR
     world.compile(ichor.Camera3D { fov_y_rad: 0.837758f32, ..base_cam })
 }
 
-// Systems declare exact read/write parameters; `@derive(vein_ecs.System)` infers access.
-@derive(vein_ecs.System)
-pub fn build_chamber_system(
+priv struct GlassRoomQmcState {
     preset: RenderPreset,
     dims: ChamberDims,
-    mut scene: Option<ichor.CompiledRtScene>,
-) {
-    scene = .Some(build_chamber(preset, dims))
-}
-
-@derive(vein_ecs.System)
-pub fn render_frame_system(
     scene: Option<ichor.CompiledRtScene>,
-    preset: RenderPreset,
-    mut image: Option<ichor.RtImage>,
-    mut metrics: RenderMetrics,
-) needs { std.sys.Clock, std.tasks.Tasks } {
-    if scene is .Some(sc) {
-        let cfg = ichor.RtConfig.new(preset.width, preset.height, preset.spp, preset.max_depth, preset.seed)
-            .with_rr_start(preset.rr_start_depth)
-            .with_exposure(preset.exposure)
-            .with_sky(
-                vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
-                vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
-            )
-        let workers = ichor.rt_effective_workers(preset.worker_count)
-        let t0 = std.sys.Clock.now()
-        let img = ichor.render_path_traced_qmc_nee_parallel(
-            sc.bvh, sc.materials.view_of(), sc.lights.view_of(),
-            sc.camera, cfg, preset.firefly_clamp, preset.worker_count,
-        )
-        let t1 = std.sys.Clock.now()
-        image = .Some(move img)
-        metrics.trace_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
-        metrics.eff_workers = workers
-    }
 }
 
-@derive(vein_ecs.System)
-pub fn write_ppm_system(
-    scene: Option<ichor.CompiledRtScene>,
-    image: Option<ichor.RtImage>,
-    preset: RenderPreset,
-    mut metrics: RenderMetrics,
-    write_output: bool,
-    output_path: str,
-    mut report: str,
-) needs { std.sys.Fs } {
-    if scene is .Some(sc) && image is .Some(img) {
-        let ppm = ichor.encode_ppm_p6_image(img)
-        let ok = if write_output {
-            try { std.sys.Fs.write_atomic(output_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
-        } else {
-            true
-        }
-        let text = fmt_report(
-            img.width, img.height, img.stats.spp, preset.max_depth, metrics.eff_workers,
-            sc.bvh.prim_count(), sc.bvh.node_count(), sc.lights.len(),
-            img.stats.primary_rays, img.stats.bounce_rays, metrics.trace_ns, ppm.len(), output_path,
-        )
-        metrics.ppm_bytes = ppm.len()
-        report = if ok { text } else { "${text}WARNING: failed to write PPM output file\n" }
-    }
+priv fn build_chamber_step(mut ctx: vein_app.Ctx<GlassRoomQmcState>) {
+    ctx.state.scene = .Some(build_chamber(ctx.state.preset, ctx.state.dims))
 }
 
-/// Reusable compile-time plugin grouping the Glass Room render pipeline.
-@derive(vein_app.Plugin)
-pub struct GlassRoomPlugin {
-    startup: build_chamber_system.System,
-    update: render_frame_system.System,
-    post_update: write_ppm_system.System,
-}
-
-/// Compile-time validated schedule binding `GlassRoomWorld` to `GlassRoomPlugin`.
-@derive(vein_app.Schedule)
-pub struct GlassRoomSchedule {
-    world: GlassRoomWorld,
-    plugins: GlassRoomPlugin,
-}
-
-/// Runs the one-shot Glass Room pipeline with per-stage static closures (zero match dispatch).
+/// Runs the one-shot Glass Room QMC+NEE pipeline via `vein_app.Engine`.
 pub fn run_glass_room_app(
     preset: RenderPreset,
     write_output: bool,
     output_path: str,
 ) -> Option<GlassRoomOutput> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
-    let world = GlassRoomWorld {
+    let done = vein_app.Engine.new(GlassRoomQmcState {
         preset,
         dims: ChamberDims.flagship(),
         scene: .None,
-        image: .None,
-        metrics: RenderMetrics { trace_ns: 0u64, eff_workers: 1u32, ppm_bytes: 0u64 },
-        report: "",
-        write_output,
-        output_path: output_path.clone(),
-    }
-    let done = vein_app.Runner.once().run_stages(
-        move world,
-        { mut w => build_chamber_system(w.preset, w.dims, mut w.scene) },
-        { mut _w, move _time => {} },
-        { mut w, move _time, move _frame, mut _ctrl =>
-            render_frame_system(w.scene, w.preset, mut w.image, mut w.metrics)
+    })
+        .add_system(.Startup, build_chamber_step)
+        .run_once()
+
+    match done.state.scene {
+        .Some(sc) => {
+            let cfg = ichor.RtConfig.new(preset.width, preset.height, preset.spp, preset.max_depth, preset.seed)
+                .with_rr_start(preset.rr_start_depth)
+                .with_exposure(preset.exposure)
+                .with_sky(
+                    vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
+                    vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
+                )
+            let eff_workers = ichor.rt_effective_workers(preset.worker_count)
+            let t0 = std.sys.Clock.now()
+            let image = ichor.render_path_traced_qmc_nee_parallel(
+                sc.bvh, sc.materials.view_of(), sc.lights.view_of(),
+                sc.camera, cfg, preset.firefly_clamp, preset.worker_count,
+            )
+            let t1 = std.sys.Clock.now()
+            let trace_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
+            let ppm = ichor.encode_ppm_p6_image(image)
+            let ok = if write_output {
+                try { std.sys.Fs.write_atomic(output_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
+            } else {
+                true
+            }
+            let text = fmt_report(
+                image.width, image.height, image.stats.spp, preset.max_depth, eff_workers,
+                sc.bvh.prim_count(), sc.bvh.node_count(), sc.lights.len(),
+                image.stats.primary_rays, image.stats.bounce_rays, trace_ns, ppm.len(), output_path,
+            )
+            let report = if ok { text } else { "${text}WARNING: failed to write PPM output file\n" }
+            .Some(GlassRoomOutput {
+                image: move image,
+                trace_ns,
+                eff_workers,
+                ppm_bytes: ppm.len(),
+                report,
+            })
         },
-        { mut w, move _time, move _frame, mut _ctrl =>
-            write_ppm_system(w.scene, w.image, w.preset, mut w.metrics, w.write_output, w.output_path, mut w.report)
-        },
-    )
-    match done.image {
-        .Some(image) => .Some(GlassRoomOutput {
-            image: move image,
-            trace_ns: done.metrics.trace_ns,
-            eff_workers: done.metrics.eff_workers,
-            ppm_bytes: done.metrics.ppm_bytes,
-            report: done.report,
-        }),
         .None => .None,
     }
 }

@@ -8,13 +8,7 @@ priv fn gr_starts_with(s: str, prefix: str) -> bool {
     true
 }
 
-test "glass_room compile-time schedule validates and auto-syncs NEE lights" {
-    assert GlassRoomSchedule.system_count() == 3u64
-    let plan = GlassRoomSchedule.plan()
-    assert plan.contains("build_chamber_system")
-    assert plan.contains("render_frame_system")
-    assert plan.contains("write_ppm_system")
-    assert GlassRoomPlugin.plugin_name().contains("GlassRoomPlugin")
+test "glass_room chamber compilation auto-syncs NEE lights" {
 
     let compiled = build_chamber(flagship_preset(), ChamberDims.flagship())
     assert compiled.sphere_count == 7u64

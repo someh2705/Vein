@@ -1,25 +1,5 @@
 namespace ichor
 
-priv struct TestRestirWorld {
-    scene: CompiledRtScene,
-    cfg: RtRestirConfig,
-    hits: RtHitBuffer,
-    reservoirs: RtReservoirBuffer,
-    output: RtFrameOutput,
-}
-
-@derive(RtPipeline)
-priv struct TestRestirPipeline {
-    world: TestRestirWorld,
-    passes: (
-        rt_primary_and_specular_system.System,
-        rt_restir_initial_ris_system.System,
-        rt_restir_temporal_system.System,
-        rt_restir_spatial_cgns_system.System,
-        rt_gt7_resolve_system.System,
-    ),
-}
-
 priv fn make_restir_test_scene(width: u32, height: u32) -> CompiledRtScene {
     let w = RtSceneWorld.new()
     let m_floor = w.add_material(RtMaterial.Diffuse { albedo: vein_math.Vec3.new(0.75f32, 0.72f32, 0.68f32) })
@@ -44,17 +24,6 @@ priv fn make_restir_test_scene(width: u32, height: u32) -> CompiledRtScene {
         height.to_f32(),
     )
     w.compile(cam)
-}
-
-test "RtPipeline derive validates 5-pass ECS ReSTIR render graph at compile time" {
-    assert TestRestirPipeline.pass_count() == 5u64
-    let plan = TestRestirPipeline.pipeline_plan()
-    assert plan.contains("rt_primary_and_specular_system")
-    assert plan.contains("rt_restir_initial_ris_system")
-    assert plan.contains("rt_restir_temporal_system")
-    assert plan.contains("rt_restir_spatial_cgns_system")
-    assert plan.contains("rt_gt7_resolve_system")
-    assert plan.contains("writes:[ hits output ]")
 }
 
 test "GT7 2025 tone mapper is finite, bounded in [0, 1], and monotonic" {
