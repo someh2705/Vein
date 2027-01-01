@@ -28,7 +28,7 @@ pub fn flagship_preset() -> RenderPreset {
 
 /// Output produced by the Glass Room render pipeline.
 pub struct GlassRoomOutput {
-    pub image: vein_render3d.RtImage,
+    pub image: ichor.RtImage,
     pub trace_ns: u64,
     pub eff_workers: u32,
     pub ppm_bytes: u64,
@@ -47,8 +47,8 @@ pub struct RenderMetrics {
 pub struct GlassRoomWorld {
     pub preset: RenderPreset,
     pub dims: ChamberDims,
-    pub scene: Option<vein_render3d.CompiledRtScene>,
-    pub image: Option<vein_render3d.RtImage>,
+    pub scene: Option<ichor.CompiledRtScene>,
+    pub image: Option<ichor.RtImage>,
     pub metrics: RenderMetrics,
     pub report: str,
     pub write_output: bool,
@@ -56,17 +56,17 @@ pub struct GlassRoomWorld {
 }
 
 /// Builds the BVH + studio materials + NEE light table for the Glass Room chamber.
-pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> vein_render3d.CompiledRtScene {
-    let world = vein_render3d.RtSceneWorld.new()
+pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> ichor.CompiledRtScene {
+    let world = ichor.RtSceneWorld.new()
     let palette = add_studio_materials(mut world)
     populate_chamber(mut world, dims, palette)
-    let base_cam = vein_render3d.Camera3D.new(
+    let base_cam = ichor.Camera3D.new(
         vein_math.Vec3.new(0.0f32, 2.20f32, 5.75f32),
         vein_math.Vec3.new(0.0f32, 1.15f32, -1.65f32),
         preset.width.to_f32(),
         preset.height.to_f32(),
     )
-    world.compile(vein_render3d.Camera3D { fov_y_rad: 0.837758f32, ..base_cam })
+    world.compile(ichor.Camera3D { fov_y_rad: 0.837758f32, ..base_cam })
 }
 
 // Systems declare exact read/write parameters; `@derive(vein_ecs.System)` infers access.
@@ -74,29 +74,29 @@ pub fn build_chamber(preset: RenderPreset, dims: ChamberDims) -> vein_render3d.C
 pub fn build_chamber_system(
     preset: RenderPreset,
     dims: ChamberDims,
-    mut scene: Option<vein_render3d.CompiledRtScene>,
+    mut scene: Option<ichor.CompiledRtScene>,
 ) {
     scene = .Some(build_chamber(preset, dims))
 }
 
 @derive(vein_ecs.System)
 pub fn render_frame_system(
-    scene: Option<vein_render3d.CompiledRtScene>,
+    scene: Option<ichor.CompiledRtScene>,
     preset: RenderPreset,
-    mut image: Option<vein_render3d.RtImage>,
+    mut image: Option<ichor.RtImage>,
     mut metrics: RenderMetrics,
 ) needs { std.sys.Clock, std.tasks.Tasks } {
     if scene is .Some(sc) {
-        let cfg = vein_render3d.RtConfig.new(preset.width, preset.height, preset.spp, preset.max_depth, preset.seed)
+        let cfg = ichor.RtConfig.new(preset.width, preset.height, preset.spp, preset.max_depth, preset.seed)
             .with_rr_start(preset.rr_start_depth)
             .with_exposure(preset.exposure)
             .with_sky(
                 vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
                 vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
             )
-        let workers = vein_render3d.rt_effective_workers(preset.worker_count)
+        let workers = ichor.rt_effective_workers(preset.worker_count)
         let t0 = std.sys.Clock.now()
-        let img = vein_render3d.render_path_traced_qmc_nee_parallel(
+        let img = ichor.render_path_traced_qmc_nee_parallel(
             sc.bvh, sc.materials.view_of(), sc.lights.view_of(),
             sc.camera, cfg, preset.firefly_clamp, preset.worker_count,
         )
@@ -109,8 +109,8 @@ pub fn render_frame_system(
 
 @derive(vein_ecs.System)
 pub fn write_ppm_system(
-    scene: Option<vein_render3d.CompiledRtScene>,
-    image: Option<vein_render3d.RtImage>,
+    scene: Option<ichor.CompiledRtScene>,
+    image: Option<ichor.RtImage>,
     preset: RenderPreset,
     mut metrics: RenderMetrics,
     write_output: bool,
@@ -118,7 +118,7 @@ pub fn write_ppm_system(
     mut report: str,
 ) needs { std.sys.Fs } {
     if scene is .Some(sc) && image is .Some(img) {
-        let ppm = vein_render3d.encode_ppm_p6_image(img)
+        let ppm = ichor.encode_ppm_p6_image(img)
         let ok = if write_output {
             try { std.sys.Fs.write_atomic(output_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
         } else {
@@ -190,23 +190,23 @@ pub fn run_glass_room_app(
 
 /// ECS World for the 2025-2026 ReSTIR-CGNS real-time path tracer on the exact same Glass Room scene.
 pub struct GlassRoomRestirWorld {
-    pub scene: vein_render3d.CompiledRtScene,
-    pub cfg: vein_render3d.RtRestirConfig,
-    pub hits: vein_render3d.RtHitBuffer,
-    pub reservoirs: vein_render3d.RtReservoirBuffer,
-    pub output: vein_render3d.RtFrameOutput,
+    pub scene: ichor.CompiledRtScene,
+    pub cfg: ichor.RtRestirConfig,
+    pub hits: ichor.RtHitBuffer,
+    pub reservoirs: ichor.RtReservoirBuffer,
+    pub output: ichor.RtFrameOutput,
 }
 
-/// Compile-time validated 5-pass render graph (`@derive(vein_render3d.RtPipeline)`).
-@derive(vein_render3d.RtPipeline)
+/// Compile-time validated 5-pass render graph (`@derive(ichor.RtPipeline)`).
+@derive(ichor.RtPipeline)
 pub struct GlassRoomRestirPipeline {
     world: GlassRoomRestirWorld,
     passes: (
-        vein_render3d.rt_primary_and_specular_system.System,
-        vein_render3d.rt_restir_initial_ris_system.System,
-        vein_render3d.rt_restir_temporal_system.System,
-        vein_render3d.rt_restir_spatial_cgns_system.System,
-        vein_render3d.rt_gt7_resolve_system.System,
+        ichor.rt_primary_and_specular_system.System,
+        ichor.rt_restir_initial_ris_system.System,
+        ichor.rt_restir_temporal_system.System,
+        ichor.rt_restir_spatial_cgns_system.System,
+        ichor.rt_gt7_resolve_system.System,
     ),
 }
 
@@ -214,11 +214,11 @@ pub struct GlassRoomRestirPipeline {
 @derive(vein_app.Plugin)
 pub struct GlassRoomRestirPlugin {
     update: (
-        vein_render3d.rt_primary_and_specular_system.System,
-        vein_render3d.rt_restir_initial_ris_system.System,
-        vein_render3d.rt_restir_temporal_system.System,
-        vein_render3d.rt_restir_spatial_cgns_system.System,
-        vein_render3d.rt_gt7_resolve_system.System,
+        ichor.rt_primary_and_specular_system.System,
+        ichor.rt_restir_initial_ris_system.System,
+        ichor.rt_restir_temporal_system.System,
+        ichor.rt_restir_spatial_cgns_system.System,
+        ichor.rt_gt7_resolve_system.System,
     ),
 }
 
@@ -246,31 +246,31 @@ pub fn run_glass_room_restir(
 ) -> GlassRoomRestirResult needs { std.sys.Clock, std.tasks.Tasks } {
     let preset = RenderPreset { width, height, ..flagship_preset() }
     let scene = build_chamber(preset, ChamberDims.flagship())
-    let cfg = vein_render3d.RtRestirConfig {
+    let cfg = ichor.RtRestirConfig {
         exposure: preset.exposure,
         firefly_clamp: preset.firefly_clamp,
-        ..vein_render3d.RtRestirConfig.default_for(width, height, preset.seed)
+        ..ichor.RtRestirConfig.default_for(width, height, preset.seed)
     }
     let world = GlassRoomRestirWorld {
         scene: move scene,
         cfg,
-        hits: vein_render3d.RtHitBuffer.new(
+        hits: ichor.RtHitBuffer.new(
             vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
             vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
         ),
-        reservoirs: vein_render3d.RtReservoirBuffer.new(),
-        output: vein_render3d.RtFrameOutput.new(),
+        reservoirs: ichor.RtReservoirBuffer.new(),
+        output: ichor.RtFrameOutput.new(),
     }
     let total_ns = 0u64
     let done = vein_app.Runner.headless(frames, 60u32).run_update(
         move world,
         { mut w, move _time, move _frame, mut _ctrl => {
             let t0 = std.sys.Clock.now()
-            vein_render3d.rt_primary_and_specular_system(w.scene, w.cfg, mut w.hits, mut w.output)
-            vein_render3d.rt_restir_initial_ris_system(w.scene, w.cfg, w.hits, mut w.reservoirs, mut w.output)
-            vein_render3d.rt_restir_temporal_system(w.cfg, w.hits, mut w.reservoirs, w.output)
-            vein_render3d.rt_restir_spatial_cgns_system(w.scene, w.cfg, w.hits, mut w.reservoirs, mut w.output)
-            vein_render3d.rt_gt7_resolve_system(w.cfg, w.hits, w.reservoirs, mut w.output)
+            ichor.rt_primary_and_specular_system(w.scene, w.cfg, mut w.hits, mut w.output)
+            ichor.rt_restir_initial_ris_system(w.scene, w.cfg, w.hits, mut w.reservoirs, mut w.output)
+            ichor.rt_restir_temporal_system(w.cfg, w.hits, mut w.reservoirs, w.output)
+            ichor.rt_restir_spatial_cgns_system(w.scene, w.cfg, w.hits, mut w.reservoirs, mut w.output)
+            ichor.rt_gt7_resolve_system(w.cfg, w.hits, w.reservoirs, mut w.output)
             let t1 = std.sys.Clock.now()
             if t1 >= t0 { total_ns = total_ns + (t1 - t0) }
         } },
@@ -294,7 +294,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
             let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 }
             let mrays_s = (res.total_rays.to_f64() / 1.0e6) / (res.total_ns.to_f64() / 1.0e9)
             let out_path = "/tmp/vein_glass_room_restir.ppm"
-            let ppm = vein_render3d.encode_restir_ppm_p6(640u32, 360u32, res.rgb.view_of())
+            let ppm = ichor.encode_restir_ppm_p6(640u32, 360u32, res.rgb.view_of())
             let wrote = try { std.sys.Fs.write_atomic(out_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
             let report = "=== Glass Room 2025-2026 ECS ReSTIR-CGNS Path Tracer (Same 640x360 Scene) ===\nPipeline: ${GlassRoomRestirPipeline.pass_count()} ECS passes (SIGGRAPH 2025 Reservoir Splatting + HPG 2026 CGNS + EG 2026 Pairwise MIS + SIGGRAPH 2025 GT7 Tonemap)\nPer-frame (${res.workers} threads): ${avg_ms} ms/frame (${fps} FPS) | ${mrays_s} Mrays/sec\n16-frame converged total: ${total_ms} ms (${res.total_rays} rays) vs Offline 128 SPP (35270 ms): ${35270.0 / avg_ms}x faster/frame (${35270.0 / total_ms}x faster converged)\nOutput: ${out_path} (wrote=${wrote})\n"
             let _ = try { std.sys.Stdio.write_out(report)?; true } catch { std.sys.IoError { .. } => false }

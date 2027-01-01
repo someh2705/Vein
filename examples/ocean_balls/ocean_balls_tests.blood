@@ -49,7 +49,7 @@ test "ocean_balls compile-time schedule separates floating vs sunken materials w
         assert ms[9].sunken == ms[9].total
         assert ms[0].mean_y > ms[9].mean_y + 3.0f32
 
-        let p6 = vein_render3d.encode_ppm_p6_image(img)
+        let p6 = ichor.encode_ppm_p6_image(img)
         assert ob_bytes_starts_with(p6.view_of(), "P6\n16 9\n255\n")
         assert p6.len() == 12u64 + 16u64 * 9u64 * 3u64
         let rep = fmt_ocean_report(

@@ -60,33 +60,33 @@ priv fn studio_light_radiances() -> (vein_math.Vec3, vein_math.Vec3, vein_math.V
 }
 
 /// Registers the studio PBR material palette into `scene` and returns its IDs.
-pub fn add_studio_materials(mut scene: vein_render3d.RtSceneWorld) -> StudioPalette {
+pub fn add_studio_materials(mut scene: ichor.RtSceneWorld) -> StudioPalette {
     let (rad_main, rad_cove_l, rad_cove_r) = studio_light_radiances()
     StudioPalette {
-        floor_dark: scene.add_material(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.11f32, 0.13f32, 0.18f32), 0.10f32)),
-        floor_light: scene.add_material(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.68f32, 0.65f32, 0.60f32))),
-        mullion: scene.add_material(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.18f32, 0.20f32, 0.24f32), 0.28f32)),
-        wall_left: scene.add_material(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.70f32, 0.22f32, 0.14f32))),
-        wall_right: scene.add_material(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.12f32, 0.34f32, 0.68f32))),
-        ceiling: scene.add_material(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.56f32, 0.58f32, 0.62f32))),
-        light_main: scene.add_material(vein_render3d.RtMaterial.emissive(rad_main)),
-        light_cove_l: scene.add_material(vein_render3d.RtMaterial.emissive(rad_cove_l)),
-        light_cove_r: scene.add_material(vein_render3d.RtMaterial.emissive(rad_cove_r)),
-        chrome: scene.add_material(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.96f32, 0.97f32, 0.99f32), 0.015f32)),
-        titanium: scene.add_material(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.78f32, 0.81f32, 0.86f32), 0.16f32)),
-        gold: scene.add_material(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.99f32, 0.77f32, 0.28f32), 0.05f32)),
-        copper: scene.add_material(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.92f32, 0.52f32, 0.34f32), 0.14f32)),
-        glass_wall: scene.add_material(vein_render3d.RtMaterial.dielectric(1.50f32, vein_math.Vec3.new(0.78f32, 0.98f32, 0.93f32), 0.28f32)),
-        glass_crystal: scene.add_material(vein_render3d.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.88f32, 0.98f32, 0.97f32), 0.16f32)),
-        anchor_matte: scene.add_material(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.16f32, 0.19f32, 0.24f32))),
-        anchor_coral: scene.add_material(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.82f32, 0.38f32, 0.26f32))),
+        floor_dark: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.11f32, 0.13f32, 0.18f32), 0.10f32)),
+        floor_light: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.68f32, 0.65f32, 0.60f32))),
+        mullion: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.18f32, 0.20f32, 0.24f32), 0.28f32)),
+        wall_left: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.70f32, 0.22f32, 0.14f32))),
+        wall_right: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.12f32, 0.34f32, 0.68f32))),
+        ceiling: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.56f32, 0.58f32, 0.62f32))),
+        light_main: scene.add_material(ichor.RtMaterial.emissive(rad_main)),
+        light_cove_l: scene.add_material(ichor.RtMaterial.emissive(rad_cove_l)),
+        light_cove_r: scene.add_material(ichor.RtMaterial.emissive(rad_cove_r)),
+        chrome: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.96f32, 0.97f32, 0.99f32), 0.015f32)),
+        titanium: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.78f32, 0.81f32, 0.86f32), 0.16f32)),
+        gold: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.99f32, 0.77f32, 0.28f32), 0.05f32)),
+        copper: scene.add_material(ichor.RtMaterial.metal(vein_math.Vec3.new(0.92f32, 0.52f32, 0.34f32), 0.14f32)),
+        glass_wall: scene.add_material(ichor.RtMaterial.dielectric(1.50f32, vein_math.Vec3.new(0.78f32, 0.98f32, 0.93f32), 0.28f32)),
+        glass_crystal: scene.add_material(ichor.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.88f32, 0.98f32, 0.97f32), 0.16f32)),
+        anchor_matte: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.16f32, 0.19f32, 0.24f32))),
+        anchor_coral: scene.add_material(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.82f32, 0.38f32, 0.26f32))),
     }
 }
 
 /// Populates the Glass Room chamber architecture, 6 non-intersecting conservatory glass panes,
 /// inset side glass linings, 3 synchronized studio area lights, and hero spheres/cubes.
 pub fn populate_chamber(
-    mut scene: vein_render3d.RtSceneWorld,
+    mut scene: ichor.RtSceneWorld,
     d: ChamberDims,
     p: StudioPalette,
 ) {

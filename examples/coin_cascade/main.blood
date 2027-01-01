@@ -95,11 +95,11 @@ pub fn raster_frame_system(
     if !stream && !frame.is_last { return }
     let t0 = std.sys.Clock.now()
     sync_render_buffers(physics, mut bufs)
-    let view = vein_render.Raster2DView {
+    let view = ichor.Raster2DView {
         width: spec.width, height: spec.height, center_x: 0.0f32, center_y: 0.0f32,
         world_height: spec.world_height, workers: spec.workers, show_grid: true,
     }
-    vein_render.render_raster2d_rgb24_into(
+    ichor.render_raster2d_rgb24_into(
         view, bufs.disks.view_of(), bufs.gears.view_of(),
         bufs.capsules.view_of(), bufs.pins.view_of(),
         bufs.segments.view_of(), bufs.rects.view_of(), mut bufs.rgb,
@@ -194,7 +194,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let res = run_cascade_sim(spec, mode)
         if stream_mode { return }
         let ppm_path = "/tmp/vein_coin_cascade.ppm"
-        let ppm = vein_render.encode_raster2d_ppm_p6(spec.width, spec.height, res.rgb.view_of())
+        let ppm = ichor.encode_raster2d_ppm_p6(spec.width, spec.height, res.rgb.view_of())
         let wrote = try { std.sys.Fs.write_atomic(ppm_path, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
         let s = res.stats
         let report = "Vein Coin Cascade v4.20.0\nCoins: ${s.disk_count} | Ticks: ${spec.total_ticks} (6.00 s @ 60 Hz) | Gears: ${res.world.gear_count()} | Articulated links: ${res.world.capsule_count()}\nContacts (final tick): active_pairs=${s.active_disk_pairs} | gear_hits=${s.gear_hits} | link_hits=${s.capsule_hits} | wall_hits=${s.segment_hits}\nStability: max_joint_error=${s.max_joint_error} | max_speed=${s.max_speed}\nTiming: physics=${res.physics_ns.to_f64() / 1.0e6} ms | hero_render=${res.render_ns.to_f64() / 1.0e6} ms | wrote=${wrote} | output=${ppm_path}\n"

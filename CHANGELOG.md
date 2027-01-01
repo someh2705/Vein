@@ -4,6 +4,15 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.22.0] — 2027-01-01
+
+### Breaking — Unified **Ichor** Graphics Engine (`pkg/ichor`) & Legacy Cleanup
+- **Graphics engine named `Ichor` (`pkg/ichor`, `namespace ichor`, `caps: []`):** unified `pkg/vein_render` and `pkg/vein_render3d` into a single 2D/3D graphics engine package housing the 2025–2026 ECS ReSTIR-CGNS path tracer (`@derive(ichor.RtPipeline)`), QMC+NEE BVH ray tracer, ocean renderer, parallel AA SDF 2D rasterizer, render graph, and 2D/3D cameras.
+- **Legacy code removed:** deleted rejected post-process denoiser (`rt_denoise.blood`), legacy 2D/3D SVG canvas wrappers (`canvas.blood`, `scene3d.blood`), and dead `vein_render` dependency in `vein_playtest`.
+- **Workspace & examples migrated:** `workspace.blood`, `vein_particles`, `glass_room`, `ocean_balls`, and `coin_cascade` now depend cleanly on `ichor`.
+
+---
+
 ## [4.21.0] — 2027-01-01
 
 ### Feature — 2025–2026 ECS-Native ReSTIR-CGNS Real-Time Path Tracer (`vein_render3d`)

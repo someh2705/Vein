@@ -1,0 +1,233 @@
+namespace ichor
+
+priv fn fr_approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn make_test_camera_range(eye_z: f32, near: f32, far: f32) -> Camera3D {
+    let cam = Camera3D.new(
+        vein_math.Vec3.new(0.0f32, 0.0f32, eye_z),
+        vein_math.Vec3.new(0.0f32, 0.0f32, eye_z - 10.0f32),
+        1280.0f32,
+        720.0f32,
+    )
+    Camera3D {
+        eye: cam.eye,
+        target: cam.target,
+        up: cam.up,
+        fov_y_rad: cam.fov_y_rad,
+        viewport_w: cam.viewport_w,
+        viewport_h: cam.viewport_h,
+        near,
+        far,
+    }
+}
+
+priv fn make_test_camera() -> Camera3D {
+    make_test_camera_range(0.0f32, 1.0f32, 100.0f32)
+}
+
+test "Frustum3D planes are normalized and match Camera3D point visibility" {
+    let cam = make_test_camera()
+    let f = match Frustum3D.from_camera(cam) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        }
+    }
+
+    assert fr_approx_f32(vein_math.Vec3.length_sq(f.left.normal), 1.0f32, 1.0e-4f32)
+    assert fr_approx_f32(vein_math.Vec3.length_sq(f.right.normal), 1.0f32, 1.0e-4f32)
+    assert fr_approx_f32(vein_math.Vec3.length_sq(f.bottom.normal), 1.0f32, 1.0e-4f32)
+    assert fr_approx_f32(vein_math.Vec3.length_sq(f.top.normal), 1.0f32, 1.0e-4f32)
+    assert fr_approx_f32(vein_math.Vec3.length_sq(f.near.normal), 1.0f32, 1.0e-4f32)
+    assert fr_approx_f32(vein_math.Vec3.length_sq(f.far.normal), 1.0f32, 1.0e-4f32)
+
+    let inside = vein_math.Vec3.new(0.0f32, 0.0f32, -10.0f32)
+    assert f.contains_point(inside)
+    assert cam.is_in_frustum(inside)
+
+    let behind = vein_math.Vec3.new(0.0f32, 0.0f32, 5.0f32)
+    assert !f.contains_point(behind)
+    assert !cam.is_in_frustum(behind)
+
+    let too_near = vein_math.Vec3.new(0.0f32, 0.0f32, -0.5f32)
+    assert !f.contains_point(too_near)
+    assert !cam.is_in_frustum(too_near)
+
+    let too_far = vein_math.Vec3.new(0.0f32, 0.0f32, -105.0f32)
+    assert !f.contains_point(too_far)
+    assert !cam.is_in_frustum(too_far)
+
+    let off_right = vein_math.Vec3.new(20.0f32, 0.0f32, -10.0f32)
+    assert !f.contains_point(off_right)
+    assert !cam.is_in_frustum(off_right)
+
+    // Degenerate eye == target returns None.
+    let deg = Camera3D.new(
+        vein_math.Vec3.zero(),
+        vein_math.Vec3.zero(),
+        800.0f32,
+        600.0f32,
+    )
+    assert Frustum3D.from_camera(deg) is .None
+}
+
+test "Frustum3D from_camera stays accurate at extreme far/near ratios and large eye offsets" {
+    // Previously shifted far plane by +131 units via a - 1 cancellation.
+    let f1 = match Frustum3D.from_camera(make_test_camera_range(0.0f32, 0.01f32, 10000.0f32)) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        }
+    }
+    assert f1.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, -9999.0f32))
+    assert !f1.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, -10001.0f32))
+    assert fr_approx_f32(f1.far.d, 10000.0f32, 1.0e-3f32)
+
+    // Previously returned None due to len_sq <= 1e-12.
+    let f2 = match Frustum3D.from_camera(make_test_camera_range(0.0f32, 0.01f32, 30000.0f32)) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        }
+    }
+    assert f2.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, -29999.0f32))
+    assert !f2.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, -30001.0f32))
+
+    // Previously shifted far plane by +28 units due to r3w - r2w double cancellation.
+    let f3 = match Frustum3D.from_camera(make_test_camera_range(50000.0f32, 0.1f32, 10000.0f32)) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        }
+    }
+    assert f3.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, 40001.0f32))
+    assert !f3.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, 39999.0f32))
+}
+
+test "Frustum3D contains_sphere, contains_aabb, cull_aabbs, and cull_aabbs_into" {
+    let f = match Frustum3D.from_camera(make_test_camera()) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        }
+    }
+
+    assert f.contains_sphere(vein_math.Vec3.new(0.0f32, 0.0f32, -0.5f32), 1.0f32)
+    assert !f.contains_sphere(vein_math.Vec3.new(0.0f32, 0.0f32, 5.0f32), 1.0f32)
+    assert !f.contains_sphere(vein_math.Vec3.new(0.0f32, 0.0f32, -10.0f32), -1.0f32)
+
+    let mins = Vec.new<vein_math.Vec3>()
+    let maxs = Vec.new<vein_math.Vec3>()
+    // 0: centered visible box
+    mins.push(vein_math.Vec3.new(-1.0f32, -1.0f32, -22.0f32))
+    maxs.push(vein_math.Vec3.new(1.0f32, 1.0f32, -18.0f32))
+    // 1: behind camera
+    mins.push(vein_math.Vec3.new(-1.0f32, -1.0f32, 5.0f32))
+    maxs.push(vein_math.Vec3.new(1.0f32, 1.0f32, 10.0f32))
+    // 2: beyond far plane
+    mins.push(vein_math.Vec3.new(-1.0f32, -1.0f32, -150.0f32))
+    maxs.push(vein_math.Vec3.new(1.0f32, 1.0f32, -120.0f32))
+    // 3: straddling near plane (visible)
+    mins.push(vein_math.Vec3.new(-0.5f32, -0.5f32, -2.0f32))
+    maxs.push(vein_math.Vec3.new(0.5f32, 0.5f32, 0.5f32))
+
+    let (vis, pct) = cull_aabbs(f, mins, maxs)
+    assert vis.len() == 2u64
+    assert vis[0] == 0u64
+    assert vis[1] == 3u64
+    assert fr_approx_f32(pct, 50.0f32, 1.0e-4f32)
+
+    // Reusable buffer clears stale indices before writing new results.
+    let reused = Vec.new<u64>()
+    reused.push(999u64)
+    let pct2 = cull_aabbs_into(f, mins.view_of(), maxs.view_of(), mut reused)
+    assert reused.len() == 2u64
+    assert reused[0] == 0u64
+    assert reused[1] == 3u64
+    assert fr_approx_f32(pct2, 50.0f32, 1.0e-4f32)
+
+    let empty_mins = Vec.new<vein_math.Vec3>()
+    let empty_maxs = Vec.new<vein_math.Vec3>()
+    let (e_vis, e_pct) = cull_aabbs(f, empty_mins, empty_maxs)
+    assert e_vis.len() == 0u64
+    assert e_pct == 0.0f32
+}
+
+test "Frustum3D from_view_proj rejects zero matrix, handles large coeffs and zo depth" {
+    let z = vein_math.Vec4.zero()
+    let zero_mat = vein_math.Mat4.from_cols(z, z, z, z)
+    assert Frustum3D.from_view_proj(zero_mat) is .None
+
+    // Scaled-by-1e25 identity projection must normalize without overflowing len_sq.
+    let s = 1.0e25f32
+    let huge = vein_math.Mat4.from_cols(
+        vein_math.Vec4.new(s, 0.0f32, 0.0f32, 0.0f32),
+        vein_math.Vec4.new(0.0f32, s, 0.0f32, 0.0f32),
+        vein_math.Vec4.new(0.0f32, 0.0f32, s, 0.0f32),
+        vein_math.Vec4.new(0.0f32, 0.0f32, 0.0f32, s),
+    )
+    match Frustum3D.from_view_proj(huge) {
+        .Some(f) => {
+            assert fr_approx_f32(vein_math.Vec3.length_sq(f.left.normal), 1.0f32, 1.0e-4f32)
+            assert fr_approx_f32(vein_math.Vec3.length_sq(f.near.normal), 1.0f32, 1.0e-4f32)
+        }
+        .None => {
+            assert false
+        }
+    }
+
+    // NDC z in [0, 1] matrix looking down +Z with near = 1, far = 10.
+    let zo = vein_math.Mat4.from_cols(
+        vein_math.Vec4.new(1.0f32, 0.0f32, 0.0f32, 0.0f32),
+        vein_math.Vec4.new(0.0f32, 1.0f32, 0.0f32, 0.0f32),
+        vein_math.Vec4.new(0.0f32, 0.0f32, 10.0f32 / 9.0f32, 1.0f32),
+        vein_math.Vec4.new(0.0f32, 0.0f32, -10.0f32 / 9.0f32, 0.0f32),
+    )
+    match Frustum3D.from_view_proj_zo(zo) {
+        .Some(f) => {
+            assert f.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, 5.0f32))
+            assert !f.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, 0.5f32))
+            assert !f.contains_point(vein_math.Vec3.new(0.0f32, 0.0f32, 10.5f32))
+        }
+        .None => {
+            assert false
+        }
+    }
+}
+
+test "prop forward-ray boxes in [near, far] stay visible and behind-camera boxes cull" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let cam = make_test_camera()
+    let f = match Frustum3D.from_camera(cam) {
+        .Some(v) => v,
+        .None => {
+            assert false
+            return
+        }
+    }
+
+    let depth = random.int_span(2, 98).to_f32()
+    let half = random.uint_span(1, 5).to_f32() * 0.2f32
+    let p_in = vein_math.Vec3.new(0.0f32, 0.0f32, -depth)
+    assert f.contains_point(p_in)
+    assert f.contains_sphere(p_in, half)
+    assert f.contains_aabb(
+        vein_math.Vec3.new(-half, -half, -depth - half),
+        vein_math.Vec3.new(half, half, -depth + half),
+    )
+
+    let behind_z = random.int_span(2, 50).to_f32() + half
+    assert !f.contains_aabb(
+        vein_math.Vec3.new(-half, -half, behind_z),
+        vein_math.Vec3.new(half, half, behind_z + half * 2.0f32),
+    )
+}

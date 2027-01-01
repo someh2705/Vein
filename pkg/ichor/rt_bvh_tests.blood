@@ -1,0 +1,336 @@
+namespace ichor
+
+priv fn rt_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+/// Brute-force O(n) closest-hit oracle over separate sphere and box slices.
+priv fn brute_trace(spheres: [RtSphere], boxes: [RtBox], ray: RtRay) -> Option<RtHit> {
+    let sc = spheres.len()
+    let bc = boxes.len()
+    let has_hit = false
+    let best = RtHit {
+        t: ray.t_max,
+        point: vein_math.Vec3.zero(),
+        normal: vein_math.Vec3.unit_y(),
+        front_face: true,
+        mat_id: 0u32,
+        prim_id: 0u32,
+    }
+    for i in 0u64..sc {
+        if intersect_sphere(spheres[i], ray, i.to_u32()) is .Some(h) {
+            if !has_hit || h.t < best.t || (h.t == best.t && h.prim_id < best.prim_id) {
+                best = h
+                has_hit = true
+            }
+        }
+    }
+    for j in 0u64..bc {
+        let pid = (sc + j).to_u32()
+        if intersect_box(boxes[j], ray, pid) is .Some(h) {
+            if !has_hit || h.t < best.t || (h.t == best.t && h.prim_id < best.prim_id) {
+                best = h
+                has_hit = true
+            }
+        }
+    }
+    if has_hit { .Some(best) } else { .None }
+}
+
+test "rt_bvh analytic sphere exterior interior grazing and invalid cases" {
+    let s = RtSphere.new(vein_math.vec3(0.0f32, 0.0f32, -5.0f32), 1.0f32, 3u32)
+
+    // Exterior front hit at z = -4 -> t = 4.0, normal = (0, 0, +1).
+    let ray_out = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 100.0f32)
+    if intersect_sphere(s, ray_out, 7u32) is .Some(hit) {
+        assert rt_approx(hit.t, 4.0f32, 0.0001f32)
+        assert hit.front_face
+        assert hit.mat_id == 3u32
+        assert hit.prim_id == 7u32
+        assert rt_approx(hit.normal.z, 1.0f32, 0.0001f32)
+        assert rt_approx(hit.point.z, -4.0f32, 0.0001f32)
+    } else {
+        assert false
+    }
+
+    // Interior ray exits sphere -> front_face = false, normal points inward (-1, 0, 0).
+    let ray_in = RtRay.new(vein_math.vec3(0.0f32, 0.0f32, -5.0f32), vein_math.vec3(1.0f32, 0.0f32, 0.0f32), 0.001f32, 100.0f32)
+    if intersect_sphere(s, ray_in, 7u32) is .Some(hit) {
+        assert rt_approx(hit.t, 1.0f32, 0.0001f32)
+        assert !hit.front_face
+        assert rt_approx(hit.normal.x, -1.0f32, 0.0001f32)
+    } else {
+        assert false
+    }
+
+    // Misses when pointing away, outside t_max, or on invalid sphere/ray.
+    let ray_away = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, 1.0f32), 0.001f32, 100.0f32)
+    assert intersect_sphere(s, ray_away, 0u32).is_none()
+    let ray_short = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 3.5f32)
+    assert intersect_sphere(s, ray_short, 0u32).is_none()
+    let bad_sphere = RtSphere.new(vein_math.Vec3.zero(), -1.0f32, 0u32)
+    assert intersect_sphere(bad_sphere, ray_out, 0u32).is_none()
+    let zero_ray = RtRay.new(vein_math.Vec3.zero(), vein_math.Vec3.zero(), 0.0f32, 10.0f32)
+    assert intersect_sphere(s, zero_ray, 0u32).is_none()
+}
+
+test "rt_bvh analytic box all 6 face normals interior exit and parallel rays" {
+    let cube = RtBox.new(vein_math.vec3(1.0f32, 2.0f32, 3.0f32), vein_math.vec3(-1.0f32, 0.0f32, 1.0f32), 5u32)
+    assert cube.min.x == -1.0f32 && cube.max.x == 1.0f32
+    assert cube.min.y == 0.0f32 && cube.max.y == 2.0f32
+    assert cube.min.z == 1.0f32 && cube.max.z == 3.0f32
+
+    // Hit -X face with ray strictly parallel to Y and Z (inv_dir.y = inf, inv_dir.z = inf).
+    let r_neg_x = RtRay.new(vein_math.vec3(-5.0f32, 1.0f32, 2.0f32), vein_math.vec3(1.0f32, 0.0f32, 0.0f32), 0.001f32, 50.0f32)
+    if intersect_box(cube, r_neg_x, 1u32) is .Some(h) {
+        assert rt_approx(h.t, 4.0f32, 0.0001f32)
+        assert h.front_face && h.normal.x == -1.0f32 && h.normal.y == 0.0f32 && h.normal.z == 0.0f32
+    } else {
+        assert false
+    }
+
+    // Hit +Y face from above.
+    let r_pos_y = RtRay.new(vein_math.vec3(0.0f32, 6.0f32, 2.0f32), vein_math.vec3(0.0f32, -1.0f32, 0.0f32), 0.001f32, 50.0f32)
+    if intersect_box(cube, r_pos_y, 2u32) is .Some(h) {
+        assert rt_approx(h.t, 4.0f32, 0.0001f32)
+        assert h.front_face && h.normal.y == 1.0f32
+    } else {
+        assert false
+    }
+
+    // Interior ray exiting +Z face -> front_face = false, inward normal = (0, 0, -1).
+    let r_inside = RtRay.new(vein_math.vec3(0.0f32, 1.0f32, 2.0f32), vein_math.vec3(0.0f32, 0.0f32, 1.0f32), 0.001f32, 50.0f32)
+    if intersect_box(cube, r_inside, 3u32) is .Some(h) {
+        assert rt_approx(h.t, 1.0f32, 0.0001f32)
+        assert !h.front_face && h.normal.z == -1.0f32
+    } else {
+        assert false
+    }
+
+    // Parallel ray outside Y bounds must miss even with huge t_max.
+    let r_miss = RtRay.new(vein_math.vec3(-5.0f32, 3.0f32, 2.0f32), vein_math.vec3(1.0f32, 0.0f32, 0.0f32), 0.001f32, 1.0e30f32)
+    assert intersect_box(cube, r_miss, 0u32).is_none()
+}
+
+test "rt_bvh empty scene degenerate prims and occlusion consistency" {
+    let empty_s = Vec.new<RtSphere>()
+    let empty_b = Vec.new<RtBox>()
+    let empty_bvh = RtBvh.build(empty_s.view_of(), empty_b.view_of())
+    assert empty_bvh.prim_count() == 0u64
+    assert empty_bvh.node_count() == 0u64
+    let ray = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 100.0f32)
+    assert trace_closest(empty_bvh, ray).is_none()
+    assert !is_occluded(empty_bvh, ray)
+
+    // Scene with an invalid sphere at index 0, valid sphere at index 1, and box at index 2.
+    let spheres = Vec.new<RtSphere>()
+    spheres.push(RtSphere.new(vein_math.Vec3.zero(), 0.0f32, 0u32))
+    spheres.push(RtSphere.new(vein_math.vec3(0.0f32, 0.0f32, -6.0f32), 1.0f32, 10u32))
+    let boxes = Vec.new<RtBox>()
+    boxes.push(RtBox.new(vein_math.vec3(-1.0f32, -1.0f32, -12.0f32), vein_math.vec3(1.0f32, 1.0f32, -10.0f32), 20u32))
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+    assert bvh.prim_count() == 2u64
+
+    // Ray hits closer sphere (prim_id = 1) at t = 5.0, not farther box (prim_id = 2).
+    if trace_closest(bvh, ray) is .Some(h) {
+        assert h.prim_id == 1u32
+        assert h.mat_id == 10u32
+        assert rt_approx(h.t, 5.0f32, 0.0001f32)
+    } else {
+        assert false
+    }
+    assert is_occluded(bvh, ray)
+
+    // Shadow ray stopping before sphere at t_max = 4.5 is unoccluded.
+    let short_shadow = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 4.5f32)
+    assert !is_occluded(bvh, short_shadow)
+    assert trace_closest(bvh, short_shadow).is_none()
+}
+
+test "rt_bvh from_prims handles identical centroids and deep split cap" {
+    let prims = Vec.new<RtPrim>()
+    // 16 concentric spheres with identical centroid (0, 0, -10) exercise midpoint fallback.
+    for i in 0u64..16u64 {
+        let r = 0.5f32 + i.to_f32() * 0.25f32
+        prims.push(RtPrim.Sphere(RtSphere.new(vein_math.vec3(0.0f32, 0.0f32, -10.0f32), r, i.to_u32())))
+    }
+    let bvh = RtBvh.from_prims(prims.view_of())
+    assert bvh.prim_count() == 16u64
+    let ray = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 100.0f32)
+    // Outermost sphere (index 15, radius = 4.25) is closest at t = 5.75.
+    if trace_closest(bvh, ray) is .Some(h) {
+        assert h.prim_id == 15u32
+        assert rt_approx(h.t, 5.75f32, 0.0001f32)
+    } else {
+        assert false
+    }
+
+    // Distant origin ray (10000 units away) still matches analytic hit with zero cancellation miss.
+    let far_ray = RtRay.new(vein_math.vec3(0.0f32, 0.0f32, 10000.0f32), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 20000.0f32)
+    if trace_closest(bvh, far_ray) is .Some(h) {
+        assert h.prim_id == 15u32
+        assert rt_approx(h.t, 10005.75f32, 0.01f32)
+    } else {
+        assert false
+    }
+
+    // Unnormalized point-to-point shadow ray uses parametric t in [0, 1].
+    let p2p_hit = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -10.0f32), 0.001f32, 1.0f32)
+    assert is_occluded(bvh, p2p_hit)
+    let p2p_clear = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -5.0f32), 0.001f32, 1.0f32)
+    assert !is_occluded(bvh, p2p_clear)
+}
+
+test "rt_bvh regression subnormal dir f32 slab overflow 80 identical centroids and distant sphere" {
+    // (a) Subnormal dir.x = 1e-39 (inv_dir = +inf) must not false-cull box [1e-4, 2e-4].
+    let tiny_boxes = Vec.new<RtBox>()
+    tiny_boxes.push(RtBox.new(
+        vein_math.vec3(1.0e-4f32, -1.0f32, -1.0f32),
+        vein_math.vec3(2.0e-4f32, 1.0f32, 1.0f32),
+        4u32,
+    ))
+    let empty_s = Vec.new<RtSphere>()
+    let tiny_bvh = RtBvh.build(empty_s.view_of(), tiny_boxes.view_of())
+    let sub_ray = RtRay.new(
+        vein_math.Vec3.zero(),
+        vein_math.vec3(1.0e-39f32, 0.0f32, 0.0f32),
+        1.0f32,
+        2.0e35f32,
+    )
+    let sub_got = trace_closest(tiny_bvh, sub_ray)
+    let sub_want = brute_trace(empty_s.view_of(), tiny_boxes.view_of(), sub_ray)
+    assert is_occluded(tiny_bvh, sub_ray)
+    match (sub_got, sub_want) {
+        (.Some(g), .Some(w)) => {
+            assert g.prim_id == w.prim_id
+            assert g.front_face == w.front_face
+            assert rt_approx(g.t, w.t, 1.0e30f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+
+    // (b) Finite inv_dir = 1e20 where f32 (node.min - o) * inv_dir overflows to +inf/-inf.
+    let huge_boxes = Vec.new<RtBox>()
+    huge_boxes.push(RtBox.new(
+        vein_math.vec3(1.0e20f32, -1.0f32, -1.0f32),
+        vein_math.vec3(2.0e20f32, 1.0f32, 1.0f32),
+        6u32,
+    ))
+    let huge_bvh = RtBvh.build(empty_s.view_of(), huge_boxes.view_of())
+    let ovf_miss = RtRay.new(
+        vein_math.Vec3.zero(),
+        vein_math.vec3(1.0e-20f32, 1.0e-20f32, 1.0e-20f32),
+        1.0f32,
+        1.0e38f32,
+    )
+    assert trace_closest(huge_bvh, ovf_miss).is_none()
+    assert brute_trace(empty_s.view_of(), huge_boxes.view_of(), ovf_miss).is_none()
+    assert !is_occluded(huge_bvh, ovf_miss)
+
+    // (c) 80 identical-centroid spheres (> 64 stack size) never overflow stack and return exact closest.
+    let stack_prims = Vec.with_capacity<RtPrim>(80u64)
+    for i in 0u64..80u64 {
+        let r = 0.25f32 + i.to_f32() * 0.1f32
+        stack_prims.push(RtPrim.Sphere(RtSphere.new(vein_math.vec3(0.0f32, 0.0f32, -50.0f32), r, i.to_u32())))
+    }
+    let stack_bvh = RtBvh.from_prims(stack_prims.view_of())
+    assert stack_bvh.prim_count() == 80u64
+    let r80 = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 200.0f32)
+    if trace_closest(stack_bvh, r80) is .Some(h) {
+        assert h.prim_id == 79u32
+        assert rt_approx(h.t, 50.0f32 - (0.25f32 + 7.9f32), 0.001f32)
+    } else {
+        assert false
+    }
+
+    // (d) Distant small sphere tests Citardauq quadratic root stability.
+    let far_s = RtSphere.new(vein_math.vec3(0.0f32, 0.0f32, -100000.0f32), 0.5f32, 9u32)
+    let far_r = RtRay.new(vein_math.Vec3.zero(), vein_math.vec3(0.0f32, 0.0f32, -1.0f32), 0.001f32, 200000.0f32)
+    if intersect_sphere(far_s, far_r, 0u32) is .Some(h) {
+        assert h.front_face
+        assert rt_approx(h.t, 99999.5f32, 0.01f32)
+        assert rt_approx(h.normal.z, 1.0f32, 0.0001f32)
+    } else {
+        assert false
+    }
+}
+
+test "prop rt_bvh trace_closest and is_occluded have exact parity with brute force" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let ns = random.uint_span(1u64, 14u64)
+    let nb = random.uint_span(1u64, 14u64)
+    let spheres = Vec.with_capacity<RtSphere>(ns)
+    let boxes = Vec.with_capacity<RtBox>(nb)
+
+    for i in 0u64..ns {
+        let c = vein_math.vec3(
+            random.int_span(-12, 12).to_f32() * 0.5f32,
+            random.int_span(-12, 12).to_f32() * 0.5f32,
+            random.int_span(-12, 12).to_f32() * 0.5f32,
+        )
+        let r = random.uint_span(2u64, 15u64).to_f32() * 0.1f32
+        spheres.push(RtSphere.new(c, r, i.to_u32()))
+    }
+    for j in 0u64..nb {
+        let cx = random.int_span(-12, 12).to_f32() * 0.5f32
+        let cy = random.int_span(-12, 12).to_f32() * 0.5f32
+        let cz = random.int_span(-12, 12).to_f32() * 0.5f32
+        let hx = random.uint_span(2u64, 12u64).to_f32() * 0.1f32
+        let hy = random.uint_span(2u64, 12u64).to_f32() * 0.1f32
+        let hz = random.uint_span(2u64, 12u64).to_f32() * 0.1f32
+        boxes.push(RtBox.new(
+            vein_math.vec3(cx - hx, cy - hy, cz - hz),
+            vein_math.vec3(cx + hx, cy + hy, cz + hz),
+            (ns + j).to_u32(),
+        ))
+    }
+
+    let bvh = RtBvh.build(spheres.view_of(), boxes.view_of())
+    assert bvh.prim_count() == ns + nb
+
+    for _ in 0u64..24u64 {
+        let origin = vein_math.vec3(
+            random.int_span(-14, 14).to_f32() * 0.5f32,
+            random.int_span(-14, 14).to_f32() * 0.5f32,
+            random.int_span(-14, 14).to_f32() * 0.5f32,
+        )
+        let dx = random.int_span(-10, 10).to_f32()
+        let dy = random.int_span(-10, 10).to_f32()
+        let dz = random.int_span(-10, 10).to_f32()
+        let dir = if dx == 0.0f32 && dy == 0.0f32 && dz == 0.0f32 {
+            vein_math.vec3(0.0f32, 0.0f32, -1.0f32)
+        } else {
+            vein_math.vec3(dx, dy, dz).normalize_or_zero()
+        }
+        let t_max = random.uint_span(1u64, 30u64).to_f32()
+        let ray = RtRay.new(origin, dir, 0.001f32, t_max)
+
+        let got = trace_closest(bvh, ray)
+        let want = brute_trace(spheres.view_of(), boxes.view_of(), ray)
+        let occ = is_occluded(bvh, ray)
+
+        match (got, want) {
+            (.Some(g), .Some(w)) => {
+                assert occ
+                assert g.prim_id == w.prim_id
+                assert g.mat_id == w.mat_id
+                assert g.front_face == w.front_face
+                assert rt_approx(g.t, w.t, 1.0e-5f32)
+                assert rt_approx(g.normal.x, w.normal.x, 1.0e-4f32)
+                assert rt_approx(g.normal.y, w.normal.y, 1.0e-4f32)
+                assert rt_approx(g.normal.z, w.normal.z, 1.0e-4f32)
+            },
+            (.None, .None) => {
+                assert !occ
+            },
+            _ => {
+                assert false
+            },
+        }
+    }
+    let _ = seed
+}

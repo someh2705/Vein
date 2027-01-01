@@ -1,0 +1,187 @@
+namespace ichor
+
+priv const OCCLUSION_T_EPS: f32 = 1.0e-5f32
+priv const MIN_OCCLUSION_RAY_LEN_SQ: f32 = 1.0e-12f32
+
+/// Pure 2D point light descriptor with world position, falloff radius, intensity, and tint color.
+@derive(Copy, Show)
+pub struct PointLight2D {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub intensity: f32,
+    pub color: Color,
+}
+
+/// Two-dimensional line segment occluder that blocks point-light rays.
+@derive(Copy, Show)
+pub struct OccluderSeg2D {
+    pub ax: f32,
+    pub ay: f32,
+    pub bx: f32,
+    pub by: f32,
+}
+
+/// Returns `true` when both endpoints of `occ` have finite coordinates.
+priv fn is_valid_occluder(occ: OccluderSeg2D) -> bool {
+    std.f32.is_finite(occ.ax)
+        && std.f32.is_finite(occ.ay)
+        && std.f32.is_finite(occ.bx)
+        && std.f32.is_finite(occ.by)
+}
+
+/// Returns `true` if any occluder segment intersects the open segment from `(lx, ly)` to `(px, py)`
+/// strictly inside `(0, 1)`.
+///
+/// Degenerate rays or segments with non-finite coordinates are treated as non-occluding.
+pub fn l2d_is_occluded(
+    lx: f32,
+    ly: f32,
+    px: f32,
+    py: f32,
+    occluders: [OccluderSeg2D],
+) -> bool {
+    if !std.f32.is_finite(lx)
+        || !std.f32.is_finite(ly)
+        || !std.f32.is_finite(px)
+        || !std.f32.is_finite(py)
+    {
+        return false
+    }
+
+    let origin = vein_math.Vec2.new(lx, ly)
+    let target = vein_math.Vec2.new(px, py)
+    let ray = target.sub(origin)
+    let ray_len_sq = ray.length_sq()
+    if !std.f32.is_finite(ray_len_sq) || ray_len_sq <= MIN_OCCLUSION_RAY_LEN_SQ {
+        return false
+    }
+
+    let light_seg = vein_math.Segment2.new(origin, target)
+    let count = occluders.len()
+    for i in 0..count {
+        let occ = occluders[i]
+        if !is_valid_occluder(occ) {
+            continue
+        }
+        let occ_seg = vein_math.Segment2.new(
+            vein_math.Vec2.new(occ.ax, occ.ay),
+            vein_math.Vec2.new(occ.bx, occ.by),
+        )
+        if light_seg.intersect_segment(occ_seg) is .Some(hit) {
+            let t = hit.sub(origin).dot(ray) / ray_len_sq
+            if std.f32.is_finite(t) && t > OCCLUSION_T_EPS && t < (1.0f32 - OCCLUSION_T_EPS) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Computes the attenuated contribution of `light` at `(px, py)` against `occluders`.
+///
+/// Uses quadratic smooth falloff `(1 - dist / radius)^2` inside `radius`, returns `0.0` at or
+/// beyond `radius`, when occluded, or for invalid/non-finite inputs, and clamps the result to
+/// `[0.0, max(0.0, intensity)]`.
+pub fn compute_light_intensity(
+    light: PointLight2D,
+    px: f32,
+    py: f32,
+    occluders: [OccluderSeg2D],
+) -> f32 {
+    if !std.f32.is_finite(light.intensity) || light.intensity <= 0.0f32 {
+        return 0.0f32
+    }
+    if !std.f32.is_finite(light.radius) || light.radius <= 0.0f32 {
+        return 0.0f32
+    }
+    if !std.f32.is_finite(light.x)
+        || !std.f32.is_finite(light.y)
+        || !std.f32.is_finite(px)
+        || !std.f32.is_finite(py)
+    {
+        return 0.0f32
+    }
+
+    let dx = px - light.x
+    let dy = py - light.y
+    let dist_sq = dx * dx + dy * dy
+    if !std.f32.is_finite(dist_sq) {
+        return 0.0f32
+    }
+
+    let dist = std.f32.sqrt(dist_sq)
+    if !std.f32.is_finite(dist) || dist >= light.radius {
+        return 0.0f32
+    }
+
+    if l2d_is_occluded(light.x, light.y, px, py, occluders) {
+        return 0.0f32
+    }
+
+    let atten = 1.0f32 - dist / light.radius
+    let falloff = atten * atten
+    let raw = light.intensity * falloff
+    if !std.f32.is_finite(raw) {
+        return 0.0f32
+    }
+    std.f32.clamp(raw, 0.0f32, light.intensity)
+}
+
+/// Casts `ray_count` uniformly spaced radial rays from `(lx, ly)` up to `radius` and returns
+/// the closest occluder intersection point or the max-radius endpoint for each ray.
+///
+/// Returns an empty vector when `ray_count == 0`, `radius <= 0`, or any input is non-finite.
+pub fn cast_visibility_fan(
+    lx: f32,
+    ly: f32,
+    radius: f32,
+    ray_count: u32,
+    occluders: [OccluderSeg2D],
+) -> Vec<vein_math.Vec2> {
+    let out = Vec.new<vein_math.Vec2>()
+    if ray_count == 0u32 {
+        return out
+    }
+    if !std.f32.is_finite(lx)
+        || !std.f32.is_finite(ly)
+        || !std.f32.is_finite(radius)
+        || radius <= 0.0f32
+    {
+        return out
+    }
+
+    let origin = vein_math.Vec2.new(lx, ly)
+    let total_rays = ray_count.to_u64()
+    let inv_count = 1.0f32 / ray_count.to_f32()
+    let occ_count = occluders.len()
+
+    for i in 0u64..total_rays {
+        let angle = i.to_f32() * inv_count * std.f32.TAU
+        let dir = vein_math.Vec2.from_angle(angle)
+        let end = origin.add(dir.mul_scalar(radius))
+        let ray_seg = vein_math.Segment2.new(origin, end)
+        let best_hit = end
+        let best_dist_sq = end.sub(origin).length_sq()
+
+        for j in 0..occ_count {
+            let occ = occluders[j]
+            if !is_valid_occluder(occ) {
+                continue
+            }
+            let occ_seg = vein_math.Segment2.new(
+                vein_math.Vec2.new(occ.ax, occ.ay),
+                vein_math.Vec2.new(occ.bx, occ.by),
+            )
+            if ray_seg.intersect_segment(occ_seg) is .Some(hit) {
+                let d_sq = hit.sub(origin).length_sq()
+                if std.f32.is_finite(d_sq) && d_sq < best_dist_sq {
+                    best_dist_sq = d_sq
+                    best_hit = hit
+                }
+            }
+        }
+        out.push(best_hit)
+    }
+    out
+}

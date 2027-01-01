@@ -1,0 +1,295 @@
+namespace ichor
+
+priv fn min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+priv fn max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+priv fn channel_in_bounds(v: u8, a: u8, b: u8) -> bool {
+    let vi = v.to_i32()
+    let lo = min_i32(a.to_i32(), b.to_i32()) - 1i32
+    let hi = max_i32(a.to_i32(), b.to_i32()) + 1i32
+    vi >= lo && vi <= hi
+}
+
+test "color_lerp endpoints midpoint and clamping" {
+    let a = Color.rgba(0u8, 100u8, 255u8, 0u8)
+    let b = Color.rgba(200u8, 50u8, 55u8, 255u8)
+
+    assert color_lerp(a, b, 0.0f32) == a
+    assert color_lerp(a, b, 1.0f32) == b
+    assert color_lerp(a, b, -2.5f32) == a
+    assert color_lerp(a, b, 3.0f32) == b
+    assert color_lerp(a, b, std.f32.NAN) == a
+    assert color_lerp(a, b, std.f32.NEG_INFINITY) == a
+    assert color_lerp(a, b, std.f32.INFINITY) == b
+
+    let mid = color_lerp(a, b, 0.5f32)
+    assert mid.r == 100u8
+    assert mid.g == 75u8
+    assert mid.b == 155u8
+    assert mid.a == 128u8
+}
+
+test "color_from_hsl primary hues neutral extremes and wrapping" {
+    let red = color_from_hsl(0.0f32, 1.0f32, 0.5f32, 255u8)
+    assert red == Color.rgba(255u8, 0u8, 0u8, 255u8)
+
+    let green = color_from_hsl(120.0f32, 1.0f32, 0.5f32, 200u8)
+    assert green == Color.rgba(0u8, 255u8, 0u8, 200u8)
+
+    let blue = color_from_hsl(240.0f32, 1.0f32, 0.5f32, 128u8)
+    assert blue == Color.rgba(0u8, 0u8, 255u8, 128u8)
+
+    let white = color_from_hsl(180.0f32, 1.0f32, 1.0f32, 255u8)
+    assert white == Color.white()
+
+    let black = color_from_hsl(60.0f32, 1.0f32, 0.0f32, 255u8)
+    assert black == Color.black()
+
+    // Negative and >360 hues wrap via rem_euclid.
+    assert color_from_hsl(-120.0f32, 1.0f32, 0.5f32, 255u8) == Color.rgba(0u8, 0u8, 255u8, 255u8)
+    assert color_from_hsl(360.0f32, 1.0f32, 0.5f32, 255u8) == red
+    assert color_from_hsl(480.0f32, 1.0f32, 0.5f32, 255u8) == Color.rgba(0u8, 255u8, 0u8, 255u8)
+
+    // Out-of-range saturation and lightness clamp to [0, 1].
+    assert color_from_hsl(0.0f32, 2.0f32, 0.5f32, 255u8) == red
+    assert color_from_hsl(0.0f32, -1.0f32, 0.5f32, 255u8) == Color.rgba(128u8, 128u8, 128u8, 255u8)
+    assert color_from_hsl(0.0f32, 1.0f32, 1.5f32, 255u8) == Color.white()
+    assert color_from_hsl(0.0f32, 1.0f32, -0.5f32, 255u8) == Color.black()
+}
+
+test "push_aabb_outline emits 4 lines matching box corners" {
+    let dl = DrawList.new()
+    push_aabb_outline(mut dl, 7u64, 3i32, 10.0f32, 20.0f32, 5.0f32, 4.0f32, Color.cyan(), 2.0f32)
+    assert dl.len() == 4u64
+    let stats = render_headless(dl)
+    assert stats.line_count == 4u64
+    assert stats.draw_calls == 4u64
+
+    let cmds = dl.commands_view()
+    for i in 0..4u64 {
+        assert cmds[i].entity_raw == 7u64
+        assert cmds[i].layer == 3i32
+    }
+    match cmds[0].kind {
+        .Line { x1, y1, x2, y2, width, .. } => {
+            assert approx_eq(x1, 5.0f32, 0.001f32)
+            assert approx_eq(y1, 16.0f32, 0.001f32)
+            assert approx_eq(x2, 15.0f32, 0.001f32)
+            assert approx_eq(y2, 16.0f32, 0.001f32)
+            assert approx_eq(width, 2.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+    match cmds[2].kind {
+        .Line { x1, y1, x2, y2, .. } => {
+            assert approx_eq(x1, 15.0f32, 0.001f32)
+            assert approx_eq(y1, 24.0f32, 0.001f32)
+            assert approx_eq(x2, 5.0f32, 0.001f32)
+            assert approx_eq(y2, 24.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+}
+
+test "push_grid respects bounds ignores invalid step and caps at 200 per axis" {
+    let dl = DrawList.new()
+    assert push_grid(mut dl, 0i32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, 0.0f32, Color.slate(), 1.0f32) == 0u64
+    assert push_grid(mut dl, 0i32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, -2.0f32, Color.slate(), 1.0f32) == 0u64
+    assert push_grid(mut dl, 0i32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, std.f32.NAN, Color.slate(), 1.0f32) == 0u64
+    assert push_grid(mut dl, 0i32, 10.0f32, 0.0f32, 0.0f32, 10.0f32, 1.0f32, Color.slate(), 1.0f32) == 0u64
+    assert dl.is_empty()
+
+    // x: 0, 5, 10 (3 lines); y: 0, 5 (2 lines) -> 5 total.
+    let n = push_grid(mut dl, -1i32, 0.0f32, 0.0f32, 10.0f32, 5.0f32, 5.0f32, Color.slate(), 1.0f32)
+    assert n == 5u64
+    assert dl.len() == 5u64
+
+    // Huge range caps strictly at 200 lines per axis -> 400 total.
+    let dl_cap = DrawList.new()
+    let capped = push_grid(mut dl_cap, 0i32, 0.0f32, 0.0f32, 1000.0f32, 1000.0f32, 1.0f32, Color.slate(), 1.0f32)
+    assert capped == 400u64
+    assert dl_cap.len() == 400u64
+}
+
+test "push_health_bar clamps foreground ratio to [0, 1]" {
+    let dl = DrawList.new()
+    push_health_bar(mut dl, 12u64, 5i32, 50.0f32, 10.0f32, 40.0f32, 6.0f32, -0.5f32, Color.black(), Color.emerald())
+    push_health_bar(mut dl, 13u64, 5i32, 50.0f32, 10.0f32, 40.0f32, 6.0f32, 0.25f32, Color.black(), Color.emerald())
+    push_health_bar(mut dl, 14u64, 5i32, 50.0f32, 10.0f32, 40.0f32, 6.0f32, 2.0f32, Color.black(), Color.emerald())
+    assert dl.len() == 6u64
+
+    let cmds = dl.commands_view()
+    // Entity 12: bg width 40, fg clamped to 0.
+    match cmds[0].kind {
+        .Rect { x, y, w, h, .. } => {
+            assert approx_eq(x, 30.0f32, 0.001f32)
+            assert approx_eq(y, 7.0f32, 0.001f32)
+            assert approx_eq(w, 40.0f32, 0.001f32)
+            assert approx_eq(h, 6.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+    match cmds[1].kind {
+        .Rect { w, .. } => {
+            assert approx_eq(w, 0.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+    // Entity 13: fg ratio 0.25 -> width 10.
+    match cmds[3].kind {
+        .Rect { w, .. } => {
+            assert approx_eq(w, 10.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+    // Entity 14: fg clamped to 1.0 -> width 40.
+    match cmds[5].kind {
+        .Rect { w, .. } => {
+            assert approx_eq(w, 40.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+}
+
+test "push_arrow emits 3 lines and handles zero-length safely" {
+    let dl_zero = DrawList.new()
+    push_arrow(mut dl_zero, 5u64, 1i32, 3.0f32, 4.0f32, 3.0f32, 4.0f32, 5.0f32, Color.gold(), 2.0f32)
+    assert dl_zero.is_empty()
+
+    let dl = DrawList.new()
+    push_arrow(mut dl, 5u64, 1i32, 0.0f32, 0.0f32, 20.0f32, 0.0f32, 6.0f32, Color.gold(), 2.0f32)
+    assert dl.len() == 3u64
+
+    let cmds = dl.commands_view()
+    match cmds[0].kind {
+        .Line { x1, y1, x2, y2, .. } => {
+            assert approx_eq(x1, 0.0f32, 0.001f32)
+            assert approx_eq(y1, 0.0f32, 0.001f32)
+            assert approx_eq(x2, 20.0f32, 0.001f32)
+            assert approx_eq(y2, 0.0f32, 0.001f32)
+        },
+        _ => {
+            assert false
+        },
+    }
+    match cmds[1].kind {
+        .Line { x1, y1, x2, y2, .. } => {
+            assert approx_eq(x1, 20.0f32, 0.001f32)
+            assert approx_eq(y1, 0.0f32, 0.001f32)
+            assert approx_eq(std.f32.hypot(x2 - x1, y2 - y1), 6.0f32, 0.001f32)
+            assert x2 < 20.0f32
+            assert y2 > 0.0f32
+        },
+        _ => {
+            assert false
+        },
+    }
+    match cmds[2].kind {
+        .Line { x1, y1, x2, y2, .. } => {
+            assert approx_eq(x1, 20.0f32, 0.001f32)
+            assert approx_eq(y1, 0.0f32, 0.001f32)
+            assert approx_eq(std.f32.hypot(x2 - x1, y2 - y1), 6.0f32, 0.001f32)
+            assert x2 < 20.0f32
+            assert y2 < 0.0f32
+        },
+        _ => {
+            assert false
+        },
+    }
+}
+
+test "push_polygon_outline hexagon emits 6 closed lines and skips sides under 3" {
+    let dl_skip = DrawList.new()
+    push_polygon_outline(mut dl_skip, 1u64, 0i32, 0.0f32, 0.0f32, 10.0f32, 0u32, 0.0f32, Color.white(), 1.0f32)
+    push_polygon_outline(mut dl_skip, 1u64, 0i32, 0.0f32, 0.0f32, 10.0f32, 2u32, 0.0f32, Color.white(), 1.0f32)
+    assert dl_skip.is_empty()
+
+    let dl = DrawList.new()
+    push_polygon_outline(mut dl, 21u64, 2i32, 0.0f32, 0.0f32, 10.0f32, 6u32, 0.0f32, Color.white(), 1.5f32)
+    assert dl.len() == 6u64
+
+    let cmds = dl.commands_view()
+    for i in 0..6u64 {
+        let next_i = (i + 1u64) % 6u64
+        match cmds[i].kind {
+            .Line { x1, y1, x2, y2, .. } => {
+                assert approx_eq(std.f32.hypot(x1, y1), 10.0f32, 0.001f32)
+                assert approx_eq(std.f32.hypot(x2, y2), 10.0f32, 0.001f32)
+                match cmds[next_i].kind {
+                    .Line { x1: nx1, y1: ny1, .. } => {
+                        assert approx_eq(x2, nx1, 0.001f32)
+                        assert approx_eq(y2, ny1, 0.001f32)
+                    },
+                    _ => {
+                        assert false
+                    },
+                }
+            },
+            _ => {
+                assert false
+            },
+        }
+    }
+}
+
+test "primitives render cleanly via render_svg with entity metadata" {
+    let cam = Camera2D.new(320.0f32, 240.0f32)
+    let dl = DrawList.new()
+    let accent = color_from_hsl(200.0f32, 0.8f32, 0.5f32, 255u8)
+    let mixed = color_lerp(Color.crimson(), Color.emerald(), 0.5f32)
+    let _ = push_grid(mut dl, 0i32, -40.0f32, -40.0f32, 40.0f32, 40.0f32, 40.0f32, Color.slate(), 1.0f32)
+    push_aabb_outline(mut dl, 101u64, 1i32, 0.0f32, 0.0f32, 20.0f32, 15.0f32, accent, 1.5f32)
+    push_health_bar(mut dl, 102u64, 2i32, 0.0f32, 30.0f32, 40.0f32, 6.0f32, 0.65f32, Color.black(), mixed)
+    push_arrow(mut dl, 103u64, 3i32, -20.0f32, -20.0f32, 20.0f32, 20.0f32, 8.0f32, Color.gold(), 2.0f32)
+    push_polygon_outline(mut dl, 104u64, 4i32, 0.0f32, 0.0f32, 25.0f32, 6u32, 0.0f32, Color.white(), 1.0f32)
+
+    let svg = render_svg(dl, cam)
+    assert std.text.starts_with(svg, "<svg ")
+    assert std.text.ends_with(svg, "</svg>\n")
+    assert std.text.contains(svg, "data-entity=\"101\"")
+    assert std.text.contains(svg, "data-entity=\"102\"")
+    assert std.text.contains(svg, "data-entity=\"103\"")
+    assert std.text.contains(svg, "data-entity=\"104\"")
+}
+
+test "prop color_lerp channels stay bounded between endpoints" (seed: u64, mut random: std.Tape) {
+    let samples = random.uint_span(8, 32)
+    for _ in 0..samples {
+        let a = Color.rgba(
+            random.uint_span(0, 255).to_u8(),
+            random.uint_span(0, 255).to_u8(),
+            random.uint_span(0, 255).to_u8(),
+            random.uint_span(0, 255).to_u8(),
+        )
+        let b = Color.rgba(
+            random.uint_span(0, 255).to_u8(),
+            random.uint_span(0, 255).to_u8(),
+            random.uint_span(0, 255).to_u8(),
+            random.uint_span(0, 255).to_u8(),
+        )
+        let t = random.int_span(-50, 150).to_f32() * 0.01f32
+        let c = color_lerp(a, b, t)
+        assert channel_in_bounds(c.r, a.r, b.r)
+        assert channel_in_bounds(c.g, a.g, b.g)
+        assert channel_in_bounds(c.b, a.b, b.b)
+        assert channel_in_bounds(c.a, a.a, b.a)
+    }
+    let _ = seed
+}

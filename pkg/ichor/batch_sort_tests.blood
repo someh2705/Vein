@@ -1,0 +1,164 @@
+namespace ichor
+
+test "batch_sort pack and unpack round-trips all fields and depth polarity" {
+    let mat_max = DRAW_MATERIAL_MASK.to_u32()
+    let depth_max = DRAW_DEPTH_MASK.to_u32()
+
+    let k_opaque = pack_draw_key(7u8, .Opaque, mat_max, 12345u32)
+    assert unpack_draw_layer(k_opaque) == 7u8
+    assert unpack_draw_blend(k_opaque) == .Opaque
+    assert unpack_draw_material(k_opaque) == mat_max
+    assert unpack_draw_depth(k_opaque) == 12345u32
+
+    let k_trans = pack_draw_key(200u8, .Transparent, 42u32, depth_max)
+    assert unpack_draw_layer(k_trans) == 200u8
+    assert unpack_draw_blend(k_trans) == .Transparent
+    assert unpack_draw_material(k_trans) == 42u32
+    assert unpack_draw_depth(k_trans) == depth_max
+
+    let k_add = pack_draw_key(3u8, .Additive, 19u32, 777u32)
+    assert unpack_draw_layer(k_add) == 3u8
+    assert unpack_draw_blend(k_add) == .Additive
+    assert unpack_draw_material(k_add) == 19u32
+    assert unpack_draw_depth(k_add) == 777u32
+
+    // Opaque, AlphaTest, and commutative Additive sort front-to-back within each material.
+    assert pack_draw_key(0u8, .Opaque, 1u32, 10u32) < pack_draw_key(0u8, .Opaque, 1u32, 500u32)
+    assert pack_draw_key(0u8, .AlphaTest, 1u32, 10u32) < pack_draw_key(0u8, .AlphaTest, 1u32, 500u32)
+    assert pack_draw_key(0u8, .Additive, 1u32, 10u32) < pack_draw_key(0u8, .Additive, 1u32, 500u32)
+
+    // Transparent sorts strictly back-to-front even across different materials on the same layer.
+    let t_far_mat_b = pack_draw_key(0u8, .Transparent, 99u32, 500u32)
+    let t_mid_mat_a = pack_draw_key(0u8, .Transparent, 1u32, 300u32)
+    let t_near_mat_b = pack_draw_key(0u8, .Transparent, 99u32, 100u32)
+    assert t_far_mat_b < t_mid_mat_a
+    assert t_mid_mat_a < t_near_mat_b
+
+    // Higher layer always sorts after lower layer regardless of blend or material.
+    assert pack_draw_key(0u8, .Additive, mat_max, 0u32) < pack_draw_key(1u8, .Opaque, 0u32, depth_max)
+
+    // Quantize depth handles wide finite spans in f64 without overflow and guards invalid inputs.
+    assert quantize_depth(0.0f32, 0.0f32, 100.0f32) == 0u32
+    assert quantize_depth(100.0f32, 0.0f32, 100.0f32) == depth_max
+    assert quantize_depth(-2.0e38f32, -2.0e38f32, 2.0e38f32) == 0u32
+    assert quantize_depth(2.0e38f32, -2.0e38f32, 2.0e38f32) == depth_max
+    assert quantize_depth(0.0f32, -2.0e38f32, 2.0e38f32) > 0u32
+    assert quantize_depth(50.0f32, 50.0f32, 50.0f32) == 0u32
+    assert quantize_depth(std.f32.NAN, 0.0f32, 100.0f32) == 0u32
+}
+
+test "batch_sort merges opaque and additive by material and orders transparent back to front" {
+    let items = Vec.new<DrawItem>()
+    items.push(DrawItem.new(1u64, 1u8, .Transparent, 5u32, 100u32))
+    items.push(DrawItem.new(2u64, 0u8, .Opaque, 10u32, 300u32))
+    items.push(DrawItem.new(3u64, 0u8, .Opaque, 10u32, 50u32))
+    items.push(DrawItem.new(4u64, 1u8, .Transparent, 9u32, 300u32))
+    items.push(DrawItem.new(5u64, 0u8, .Opaque, 2u32, 10u32))
+    items.push(DrawItem.new(6u64, 1u8, .Transparent, 5u32, 500u32))
+    items.push(DrawItem.new(7u64, 2u8, .Additive, 3u32, 400u32))
+    items.push(DrawItem.new(8u64, 2u8, .Additive, 3u32, 20u32))
+
+    let (batches, stats) = sort_and_batch(items.view_of())
+    assert stats.input_items == 8u64
+    // [O:mat2], [O:mat10 x2], [T:mat5@500], [T:mat9@300], [T:mat5@100], [A:mat3 x2] = 6 batches.
+    assert stats.output_batches == 6u64
+    assert approx_eq(stats.reduction_pct, 25.0f32, 0.001f32)
+
+    assert batches[0u64].material_id == 2u32 && batches[0u64].items.len() == 1u64
+    assert batches[1u64].material_id == 10u32 && batches[1u64].items.len() == 2u64
+    assert batches[1u64].items[0u64].depth_bits == 50u32
+    assert batches[1u64].items[1u64].depth_bits == 300u32
+
+    // Cross-material transparent draws interleave strictly back-to-front.
+    assert batches[2u64].items[0u64].entity_raw == 6u64
+    assert batches[3u64].items[0u64].entity_raw == 4u64
+    assert batches[4u64].items[0u64].entity_raw == 1u64
+
+    // Commutative additive draws batch together front-to-back.
+    assert batches[5u64].blend == .Additive && batches[5u64].items.len() == 2u64
+    assert batches[5u64].items[0u64].depth_bits == 20u32
+    assert batches[5u64].items[1u64].depth_bits == 400u32
+}
+
+test "batch_sort_flat matches sort_and_batch with empty and stale sort_key inputs" {
+    let empty = Vec.new<DrawItem>()
+    let ef = sort_and_batch_flat(empty.view_of())
+    assert ef.items.is_empty()
+    assert ef.batches.is_empty()
+    assert ef.stats.input_items == 0u64
+    assert ef.stats.output_batches == 0u64
+    assert ef.stats.reduction_pct == 0.0f32
+
+    let stale = Vec.new<DrawItem>()
+    stale.push(DrawItem { entity_raw: 1u64, layer: 2u8, blend: .Opaque, material_id: 9u32, depth_bits: 1u32, sort_key: 0u64 })
+    stale.push(DrawItem { entity_raw: 2u64, layer: 0u8, blend: .Opaque, material_id: 9u32, depth_bits: 1u32, sort_key: 0u64 })
+    stale.push(DrawItem { entity_raw: 3u64, layer: 2u8, blend: .Opaque, material_id: 9u32, depth_bits: 2u32, sort_key: 0u64 })
+
+    let flat = sort_and_batch_flat(stale.view_of())
+    assert flat.items.len() == 3u64
+    assert flat.batches.len() == 2u64
+    assert flat.batches[0u64].offset == 0u64 && flat.batches[0u64].count == 1u64
+    assert flat.batches[1u64].offset == 1u64 && flat.batches[1u64].count == 2u64
+    assert flat.items[0u64].layer == 0u8
+    assert flat.items[1u64].layer == 2u8
+    assert flat.items[2u64].layer == 2u8
+
+    let (batches, stats) = sort_and_batch(stale.view_of())
+    assert stats.output_batches == flat.stats.output_batches
+    assert batches[0u64].items.len() == flat.batches[0u64].count
+    assert batches[1u64].items.len() == flat.batches[1u64].count
+}
+
+test "prop batch_sort preserves item count monotonicity and maximal merging" (
+    seed: u64,
+    mut random: std.Tape,
+) {
+    let n = random.uint_span(1u64, 40u64)
+    let items = Vec.with_capacity<DrawItem>(n)
+    for i in 0u64..n {
+        let layer = random.uint_span(0u64, 3u64).to_u8()
+        let b_raw = random.uint_span(0u64, 3u64)
+        let blend = match b_raw {
+            0u64 => BlendMode.Opaque,
+            1u64 => BlendMode.AlphaTest,
+            2u64 => BlendMode.Transparent,
+            _ => BlendMode.Additive,
+        }
+        let mat_id = random.uint_span(0u64, 4u64).to_u32()
+        let depth = random.uint_span(0u64, 1000u64).to_u32()
+        items.push(DrawItem.new(i, layer, blend, mat_id, depth))
+    }
+
+    let flat = sort_and_batch_flat(items.view_of())
+    assert flat.stats.input_items == n
+    assert flat.stats.output_batches == flat.batches.len()
+    assert flat.stats.output_batches <= n
+    assert flat.stats.reduction_pct >= 0.0f32 && flat.stats.reduction_pct <= 100.0f32
+    assert flat.items.len() == n
+
+    let total = 0u64
+    let prev_key = 0u64
+    let has_prev = false
+    for bi in 0u64..flat.batches.len() {
+        let r = flat.batches[bi]
+        assert r.count > 0u64
+        if bi > 0u64 {
+            let p = flat.batches[bi - 1u64]
+            assert !(p.layer == r.layer && p.blend == r.blend && p.material_id == r.material_id)
+        }
+        for k in 0u64..r.count {
+            let item = flat.items[r.offset + k]
+            assert item.layer == r.layer
+            assert item.blend == r.blend
+            assert item.material_id == r.material_id
+            if has_prev {
+                assert prev_key <= item.sort_key
+            }
+            prev_key = item.sort_key
+            has_prev = true
+            total = total + 1u64
+        }
+    }
+    assert total == n
+    let _ = seed
+}

@@ -1,0 +1,6 @@
+namespace ichor
+
+/// Returns the Ichor graphics engine version string.
+pub fn version() -> str {
+    "1.0.0"
+}

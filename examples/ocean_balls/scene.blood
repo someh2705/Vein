@@ -80,18 +80,18 @@ priv fn rng_next_f32(mut r: DemoRng) -> f32 {
 
 /// Builds the vivid coastal 10-material PBR palette indexed `0..=9` matching `FluidMaterial`.
 /// Lives inside `examples/ocean_balls/` so `pkg/` remains 100% general-purpose.
-pub fn build_coastal_palette() -> Vec<vein_render3d.RtMaterial> {
-    let mats = Vec.with_capacity<vein_render3d.RtMaterial>(MATERIAL_COUNT)
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.92f32, 0.14f32, 0.08f32))) // 0: HollowPlastic (crimson buoy)
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.82f32, 0.46f32, 0.10f32))) // 1: Cork (golden amber)
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.98f32, 0.76f32, 0.08f32))) // 2: Pine (sunlit yellow buoy)
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.36f32, 0.16f32, 0.06f32))) // 3: Oak (mahogany)
-    mats.push(vein_render3d.RtMaterial.dielectric(1.31f32, vein_math.Vec3.new(0.66f32, 0.94f32, 1.00f32), 0.18f32)) // 4: Ice
-    mats.push(vein_render3d.RtMaterial.diffuse(vein_math.Vec3.new(0.06f32, 0.28f32, 0.92f32))) // 5: Rubber (electric cobalt)
-    mats.push(vein_render3d.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.70f32, 0.99f32, 0.92f32), 0.14f32)) // 6: Glass
-    mats.push(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.94f32, 0.96f32, 0.99f32), 0.10f32)) // 7: Aluminum
-    mats.push(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.98f32, 0.80f32, 0.30f32), 0.04f32)) // 8: Steel (gold-polished accent)
-    mats.push(vein_render3d.RtMaterial.metal(vein_math.Vec3.new(0.28f32, 0.33f32, 0.42f32), 0.30f32)) // 9: Iron (forged slate)
+pub fn build_coastal_palette() -> Vec<ichor.RtMaterial> {
+    let mats = Vec.with_capacity<ichor.RtMaterial>(MATERIAL_COUNT)
+    mats.push(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.92f32, 0.14f32, 0.08f32))) // 0: HollowPlastic (crimson buoy)
+    mats.push(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.82f32, 0.46f32, 0.10f32))) // 1: Cork (golden amber)
+    mats.push(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.98f32, 0.76f32, 0.08f32))) // 2: Pine (sunlit yellow buoy)
+    mats.push(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.36f32, 0.16f32, 0.06f32))) // 3: Oak (mahogany)
+    mats.push(ichor.RtMaterial.dielectric(1.31f32, vein_math.Vec3.new(0.66f32, 0.94f32, 1.00f32), 0.18f32)) // 4: Ice
+    mats.push(ichor.RtMaterial.diffuse(vein_math.Vec3.new(0.06f32, 0.28f32, 0.92f32))) // 5: Rubber (electric cobalt)
+    mats.push(ichor.RtMaterial.dielectric(1.52f32, vein_math.Vec3.new(0.70f32, 0.99f32, 0.92f32), 0.14f32)) // 6: Glass
+    mats.push(ichor.RtMaterial.metal(vein_math.Vec3.new(0.94f32, 0.96f32, 0.99f32), 0.10f32)) // 7: Aluminum
+    mats.push(ichor.RtMaterial.metal(vein_math.Vec3.new(0.98f32, 0.80f32, 0.30f32), 0.04f32)) // 8: Steel (gold-polished accent)
+    mats.push(ichor.RtMaterial.metal(vein_math.Vec3.new(0.28f32, 0.33f32, 0.42f32), 0.30f32)) // 9: Iron (forged slate)
     mats
 }
 
@@ -134,24 +134,24 @@ pub fn to_buoyancy_config(sim: OceanSimSpec) -> vein_physics3d.BuoyancyConfig {
 }
 
 /// Builds the coastal golden-hour `Camera3D` for `(width, height)`.
-pub fn build_ocean_camera(width: u32, height: u32) -> vein_render3d.Camera3D {
-    let base = vein_render3d.Camera3D.new(
+pub fn build_ocean_camera(width: u32, height: u32) -> ichor.Camera3D {
+    let base = ichor.Camera3D.new(
         vein_math.Vec3.new(0.0f32, 4.1f32, 23.0f32),
         vein_math.Vec3.new(0.0f32, 1.05f32, -10.0f32),
         width.to_f32(),
         height.to_f32(),
     )
-    vein_render3d.Camera3D { fov_y_rad: 0.785398f32, near: 0.1f32, far: 400.0f32, ..base }
+    ichor.Camera3D { fov_y_rad: 0.785398f32, near: 0.1f32, far: 400.0f32, ..base }
 }
 
-/// Builds a `vein_render3d.OceanRenderConfig` from `r` at simulation time `sim_time`.
-pub fn to_ocean_render_config(r: OceanRenderSpec, sim_time: f32) -> vein_render3d.OceanRenderConfig {
-    let base = vein_render3d.OceanRenderConfig.sunlit(r.width, r.height, r.spp, sim_time, r.seed)
+/// Builds a `ichor.OceanRenderConfig` from `r` at simulation time `sim_time`.
+pub fn to_ocean_render_config(r: OceanRenderSpec, sim_time: f32) -> ichor.OceanRenderConfig {
+    let base = ichor.OceanRenderConfig.sunlit(r.width, r.height, r.spp, sim_time, r.seed)
         .with_sun(r.sun_dir, r.sun_radiance)
         .with_exposure(r.exposure)
         .with_seabed(r.seabed_y)
     let max_d = if std.f32.is_finite(r.max_dist) && r.max_dist > 1.0f32 { r.max_dist } else { base.max_dist }
-    vein_render3d.OceanRenderConfig { max_dist: max_d, ..base }
+    ichor.OceanRenderConfig { max_dist: max_d, ..base }
 }
 
 /// Deterministically populates a `BuoyancyWorld3D` with `sim.ball_count` multi-material spheres.
@@ -294,16 +294,16 @@ pub fn summarize_materials(
 }
 
 /// Builds a flat binned-SAH `RtBvh` over every simulated sphere in `world`.
-pub fn build_spheres_bvh(world: vein_physics3d.BuoyancyWorld3D) -> vein_render3d.RtBvh {
+pub fn build_spheres_bvh(world: vein_physics3d.BuoyancyWorld3D) -> ichor.RtBvh {
     let n = world.body_count()
-    let spheres = Vec.with_capacity<vein_render3d.RtSphere>(n)
+    let spheres = Vec.with_capacity<ichor.RtSphere>(n)
     let hr = world.hot.view_of()
     let cr = world.cold.view_of()
     for i in 0u64..n {
-        spheres.push(vein_render3d.RtSphere.new(vein_math.Vec3.new(hr.x[i], hr.y[i], hr.z[i]), cr.radius[i], cr.mat_id[i]))
+        spheres.push(ichor.RtSphere.new(vein_math.Vec3.new(hr.x[i], hr.y[i], hr.z[i]), cr.radius[i], cr.mat_id[i]))
     }
-    let empty_boxes = Vec.with_capacity<vein_render3d.RtBox>(0u64)
-    vein_render3d.RtBvh.build(spheres.view_of(), empty_boxes.view_of())
+    let empty_boxes = Vec.with_capacity<ichor.RtBox>(0u64)
+    ichor.RtBvh.build(spheres.view_of(), empty_boxes.view_of())
 }
 
 priv fn mat_label(id: u32) -> str {

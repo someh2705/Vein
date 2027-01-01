@@ -1,0 +1,116 @@
+namespace ichor
+
+priv struct TestRestirWorld {
+    scene: CompiledRtScene,
+    cfg: RtRestirConfig,
+    hits: RtHitBuffer,
+    reservoirs: RtReservoirBuffer,
+    output: RtFrameOutput,
+}
+
+@derive(RtPipeline)
+priv struct TestRestirPipeline {
+    world: TestRestirWorld,
+    passes: (
+        rt_primary_and_specular_system.System,
+        rt_restir_initial_ris_system.System,
+        rt_restir_temporal_system.System,
+        rt_restir_spatial_cgns_system.System,
+        rt_gt7_resolve_system.System,
+    ),
+}
+
+priv fn make_restir_test_scene(width: u32, height: u32) -> CompiledRtScene {
+    let w = RtSceneWorld.new()
+    let m_floor = w.add_material(RtMaterial.Diffuse { albedo: vein_math.Vec3.new(0.75f32, 0.72f32, 0.68f32) })
+    let m_metal = w.add_material(RtMaterial.Metal { albedo: vein_math.Vec3.new(0.95f32, 0.80f32, 0.45f32), roughness: 0.04f32 })
+    let m_glass = w.add_material(RtMaterial.Dielectric { ior: 1.5f32, tint: vein_math.Vec3.new(0.92f32, 0.98f32, 0.96f32), absorb: 0.1f32 })
+    let m_emit = w.add_material(RtMaterial.Emissive { radiance: vein_math.Vec3.new(12.0f32, 11.0f32, 9.5f32) })
+
+    w.spawn_box(vein_math.Vec3.new(-4.0f32, -0.2f32, -4.0f32), vein_math.Vec3.new(4.0f32, 0.0f32, 4.0f32), m_floor)
+    w.spawn_sphere(vein_math.Vec3.new(-0.9f32, 0.7f32, 0.0f32), 0.7f32, m_metal)
+    w.spawn_sphere(vein_math.Vec3.new(0.9f32, 0.7f32, 0.0f32), 0.7f32, m_glass)
+    w.spawn_area_light(
+        vein_math.Vec3.new(-1.5f32, 3.2f32, -1.5f32),
+        vein_math.Vec3.new(1.5f32, 3.3f32, 1.5f32),
+        vein_math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        vein_math.Vec3.new(12.0f32, 11.0f32, 9.5f32),
+        m_emit,
+    )
+    let cam = Camera3D.new(
+        vein_math.Vec3.new(0.0f32, 1.5f32, 3.6f32),
+        vein_math.Vec3.new(0.0f32, 0.7f32, 0.0f32),
+        width.to_f32(),
+        height.to_f32(),
+    )
+    w.compile(cam)
+}
+
+test "RtPipeline derive validates 5-pass ECS ReSTIR render graph at compile time" {
+    assert TestRestirPipeline.pass_count() == 5u64
+    let plan = TestRestirPipeline.pipeline_plan()
+    assert plan.contains("rt_primary_and_specular_system")
+    assert plan.contains("rt_restir_initial_ris_system")
+    assert plan.contains("rt_restir_temporal_system")
+    assert plan.contains("rt_restir_spatial_cgns_system")
+    assert plan.contains("rt_gt7_resolve_system")
+    assert plan.contains("writes:[ hits output ]")
+}
+
+test "GT7 2025 tone mapper is finite, bounded in [0, 1], and monotonic" {
+    let prev = -1.0f32
+    for i in 0u32..12u32 {
+        let v = i.to_f32() * 0.75f32
+        let out = tonemap_gt7_2025(vein_math.Vec3.new(v, v, v), 1.0f32)
+        assert std.f32.is_finite(out.x) && out.x >= 0.0f32 && out.x <= 1.0f32
+        assert out.x + 1.0e-4f32 >= prev
+        prev = out.x
+    }
+}
+
+test "CGNS surface compatibility rejects mismatched materials and steep normal breaks" {
+    let a = RtHitGeom { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, depth: 2.0f32, mat_id: 1u32, prim_id: 0u32, valid: 1u32 }
+    let b_same = RtHitGeom { px: 0.05f32, py: 0.0f32, pz: 0.05f32, ..a }
+    let b_mat = RtHitGeom { mat_id: 2u32, ..b_same }
+    let b_perp = RtHitGeom { nx: 1.0f32, ny: 0.0f32, ..b_same }
+    assert cgns_surface_compatibility(a, b_same) > 0.9f32
+    assert cgns_surface_compatibility(a, b_mat) == 0.0f32
+    assert cgns_surface_compatibility(a, b_perp) == 0.0f32
+}
+
+test "ECS ReSTIR-CGNS 5-pass pipeline renders glass and metal with bit-exact 1 vs 4 thread parity" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let scene = make_restir_test_scene(24u32, 16u32)
+        let cfg1 = RtRestirConfig { workers: 1u32, ..RtRestirConfig.default_for(24u32, 16u32, 777u64) }
+        let cfg4 = RtRestirConfig { workers: 4u32, ..cfg1 }
+
+        let h1 = RtHitBuffer.new(vein_math.Vec3.new(1.2f32, 0.8f32, 0.5f32), vein_math.Vec3.new(0.1f32, 0.25f32, 0.55f32))
+        let r1 = RtReservoirBuffer.new()
+        let o1 = RtFrameOutput.new()
+        for _ in 0u32..2u32 {
+            rt_primary_and_specular_system(scene, cfg1, mut h1, mut o1)
+            rt_restir_initial_ris_system(scene, cfg1, h1, mut r1, mut o1)
+            rt_restir_temporal_system(cfg1, h1, mut r1, o1)
+            rt_restir_spatial_cgns_system(scene, cfg1, h1, mut r1, mut o1)
+            rt_gt7_resolve_system(cfg1, h1, r1, mut o1)
+        }
+
+        let h4 = RtHitBuffer.new(vein_math.Vec3.new(1.2f32, 0.8f32, 0.5f32), vein_math.Vec3.new(0.1f32, 0.25f32, 0.55f32))
+        let r4 = RtReservoirBuffer.new()
+        let o4 = RtFrameOutput.new()
+        for _ in 0u32..2u32 {
+            rt_primary_and_specular_system(scene, cfg4, mut h4, mut o4)
+            rt_restir_initial_ris_system(scene, cfg4, h4, mut r4, mut o4)
+            rt_restir_temporal_system(cfg4, h4, mut r4, o4)
+            rt_restir_spatial_cgns_system(scene, cfg4, h4, mut r4, mut o4)
+            rt_gt7_resolve_system(cfg4, h4, r4, mut o4)
+        }
+
+        assert o1.frame_index == 2u32 && o4.frame_index == 2u32
+        assert o1.total_rays == o4.total_rays && o4.total_rays > 0u64
+        assert o1.rgb.len() == 24u64 * 16u64 * 3u64
+        let b1 = o1.rgb.view_of()
+        let b4 = o4.rgb.view_of()
+        for i in 0u64..b1.len() { assert b1[i] == b4[i] }
+    }
+}

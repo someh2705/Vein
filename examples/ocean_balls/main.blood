@@ -8,7 +8,7 @@ pub struct OceanDemoSpec {
     pub sim: OceanSimSpec,
     pub render: OceanRenderSpec,
     pub waves: vein_math.OceanWaveField,
-    pub materials: Vec<vein_render3d.RtMaterial>,
+    pub materials: Vec<ichor.RtMaterial>,
     pub output_ppm_path: str,
 }
 
@@ -52,10 +52,10 @@ pub struct OceanWorld {
     pub cfg: vein_physics3d.BuoyancyConfig,
     pub sim: OceanSimSpec,
     pub render: OceanRenderSpec,
-    pub materials: Vec<vein_render3d.RtMaterial>,
+    pub materials: Vec<ichor.RtMaterial>,
     pub metrics: OceanMetrics,
     pub bp_cmp: Option<BroadphaseComparison>,
-    pub image: Option<vein_render3d.RtImage>,
+    pub image: Option<ichor.RtImage>,
 }
 
 // Systems declare exact read/write parameters; `@derive(vein_ecs.System)` infers access.
@@ -101,10 +101,10 @@ pub fn broadphase_bench_system(
 pub fn ocean_render_system(
     physics: vein_physics3d.BuoyancyWorld3D,
     waves: vein_math.OceanWaveField,
-    materials: Vec<vein_render3d.RtMaterial>,
+    materials: Vec<ichor.RtMaterial>,
     render: OceanRenderSpec,
     frame: vein_app.Frame,
-    mut image: Option<vein_render3d.RtImage>,
+    mut image: Option<ichor.RtImage>,
     mut metrics: OceanMetrics,
 ) needs { std.sys.Clock, std.tasks.Tasks } {
     if !frame.is_last { return }
@@ -112,12 +112,12 @@ pub fn ocean_render_system(
     let nodes = bvh.node_count()
     let cam = build_ocean_camera(render.width, render.height)
     let rcfg = to_ocean_render_config(render, physics.sim_time)
-    let eff_w = vein_render3d.rt_effective_workers(render.workers)
+    let eff_w = ichor.rt_effective_workers(render.workers)
     let rgb = Vec.with_capacity<u8>(render.width.to_u64() * render.height.to_u64() * 3u64)
     let t0 = std.sys.Clock.now()
-    let stats = vein_render3d.render_ocean_rgb24_into(bvh, materials.view_of(), waves, cam, rcfg, render.fast_mode, render.workers, mut rgb)
+    let stats = ichor.render_ocean_rgb24_into(bvh, materials.view_of(), waves, cam, rcfg, render.fast_mode, render.workers, mut rgb)
     let t1 = std.sys.Clock.now()
-    image = .Some(vein_render3d.RtImage { width: render.width, height: render.height, rgb: move rgb, stats })
+    image = .Some(ichor.RtImage { width: render.width, height: render.height, rgb: move rgb, stats })
     metrics.bvh_nodes = nodes
     metrics.render_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
     metrics.eff_workers = eff_w
@@ -148,7 +148,7 @@ pub struct OceanOutput {
     pub active_contacts: u64,
     pub peak_accel_g: f32,
     pub bp_cmp: Option<BroadphaseComparison>,
-    pub image: Option<vein_render3d.RtImage>,
+    pub image: Option<ichor.RtImage>,
     pub bvh_nodes: u64,
     pub render_ns: u64,
     pub eff_workers: u32,
@@ -216,7 +216,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let out = run_ocean_app(OceanDemoSpec.flagship())
         let img = match out.image { .Some(v) => v, .None => return }
         let bp = match out.bp_cmp { .Some(v) => v, .None => return }
-        let ppm = vein_render3d.encode_ppm_p6_image(img)
+        let ppm = ichor.encode_ppm_p6_image(img)
         let _ = try { std.sys.Fs.write_atomic(OUTPUT_PPM_PATH, ppm.view_of())?; true } catch { std.sys.IoError { .. } => false }
         let mat_stats = summarize_materials(out.world, out.waves)
         let rep = fmt_ocean_report(

@@ -1,0 +1,429 @@
+namespace ichor
+
+priv const MIN_ZOOM: f32 = 0.0001f32
+priv const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325u64
+priv const FNV1A_PRIME: u64 = 0x0100_0000_01b3u64
+priv const CLEAR_LAYER: i32 = -2147483647i32 - 1i32
+
+/// RGBA 8-bit color value with pure constructors and hex formatting.
+@derive(Copy, Eq, Show)
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+/// Creates a `Color` from explicit RGBA channel bytes.
+pub fn Color.rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color { r, g, b, a }
+}
+
+/// Creates an opaque `Color` (`a = 255`) from RGB channel bytes.
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color {
+    Color { r, g, b, a: 255u8 }
+}
+
+/// Returns opaque white (`#ffffff`).
+pub fn Color.white() -> Color {
+    Color.rgb(255u8, 255u8, 255u8)
+}
+
+/// Returns opaque black (`#000000`).
+pub fn Color.black() -> Color {
+    Color.rgb(0u8, 0u8, 0u8)
+}
+
+/// Returns opaque crimson (`#dc143c`).
+pub fn Color.crimson() -> Color {
+    Color.rgb(220u8, 20u8, 60u8)
+}
+
+/// Returns opaque slate (`#64748b`).
+pub fn Color.slate() -> Color {
+    Color.rgb(100u8, 116u8, 139u8)
+}
+
+/// Returns opaque cyan (`#06b6d4`).
+pub fn Color.cyan() -> Color {
+    Color.rgb(6u8, 182u8, 212u8)
+}
+
+/// Returns opaque gold (`#eab308`).
+pub fn Color.gold() -> Color {
+    Color.rgb(234u8, 179u8, 8u8)
+}
+
+/// Returns opaque emerald (`#10b981`).
+pub fn Color.emerald() -> Color {
+    Color.rgb(16u8, 185u8, 129u8)
+}
+
+/// Returns fully transparent black (`rgba(0, 0, 0, 0)`).
+pub fn Color.transparent() -> Color {
+    Color.rgba(0u8, 0u8, 0u8, 0u8)
+}
+
+/// Formats `c` as a lowercase `"#rrggbb"` hex string.
+pub fn Color.to_hex(c: Color) -> str {
+    let out = std.bytes.Bytes.with_capacity(7u64)
+    out.push_byte(35u8)
+    out.push_hex(c.r.to_u64(), 2u64, .Lower)
+    out.push_hex(c.g.to_u64(), 2u64, .Lower)
+    out.push_hex(c.b.to_u64(), 2u64, .Lower)
+    out.into_str_lossy()
+}
+
+/// Clamps camera zoom to a finite positive value.
+priv fn sanitize_zoom(zoom: f32) -> f32 {
+    if !std.f32.is_finite(zoom) {
+        return 1.0f32
+    }
+    if zoom < MIN_ZOOM {
+        return MIN_ZOOM
+    }
+    zoom
+}
+
+/// Orthographic 2D camera mapping world space (+Y up) to screen space (+Y down).
+@derive(Copy, Show)
+pub struct Camera2D {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+}
+
+/// Creates a camera centered at `(0, 0)` with zoom `1.0`.
+pub fn Camera2D.new(viewport_w: f32, viewport_h: f32) -> Camera2D {
+    Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        viewport_w,
+        viewport_h,
+    }
+}
+
+/// Sets the world-space center of `cam`.
+pub fn Camera2D.with_center(mut cam: Camera2D, x: f32, y: f32) {
+    cam.x = x
+    cam.y = y
+}
+
+/// Sets the zoom of `cam`, clamped to a safe finite value `> 0`.
+pub fn Camera2D.with_zoom(mut cam: Camera2D, zoom: f32) {
+    cam.zoom = sanitize_zoom(zoom)
+}
+
+/// Projects a world-space point (+Y up) to screen coordinates (+Y down)
+/// centered at `(viewport_w / 2, viewport_h / 2)`.
+pub fn Camera2D.world_to_screen(cam: Camera2D, wx: f32, wy: f32) -> (f32, f32) {
+    let z = sanitize_zoom(cam.zoom)
+    let sx = cam.viewport_w * 0.5f32 + (wx - cam.x) * z
+    let sy = cam.viewport_h * 0.5f32 - (wy - cam.y) * z
+    (sx, sy)
+}
+
+/// Unprojects a screen-space point (+Y down) back into world space (+Y up).
+/// Exact inverse of `Camera2D.world_to_screen`.
+pub fn Camera2D.screen_to_world(cam: Camera2D, sx: f32, sy: f32) -> (f32, f32) {
+    let z = sanitize_zoom(cam.zoom)
+    let wx = cam.x + (sx - cam.viewport_w * 0.5f32) / z
+    let wy = cam.y - (sy - cam.viewport_h * 0.5f32) / z
+    (wx, wy)
+}
+
+/// Returns `true` if the axis-aligned box centered at `(cx, cy)` with half-extents
+/// `(half_w, half_h)` overlaps the camera viewport.
+pub fn Camera2D.is_visible_aabb(cam: Camera2D, cx: f32, cy: f32, half_w: f32, half_h: f32) -> bool {
+    if cam.viewport_w <= 0.0f32 || cam.viewport_h <= 0.0f32 {
+        return false
+    }
+    if half_w < 0.0f32 || half_h < 0.0f32 {
+        return false
+    }
+    let z = sanitize_zoom(cam.zoom)
+    let view_hw = (cam.viewport_w * 0.5f32) / z
+    let view_hh = (cam.viewport_h * 0.5f32) / z
+    let dx = std.f32.abs(cx - cam.x)
+    let dy = std.f32.abs(cy - cam.y)
+    dx <= (view_hw + half_w) && dy <= (view_hh + half_h)
+}
+
+/// Copyable primitive payload for a `DrawCommand`.
+@derive(Copy, Show)
+pub enum DrawKind {
+    Clear { color: Color },
+    Rect { x: f32, y: f32, w: f32, h: f32, fill: Color },
+    Circle { x: f32, y: f32, r: f32, fill: Color },
+    Line { x1: f32, y1: f32, x2: f32, y2: f32, color: Color, width: f32 },
+    Text { x: f32, y: f32, size: f32, color: Color },
+}
+
+/// Single render command associated with an optional entity raw ID and draw layer.
+pub struct DrawCommand {
+    pub entity_raw: u64,
+    pub layer: i32,
+    pub kind: DrawKind,
+    pub label: str,
+}
+
+/// Flat, Zero-RC list of 2D draw commands with deterministic layer sorting and frame hashing.
+pub struct DrawList {
+    priv commands: Vec<DrawCommand>,
+}
+
+/// Creates an empty `DrawList`.
+pub fn DrawList.new() -> DrawList {
+    DrawList { commands: Vec.new<DrawCommand>() }
+}
+
+/// Removes all commands from `dl`.
+pub fn DrawList.clear(mut dl: DrawList) {
+    dl.commands.clear()
+}
+
+/// Returns the number of commands in `dl`.
+pub fn DrawList.len(dl: DrawList) -> u64 {
+    dl.commands.len()
+}
+
+/// Returns `true` when `dl` contains no commands.
+pub fn DrawList.is_empty(dl: DrawList) -> bool {
+    dl.commands.is_empty()
+}
+
+/// Appends a background clear command placed on the lowest layer.
+pub fn DrawList.push_clear(mut dl: DrawList, color: Color) {
+    dl.commands.push(DrawCommand {
+        entity_raw: 0u64,
+        layer: CLEAR_LAYER,
+        kind: .Clear { color },
+        label: "",
+    })
+}
+
+/// Appends a filled rectangle command spanning world `[x, x + w] x [y, y + h]`.
+pub fn DrawList.push_rect(
+    mut dl: DrawList,
+    entity_raw: u64,
+    layer: i32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    fill: Color,
+) {
+    dl.commands.push(DrawCommand {
+        entity_raw,
+        layer,
+        kind: .Rect { x, y, w, h, fill },
+        label: "",
+    })
+}
+
+/// Appends a filled circle command centered at world `(x, y)` with radius `r`.
+pub fn DrawList.push_circle(
+    mut dl: DrawList,
+    entity_raw: u64,
+    layer: i32,
+    x: f32,
+    y: f32,
+    r: f32,
+    fill: Color,
+) {
+    dl.commands.push(DrawCommand {
+        entity_raw,
+        layer,
+        kind: .Circle { x, y, r, fill },
+        label: "",
+    })
+}
+
+/// Appends a line segment command between world `(x1, y1)` and `(x2, y2)`.
+pub fn DrawList.push_line(
+    mut dl: DrawList,
+    entity_raw: u64,
+    layer: i32,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    color: Color,
+    width: f32,
+) {
+    dl.commands.push(DrawCommand {
+        entity_raw,
+        layer,
+        kind: .Line { x1, y1, x2, y2, color, width },
+        label: "",
+    })
+}
+
+/// Appends a text label command anchored at world `(x, y)` with font size `size`.
+pub fn DrawList.push_label(
+    mut dl: DrawList,
+    entity_raw: u64,
+    layer: i32,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+    text: str,
+) {
+    dl.commands.push(DrawCommand {
+        entity_raw,
+        layer,
+        kind: .Text { x, y, size, color },
+        label: text.clone(),
+    })
+}
+
+/// Compares two `DrawCommand` values strictly by `layer` ascending.
+priv fn cmp_command_layer(a: DrawCommand, b: DrawCommand) -> std.Ordering {
+    if a.layer < b.layer {
+        return .Less
+    }
+    if a.layer > b.layer {
+        return .Greater
+    }
+    .Equal
+}
+
+/// Stably sorts `dl` in place by ascending `layer`, preserving insertion order within each layer.
+pub fn DrawList.sort_by_layer(mut dl: DrawList) {
+    dl.commands.sort_by { a, b => cmp_command_layer(a, b) }
+}
+
+/// Returns a read-only slice view of all draw commands in `dl`.
+pub fn DrawList.commands_view(dl: DrawList) -> [DrawCommand] {
+    dl.commands.view_of()
+}
+
+/// Builds command indices sorted stably by `(layer, original_index)` without mutating `dl`.
+priv fn sorted_command_indices(cmds: [DrawCommand]) -> Vec<u64> {
+    let n = cmds.len()
+    let indices = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        indices.push(i)
+    }
+    indices.sort_by { ia, ib =>
+        let la = cmds[ia].layer
+        let lb = cmds[ib].layer
+        if la < lb {
+            .Less
+        } else if la > lb {
+            .Greater
+        } else if ia < ib {
+            .Less
+        } else if ia > ib {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    indices
+}
+
+@overflow(wrap)
+priv fn fnv1a_byte(h: u64, b: u64) -> u64 {
+    (h ^ (b & 0xffu64)) * FNV1A_PRIME
+}
+
+@overflow(wrap)
+priv fn fnv1a_u32(h: u64, v: u32) -> u64 {
+    let acc = h
+    let raw = v.to_u64()
+    acc = fnv1a_byte(acc, raw)
+    acc = fnv1a_byte(acc, raw >> 8)
+    acc = fnv1a_byte(acc, raw >> 16)
+    acc = fnv1a_byte(acc, raw >> 24)
+    acc
+}
+
+@overflow(wrap)
+priv fn fnv1a_u64(h: u64, v: u64) -> u64 {
+    let acc = h
+    for i in 0..8 {
+        acc = fnv1a_byte(acc, v >> (i * 8))
+    }
+    acc
+}
+
+priv fn fnv1a_f32(h: u64, v: f32) -> u64 {
+    let canon = if v == 0.0f32 { 0.0f32 } else { v }
+    fnv1a_u32(h, std.f32.to_bits(canon))
+}
+
+priv fn fnv1a_color(h: u64, c: Color) -> u64 {
+    let acc = fnv1a_byte(h, c.r.to_u64())
+    acc = fnv1a_byte(acc, c.g.to_u64())
+    acc = fnv1a_byte(acc, c.b.to_u64())
+    fnv1a_byte(acc, c.a.to_u64())
+}
+
+priv fn fnv1a_str(h: u64, s: str) -> u64 {
+    let n = std.text.len(s)
+    let acc = fnv1a_u64(h, n)
+    for i in 0..n {
+        acc = fnv1a_byte(acc, std.text.byte(s, i).to_u64())
+    }
+    acc
+}
+
+/// Computes a deterministic 64-bit FNV-1a hash of the draw commands in stable layer-sorted order.
+///
+/// Does not mutate `dl`, so calling `frame_hash` before or after `sort_by_layer` yields
+/// the exact same hash.
+pub fn DrawList.frame_hash(dl: DrawList) -> u64 {
+    let cmds = dl.commands.view_of()
+    let order = sorted_command_indices(cmds)
+    let h = FNV1A_OFFSET_BASIS
+    h = fnv1a_u64(h, cmds.len())
+    for i in 0..order.len() {
+        let cmd = cmds[order[i]]
+        h = fnv1a_u64(h, cmd.entity_raw)
+        h = fnv1a_u32(h, cmd.layer.to_u32())
+        match cmd.kind {
+            .Clear { color } => {
+                h = fnv1a_byte(h, 1u64)
+                h = fnv1a_color(h, color)
+            },
+            .Rect { x, y, w, h: rh, fill } => {
+                h = fnv1a_byte(h, 2u64)
+                h = fnv1a_f32(h, x)
+                h = fnv1a_f32(h, y)
+                h = fnv1a_f32(h, w)
+                h = fnv1a_f32(h, rh)
+                h = fnv1a_color(h, fill)
+            },
+            .Circle { x, y, r, fill } => {
+                h = fnv1a_byte(h, 3u64)
+                h = fnv1a_f32(h, x)
+                h = fnv1a_f32(h, y)
+                h = fnv1a_f32(h, r)
+                h = fnv1a_color(h, fill)
+            },
+            .Line { x1, y1, x2, y2, color, width } => {
+                h = fnv1a_byte(h, 4u64)
+                h = fnv1a_f32(h, x1)
+                h = fnv1a_f32(h, y1)
+                h = fnv1a_f32(h, x2)
+                h = fnv1a_f32(h, y2)
+                h = fnv1a_color(h, color)
+                h = fnv1a_f32(h, width)
+            },
+            .Text { x, y, size, color } => {
+                h = fnv1a_byte(h, 5u64)
+                h = fnv1a_f32(h, x)
+                h = fnv1a_f32(h, y)
+                h = fnv1a_f32(h, size)
+                h = fnv1a_color(h, color)
+            },
+        }
+        h = fnv1a_str(h, cmd.label)
+    }
+    h
+}

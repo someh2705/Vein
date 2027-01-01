@@ -1,4 +1,0 @@
-namespace vein_render3d
-
-/// Version string for vein_render3d.
-pub fn version() -> str { "1.21.0" }

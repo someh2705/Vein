@@ -45,7 +45,7 @@ test "coin_cascade compile-time schedule validates and simulates spinning coins 
         }
         assert spinning > 5u64
 
-        let ppm = vein_render.encode_raster2d_ppm_p6(spec.width, spec.height, res.rgb.view_of())
+        let ppm = ichor.encode_raster2d_ppm_p6(spec.width, spec.height, res.rgb.view_of())
         let header = "P6\n48 27\n255\n"
         assert ppm.len() == header.len() + (48u64 * 27u64 * 3u64)
     }

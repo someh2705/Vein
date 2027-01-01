@@ -9,7 +9,6 @@ Package {
         Dep { name: "vein_math" }
         Dep { name: "vein_ecs" }
         Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "vein_render" }
-        Dep { name: "vein_render3d" }
+        Dep { name: "ichor" }
     ]
 }

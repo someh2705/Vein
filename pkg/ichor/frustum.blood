@@ -1,0 +1,418 @@
+namespace ichor
+
+priv const FRUSTUM_EPS: f32 = 1.0e-6f32
+
+/// Unit-normal 3D plane defined by `dot(normal, p) + d = 0`.
+///
+/// For `Frustum3D` planes, `normal` points inward so points with `signed_distance(p) >= 0.0`
+/// lie inside (or on) the frustum boundary.
+@derive(Copy, Show)
+pub struct Plane3D {
+    pub normal: vein_math.Vec3,
+    pub d: f32,
+}
+
+/// Six-plane view frustum with inward-facing normalized planes.
+///
+/// - `Frustum3D.from_camera` builds all six planes directly from the orthonormal camera basis
+///   (zero matrix `a - 1` cancellation even at extreme `far / near` ratios or large `cam.eye`).
+/// - `Frustum3D.from_view_proj` uses symmetric clip-space (`NDC z in [-1, 1]`):
+///   `near = row3 + row2`, `far = row3 - row2`.
+/// - `Frustum3D.from_view_proj_zo` uses zero-to-one clip-space (`NDC z in [0, 1]`):
+///   `near = row2`, `far = row3 - row2`.
+///
+/// Intentionally omits `Copy` because six planes occupy 96 bytes (> 64-byte threshold).
+pub struct Frustum3D {
+    pub left: Plane3D,
+    pub right: Plane3D,
+    pub bottom: Plane3D,
+    pub top: Plane3D,
+    pub near: Plane3D,
+    pub far: Plane3D,
+}
+
+priv fn frustum_is_finite_vec3(v: vein_math.Vec3) -> bool {
+    std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+}
+
+priv fn dot_f64_neg(n: vein_math.Vec3, p: vein_math.Vec3) -> f64 {
+    -(n.x.to_f64() * p.x.to_f64() + n.y.to_f64() * p.y.to_f64() + n.z.to_f64() * p.z.to_f64())
+}
+
+priv fn max3_abs_f32(a: f32, b: f32, c: f32) -> f32 {
+    let aa = std.f32.abs(a)
+    let ab = std.f32.abs(b)
+    let ac = std.f32.abs(c)
+    let m = if aa >= ab { aa } else { ab }
+    if m >= ac { m } else { ac }
+}
+
+priv fn normalize_plane(nx: f32, ny: f32, nz: f32, d: f32) -> Option<Plane3D> {
+    if !std.f32.is_finite(nx)
+        || !std.f32.is_finite(ny)
+        || !std.f32.is_finite(nz)
+        || !std.f32.is_finite(d)
+    {
+        return .None
+    }
+    // Scale by max component before squaring so large plane coeffs (> 1e19) never overflow.
+    let scale = max3_abs_f32(nx, ny, nz)
+    if scale <= FRUSTUM_EPS {
+        return .None
+    }
+    let sx = (nx / scale).to_f64()
+    let sy = (ny / scale).to_f64()
+    let sz = (nz / scale).to_f64()
+    let len = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    if !std.f64.is_finite(len) || len <= 0.0f64 {
+        return .None
+    }
+    let inv_len = 1.0f64 / (len * scale.to_f64())
+    let out = Plane3D {
+        normal: vein_math.Vec3.new(
+            (nx.to_f64() * inv_len).to_f32(),
+            (ny.to_f64() * inv_len).to_f32(),
+            (nz.to_f64() * inv_len).to_f32(),
+        ),
+        d: (d.to_f64() * inv_len).to_f32(),
+    }
+    if !frustum_is_finite_vec3(out.normal) || !std.f32.is_finite(out.d) {
+        return .None
+    }
+    .Some(out)
+}
+
+priv fn extract_frustum_from_mat4(vp: vein_math.Mat4, zero_to_one_z: bool) -> Option<Frustum3D> {
+    let r0x = vp.x_axis.x
+    let r0y = vp.y_axis.x
+    let r0z = vp.z_axis.x
+    let r0w = vp.w_axis.x
+
+    let r1x = vp.x_axis.y
+    let r1y = vp.y_axis.y
+    let r1z = vp.z_axis.y
+    let r1w = vp.w_axis.y
+
+    let r2x = vp.x_axis.z
+    let r2y = vp.y_axis.z
+    let r2z = vp.z_axis.z
+    let r2w = vp.w_axis.z
+
+    let r3x = vp.x_axis.w
+    let r3y = vp.y_axis.w
+    let r3z = vp.z_axis.w
+    let r3w = vp.w_axis.w
+
+    let left = match normalize_plane(r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let right = match normalize_plane(r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let bottom = match normalize_plane(r3x + r1x, r3y + r1y, r3z + r1z, r3w + r1w) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let top = match normalize_plane(r3x - r1x, r3y - r1y, r3z - r1z, r3w - r1w) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let near = if zero_to_one_z {
+        match normalize_plane(r2x, r2y, r2z, r2w) {
+            .Some(p) => p,
+            .None => return .None,
+        }
+    } else {
+        match normalize_plane(r3x + r2x, r3y + r2y, r3z + r2z, r3w + r2w) {
+            .Some(p) => p,
+            .None => return .None,
+        }
+    }
+    let far = match normalize_plane(r3x - r2x, r3y - r2y, r3z - r2z, r3w - r2w) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    .Some(Frustum3D {
+        left,
+        right,
+        bottom,
+        top,
+        near,
+        far,
+    })
+}
+
+priv fn plane_outside_aabb_ce(
+    plane: Plane3D,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    ex: f32,
+    ey: f32,
+    ez: f32,
+) -> bool {
+    let s = plane.normal.x * cx + plane.normal.y * cy + plane.normal.z * cz + plane.d
+    let r = std.f32.abs(plane.normal.x) * ex
+        + std.f32.abs(plane.normal.y) * ey
+        + std.f32.abs(plane.normal.z) * ez
+    (s + r) < 0.0f32
+}
+
+/// Returns the signed distance from `plane` to `p` (`>= 0` inside inward-facing planes).
+pub fn Plane3D.signed_distance(plane: Plane3D, p: vein_math.Vec3) -> f32 {
+    vein_math.Vec3.dot(plane.normal, p) + plane.d
+}
+
+/// Extracts and normalizes all six frustum planes from a column-major `view_proj = P * V` matrix
+/// using symmetric clip-space depth (`NDC z in [-1, 1]`).
+///
+/// Expects positive-`w` perspective rows (`cw = dot(forward, p - eye) > 0`).
+/// Returns `.None` if any extracted plane is non-finite or degenerate.
+pub fn Frustum3D.from_view_proj(vp: vein_math.Mat4) -> Option<Frustum3D> {
+    extract_frustum_from_mat4(vp, false)
+}
+
+/// Extracts and normalizes all six frustum planes from a column-major `view_proj = P * V` matrix
+/// using zero-to-one clip-space depth (`NDC z in [0, 1]`: `near = row2`, `far = row3 - row2`).
+///
+/// Expects positive-`w` perspective rows (`cw = dot(forward, p - eye) > 0`).
+/// Returns `.None` if any extracted plane is non-finite or degenerate.
+pub fn Frustum3D.from_view_proj_zo(vp: vein_math.Mat4) -> Option<Frustum3D> {
+    extract_frustum_from_mat4(vp, true)
+}
+
+/// Builds all six normalized inward frustum planes directly from `Camera3D`'s orthonormal basis.
+///
+/// Avoids `Mat4` projection `a - 1` catastrophic cancellation so extreme `far / near` ratios
+/// and large non-zero `cam.eye` positions stay accurate without false-negative culling.
+pub fn Frustum3D.from_camera(cam: Camera3D) -> Option<Frustum3D> {
+    if !frustum_is_finite_vec3(cam.eye)
+        || !frustum_is_finite_vec3(cam.target)
+        || !frustum_is_finite_vec3(cam.up)
+    {
+        return .None
+    }
+    if !std.f32.is_finite(cam.fov_y_rad)
+        || !std.f32.is_finite(cam.viewport_w)
+        || !std.f32.is_finite(cam.viewport_h)
+        || !std.f32.is_finite(cam.near)
+        || !std.f32.is_finite(cam.far)
+    {
+        return .None
+    }
+    if cam.viewport_w <= 0.0f32 || cam.viewport_h <= 0.0f32 {
+        return .None
+    }
+    if cam.near <= 0.0f32 || cam.far <= cam.near {
+        return .None
+    }
+    if cam.fov_y_rad <= FRUSTUM_EPS || cam.fov_y_rad >= std.f32.PI - FRUSTUM_EPS {
+        return .None
+    }
+    let dir = vein_math.Vec3.sub(cam.target, cam.eye)
+    let dir_len_sq = vein_math.Vec3.length_sq(dir)
+    if !std.f32.is_finite(dir_len_sq) || dir_len_sq <= FRUSTUM_EPS * FRUSTUM_EPS {
+        return .None
+    }
+    let forward = vein_math.Vec3.div_scalar(dir, std.f32.sqrt(dir_len_sq))
+    let right_raw = vein_math.Vec3.cross(forward, cam.up)
+    let right_len_sq = vein_math.Vec3.length_sq(right_raw)
+    if !std.f32.is_finite(right_len_sq) || right_len_sq <= FRUSTUM_EPS * FRUSTUM_EPS {
+        return .None
+    }
+    let right = vein_math.Vec3.div_scalar(right_raw, std.f32.sqrt(right_len_sq))
+    let cam_up = vein_math.Vec3.cross(right, forward)
+
+    let sc = std.f32.sin_cos(cam.fov_y_rad * 0.5f32)
+    let sin_half_y = sc.0
+    let cos_half_y = sc.1
+    if !std.f32.is_finite(sin_half_y)
+        || !std.f32.is_finite(cos_half_y)
+        || sin_half_y <= FRUSTUM_EPS
+        || cos_half_y <= FRUSTUM_EPS
+    {
+        return .None
+    }
+    let tan_half_y = sin_half_y / cos_half_y
+    let aspect = cam.viewport_w / cam.viewport_h
+    if !std.f32.is_finite(aspect) || aspect <= FRUSTUM_EPS {
+        return .None
+    }
+    let tan_half_x = tan_half_y * aspect
+    let inv_hx = 1.0f32 / std.f32.hypot(1.0f32, tan_half_x)
+    let sin_hx = tan_half_x * inv_hx
+    let cos_hx = inv_hx
+
+    let left_n = vein_math.Vec3.add(
+        vein_math.Vec3.mul_scalar(forward, sin_hx),
+        vein_math.Vec3.mul_scalar(right, cos_hx),
+    )
+    let right_n = vein_math.Vec3.sub(
+        vein_math.Vec3.mul_scalar(forward, sin_hx),
+        vein_math.Vec3.mul_scalar(right, cos_hx),
+    )
+    let bottom_n = vein_math.Vec3.add(
+        vein_math.Vec3.mul_scalar(forward, sin_half_y),
+        vein_math.Vec3.mul_scalar(cam_up, cos_half_y),
+    )
+    let top_n = vein_math.Vec3.sub(
+        vein_math.Vec3.mul_scalar(forward, sin_half_y),
+        vein_math.Vec3.mul_scalar(cam_up, cos_half_y),
+    )
+    let neg_forward = vein_math.Vec3.new(-forward.x, -forward.y, -forward.z)
+
+    let eye_fwd_neg = dot_f64_neg(forward, cam.eye)
+    let near_d = (eye_fwd_neg - cam.near.to_f64()).to_f32()
+    let far_d = (-eye_fwd_neg + cam.far.to_f64()).to_f32()
+    let left_d = dot_f64_neg(left_n, cam.eye).to_f32()
+    let right_d = dot_f64_neg(right_n, cam.eye).to_f32()
+    let bottom_d = dot_f64_neg(bottom_n, cam.eye).to_f32()
+    let top_d = dot_f64_neg(top_n, cam.eye).to_f32()
+
+    if !std.f32.is_finite(near_d)
+        || !std.f32.is_finite(far_d)
+        || !std.f32.is_finite(left_d)
+        || !std.f32.is_finite(right_d)
+        || !std.f32.is_finite(bottom_d)
+        || !std.f32.is_finite(top_d)
+    {
+        return .None
+    }
+
+    .Some(Frustum3D {
+        left: Plane3D { normal: left_n, d: left_d },
+        right: Plane3D { normal: right_n, d: right_d },
+        bottom: Plane3D { normal: bottom_n, d: bottom_d },
+        top: Plane3D { normal: top_n, d: top_d },
+        near: Plane3D { normal: forward, d: near_d },
+        far: Plane3D { normal: neg_forward, d: far_d },
+    })
+}
+
+/// Returns `true` when point `p` lies inside or on all six frustum planes.
+pub fn Frustum3D.contains_point(f: Frustum3D, p: vein_math.Vec3) -> bool {
+    if !frustum_is_finite_vec3(p) {
+        return false
+    }
+    if f.left.signed_distance(p) < 0.0f32 {
+        return false
+    }
+    if f.right.signed_distance(p) < 0.0f32 {
+        return false
+    }
+    if f.bottom.signed_distance(p) < 0.0f32 {
+        return false
+    }
+    if f.top.signed_distance(p) < 0.0f32 {
+        return false
+    }
+    if f.near.signed_distance(p) < 0.0f32 {
+        return false
+    }
+    f.far.signed_distance(p) >= 0.0f32
+}
+
+/// Conservative sphere-vs-frustum test using normalized inward planes.
+pub fn Frustum3D.contains_sphere(
+    f: Frustum3D,
+    center: vein_math.Vec3,
+    radius: f32,
+) -> bool {
+    if !frustum_is_finite_vec3(center) || !std.f32.is_finite(radius) || radius < 0.0f32 {
+        return false
+    }
+    let neg_r = -radius
+    if f.left.signed_distance(center) < neg_r {
+        return false
+    }
+    if f.right.signed_distance(center) < neg_r {
+        return false
+    }
+    if f.bottom.signed_distance(center) < neg_r {
+        return false
+    }
+    if f.top.signed_distance(center) < neg_r {
+        return false
+    }
+    if f.near.signed_distance(center) < neg_r {
+        return false
+    }
+    f.far.signed_distance(center) >= neg_r
+}
+
+/// Conservative branchless AABB-vs-frustum test using center/extents projection
+/// (algebraically equivalent to the p-vertex test, zero false negatives).
+///
+/// Safe for inverted bounds and extreme finite extents (overflowing `hi - lo` resolves to
+/// `+inf`, keeping the box conservatively visible rather than falsely culling it).
+pub fn Frustum3D.contains_aabb(
+    f: Frustum3D,
+    min_pt: vein_math.Vec3,
+    max_pt: vein_math.Vec3,
+) -> bool {
+    if !frustum_is_finite_vec3(min_pt) || !frustum_is_finite_vec3(max_pt) {
+        return false
+    }
+    let cx = (min_pt.x + max_pt.x) * 0.5f32
+    let cy = (min_pt.y + max_pt.y) * 0.5f32
+    let cz = (min_pt.z + max_pt.z) * 0.5f32
+    let ex = std.f32.abs(max_pt.x - min_pt.x) * 0.5f32
+    let ey = std.f32.abs(max_pt.y - min_pt.y) * 0.5f32
+    let ez = std.f32.abs(max_pt.z - min_pt.z) * 0.5f32
+    if plane_outside_aabb_ce(f.left, cx, cy, cz, ex, ey, ez) {
+        return false
+    }
+    if plane_outside_aabb_ce(f.right, cx, cy, cz, ex, ey, ez) {
+        return false
+    }
+    if plane_outside_aabb_ce(f.bottom, cx, cy, cz, ex, ey, ez) {
+        return false
+    }
+    if plane_outside_aabb_ce(f.top, cx, cy, cz, ex, ey, ez) {
+        return false
+    }
+    if plane_outside_aabb_ce(f.near, cx, cy, cz, ex, ey, ez) {
+        return false
+    }
+    !plane_outside_aabb_ce(f.far, cx, cy, cz, ex, ey, ez)
+}
+
+/// Filters slice-borrowed AABB arrays into a reusable `out` index buffer, returning `cull_pct`.
+///
+/// Clears `out` before appending visible indices; `cull_pct` is in `[0.0, 100.0]` (`0.0` when empty).
+pub fn cull_aabbs_into(
+    frustum: Frustum3D,
+    mins: [vein_math.Vec3],
+    maxs: [vein_math.Vec3],
+    mut out: Vec<u64>,
+) -> f32 {
+    out.clear()
+    let count = if mins.len() <= maxs.len() { mins.len() } else { maxs.len() }
+    for i in 0..count {
+        if frustum.contains_aabb(mins[i], maxs[i]) {
+            out.push(i)
+        }
+    }
+    if count == 0u64 {
+        0.0f32
+    } else {
+        (((count - out.len()).to_f64() / count.to_f64()) * 100.0f64).to_f32()
+    }
+}
+
+/// Filters a batch of AABBs against `frustum`, returning `(visible_indices, cull_pct)`.
+///
+/// Pre-reserves output capacity for zero mid-loop reallocations. Call `cull_aabbs_into`
+/// directly in hot loops to reuse a frame-persistent buffer with zero heap allocations.
+pub fn cull_aabbs(
+    frustum: Frustum3D,
+    mins: Vec<vein_math.Vec3>,
+    maxs: Vec<vein_math.Vec3>,
+) -> (Vec<u64>, f32) {
+    let count = if mins.len() <= maxs.len() { mins.len() } else { maxs.len() }
+    let visible = Vec.with_capacity<u64>(count)
+    let cull_pct = cull_aabbs_into(frustum, mins.view_of(), maxs.view_of(), mut visible)
+    (visible, cull_pct)
+}

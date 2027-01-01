@@ -236,7 +236,7 @@ test "render_to_draw_list fades alpha linearly at mid-life and matches len" {
     let expired = bank.step_soa(1.0f32, 0.0f32)
     assert expired == 0u64
 
-    let dl = vein_render.DrawList.new()
+    let dl = ichor.DrawList.new()
     let pushed = bank.render_to_draw_list(mut dl, 7i32)
     assert pushed == bank.len()
     assert pushed == 1u64
@@ -261,7 +261,7 @@ test "render_to_draw_list fades alpha linearly at mid-life and matches len" {
 
     // Multiple burst particles render 1-to-1 with bank.len().
     bank.emit_burst(0.0f32, 0.0f32, 12u32, 3.0f32, 4.0f32, 2.0f32, 255u8, 255u8, 255u8, 255u8)
-    let dl2 = vein_render.DrawList.new()
+    let dl2 = ichor.DrawList.new()
     let pushed2 = bank.render_to_draw_list(mut dl2, 3i32)
     assert pushed2 == bank.len()
     assert dl2.len() == bank.len()
@@ -323,7 +323,7 @@ test "prop active count after step_soa equals render_to_draw_list count and posi
         assert cols.age[i] < cols.lifetime[i]
     }
 
-    let dl = vein_render.DrawList.new()
+    let dl = ichor.DrawList.new()
     let drawn = bank.render_to_draw_list(mut dl, 1i32)
     assert drawn == active
     assert dl.len() == active

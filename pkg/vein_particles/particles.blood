@@ -195,7 +195,7 @@ pub fn ParticleBank.step_soa(mut b: ParticleBank, dt: f32, gravity_y: f32) -> u6
 /// Returns the number of circle draw commands pushed.
 pub fn ParticleBank.render_to_draw_list(
     b: ParticleBank,
-    mut dl: vein_render.DrawList,
+    mut dl: ichor.DrawList,
     layer: i32,
 ) -> u64 {
     let cols = b.particles.view_of()
@@ -216,7 +216,7 @@ pub fn ParticleBank.render_to_draw_list(
         }
         let radius = if cols.size[i] > 0.0f32 { cols.size[i] } else { 0.0f32 }
         let alpha = faded_alpha(cols.a[i], age, life)
-        let color = vein_render.Color.rgba(cols.r[i], cols.g[i], cols.b[i], alpha)
+        let color = ichor.Color.rgba(cols.r[i], cols.g[i], cols.b[i], alpha)
         dl.push_circle(0u64, layer, cols.x[i], cols.y[i], radius, color)
         pushed = pushed + 1u64
     }

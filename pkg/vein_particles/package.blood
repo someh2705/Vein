@@ -6,6 +6,6 @@ Package {
     caps: []
     deps: [
         Dep { name: "vein_math" }
-        Dep { name: "vein_render" }
+        Dep { name: "ichor" }
     ]
 }
