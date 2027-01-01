@@ -109,6 +109,10 @@ pub fn run_dining_walkthrough(
 ) -> DiningRunResult needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     let scene = build_dining_room_scene(width, height)
     let cfg = ichor.Src3DConfig {
+        exposure: 1.18f32,
+        sun_intensity: 5.2f32,
+        portal_intensity: 3.4f32,
+        gi_intensity: 1.45f32,
         workers,
         ..ichor.Src3DConfig.default_for(width, height)
     }

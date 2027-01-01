@@ -4,6 +4,19 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.25.0] — 2027-01-01
+
+### Fix & Quality — ReSTIR Pairwise MIS / GI Jacobian Bug Fixes + 4x RGSS Edge AA & Micro-Normal Bump PBR
+- **Fixed ReSTIR-CGNS Math Bugs (`pkg/ichor/rt_restir.blood`):**
+  - Fixed Pairwise MIS partition-of-unity bug (`w_c + sum w_i == 1.0`) that previously halved direct/indirect energy and injected spatial variance; fixed GI Jacobian `target_pdf` mismatch (`p_c_of_n` instead of `raw_p_c`) that amplified GI fireflies.
+  - Restored full 2x physical GI brightness and crisp, firefly-free walls/floor/glass in `examples/glass_room`.
+- **Eliminated Aliasing & Hard Shadow Banding in Ichor 2026 SRC 3D (`pkg/ichor/src_3d.blood`):**
+  - Added **Adaptive 4x Rotated-Grid Supersampling (RGSS 4x AA)** on every silhouette, material, normal, and depth edge pixel (eliminating diagonal stair-stepping and walkthrough edge crawl).
+  - Added **Analytic Micro-Normal Bump Mapping** (herringbone oak bevels, walnut wood grain, 3D quilted diamond rug domes, architectural plaster) and **IGN-rotated 6-tap Vogel disk soft sun shadows** + **edge-stopping 3×3 bilateral filter** on flat interior surfaces.
+  - Upgraded `examples/nordic_dining` foliage, 4-tier lathed ceramic vase, tapered overcoat, airy Scandinavian daylight exposure, and re-encoded `site/assets/nordic_dining_walkthrough.mp4`.
+
+---
+
 ## [4.24.0] — 2027-01-01
 
 ### Feature — Ichor 2026 Split Radiance Cascades 3D GI & `nordic_dining` Architectural Walkthrough

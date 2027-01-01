@@ -143,49 +143,60 @@ pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
     add_curved_chair(mut prims, 0.56f32, 0.20f32, std.f32.PI + 0.04f32, p)
     add_curved_chair(mut prims, 0.50f32, 0.92f32, std.f32.PI + 0.16f32, p)
 
-    // Matte black round serving tray + ceramic vase & leafy branch + small planter + open magazine
-    push_cyl(mut prims, -0.45f32, -0.05f32, 0.78f32, 0.798f32, 0.28f32, p.matte_black)
-    push_cone(mut prims, -0.45f32, -0.05f32, 0.795f32, 0.845f32, 0.28f32, 0.285f32, p.matte_black, 0u32)
-    push_cone(mut prims, -0.34f32, 0.02f32, 0.798f32, 0.93f32, 0.068f32, 0.075f32, p.glossy_white, 1u32)
-    push_cone(mut prims, -0.34f32, 0.02f32, 0.93f32, 1.03f32, 0.075f32, 0.032f32, p.glossy_white, 1u32)
-    push_cap(mut prims, -0.34f32, 1.00f32, 0.02f32, -0.30f32, 1.46f32, 0.05f32, 0.006f32, p.leaf_green)
-    push_cap(mut prims, -0.34f32, 1.02f32, 0.02f32, -0.40f32, 1.40f32, -0.04f32, 0.006f32, p.leaf_green)
+    // Matte black round serving tray + smooth lathed white ceramic vase & delicate foliage + small planter + magazine
+    push_cyl(mut prims, -0.45f32, -0.05f32, 0.78f32, 0.796f32, 0.28f32, p.matte_black)
+    push_cone(mut prims, -0.45f32, -0.05f32, 0.794f32, 0.842f32, 0.28f32, 0.285f32, p.matte_black, 0u32)
+    // 4-tier smooth lathed ceramic vase profile
+    push_cone(mut prims, -0.34f32, 0.02f32, 0.796f32, 0.845f32, 0.056f32, 0.078f32, p.glossy_white, 1u32)
+    push_cone(mut prims, -0.34f32, 0.02f32, 0.845f32, 0.915f32, 0.078f32, 0.076f32, p.glossy_white, 1u32)
+    push_cone(mut prims, -0.34f32, 0.02f32, 0.915f32, 0.985f32, 0.076f32, 0.042f32, p.glossy_white, 1u32)
+    push_cone(mut prims, -0.34f32, 0.02f32, 0.985f32, 1.035f32, 0.042f32, 0.032f32, p.glossy_white, 1u32)
+    // Delicate thin botanical stems + slender leaf sprays
+    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.29f32, 1.44f32, 0.05f32, 0.0035f32, p.leaf_green)
+    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.40f32, 1.38f32, -0.04f32, 0.0035f32, p.leaf_green)
+    push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.32f32, 1.32f32, -0.07f32, 0.0030f32, p.leaf_green)
+    for li in 0u32..14u32 {
+        let ang = li.to_f32() * 1.15f32
+        let sc = std.f32.sin_cos(ang)
+        let ly = 1.06f32 + li.to_f32() * 0.026f32
+        let bx = -0.34f32 + sc.1 * 0.02f32
+        let bz = 0.02f32 + sc.0 * 0.02f32
+        push_cap(mut prims, bx, ly, bz, bx + sc.1 * 0.085f32, ly + 0.032f32, bz + sc.0 * 0.085f32, 0.0065f32, p.leaf_green)
+    }
+    // Small white ceramic planter with delicate spider-plant arches
+    push_cone(mut prims, -0.57f32, -0.10f32, 0.796f32, 0.895f32, 0.058f32, 0.070f32, p.matte_white, 1u32)
     for li in 0u32..10u32 {
-        let ang = li.to_f32() * 0.74f32
+        let ang = li.to_f32() * 0.628f32
         let sc = std.f32.sin_cos(ang)
-        let ly = 1.06f32 + li.to_f32() * 0.042f32
-        push_cap(mut prims, -0.34f32, ly, 0.02f32, -0.34f32 + sc.1 * 0.11f32, ly + 0.045f32, 0.02f32 + sc.0 * 0.11f32, 0.012f32, p.leaf_green)
+        let mx = -0.57f32 + sc.1 * 0.08f32
+        let mz = -0.10f32 + sc.0 * 0.08f32
+        push_cap(mut prims, -0.57f32, 0.89f32, -0.10f32, mx, 1.00f32, mz, 0.0045f32, p.leaf_green)
+        push_cap(mut prims, mx, 1.00f32, mz, -0.57f32 + sc.1 * 0.145f32, 0.96f32, -0.10f32 + sc.0 * 0.145f32, 0.0035f32, p.leaf_green)
     }
-    push_cyl(mut prims, -0.57f32, -0.10f32, 0.798f32, 0.90f32, 0.068f32, p.matte_white)
-    for li in 0u32..7u32 {
-        let ang = li.to_f32() * 0.90f32
-        let sc = std.f32.sin_cos(ang)
-        push_cap(mut prims, -0.57f32, 0.89f32, -0.10f32, -0.57f32 + sc.1 * 0.14f32, 1.02f32, -0.10f32 + sc.0 * 0.14f32, 0.009f32, p.leaf_green)
-    }
-    push_box(mut prims, -0.40f32, 0.78f32, 0.56f32, -0.08f32, 0.792f32, 0.82f32, p.paper_white)
+    push_box(mut prims, -0.40f32, 0.78f32, 0.56f32, -0.08f32, 0.790f32, 0.82f32, p.paper_white)
 
     // 4. Two Glossy White Conical Pendant Lamps Hanging Above the Table
     push_cone(mut prims, -0.76f32, -0.34f32, 1.72f32, 2.02f32, 0.27f32, 0.048f32, p.glossy_white, 0u32)
     push_cyl(mut prims, -0.76f32, -0.34f32, 2.02f32, 2.08f32, 0.032f32, p.matte_black)
-    push_cyl(mut prims, -0.76f32, -0.34f32, 2.08f32, 3.10f32, 0.007f32, p.matte_black)
+    push_cyl(mut prims, -0.76f32, -0.34f32, 2.08f32, 3.10f32, 0.006f32, p.matte_black)
 
     push_cone(mut prims, -0.14f32, 0.42f32, 1.66f32, 1.98f32, 0.30f32, 0.052f32, p.glossy_white, 0u32)
     push_cyl(mut prims, -0.14f32, 0.42f32, 1.98f32, 2.04f32, 0.034f32, p.matte_black)
-    push_cyl(mut prims, -0.14f32, 0.42f32, 2.04f32, 3.10f32, 0.007f32, p.matte_black)
+    push_cyl(mut prims, -0.14f32, 0.42f32, 2.04f32, 3.10f32, 0.006f32, p.matte_black)
 
-    // 5. Back Corner Tall Snake Plant in White Planter on Wooden Stand
+    // 5. Back Corner Tall Snake Plant with Sharp Tapered Conical Blades in White Planter on Wooden Stand
     push_cyl(mut prims, -2.05f32, -2.42f32, 0.16f32, 0.56f32, 0.18f32, p.matte_white)
     for i in 0u32..4u32 {
         let ang = 0.785398f32 + i.to_f32() * 1.570796f32
         let sc = std.f32.sin_cos(ang)
-        push_cap(mut prims, -2.05f32 + sc.1 * 0.17f32, 0.0f32, -2.42f32 + sc.0 * 0.17f32, -2.05f32 + sc.1 * 0.17f32, 0.34f32, -2.42f32 + sc.0 * 0.17f32, 0.014f32, p.walnut)
+        push_cap(mut prims, -2.05f32 + sc.1 * 0.17f32, 0.0f32, -2.42f32 + sc.0 * 0.17f32, -2.05f32 + sc.1 * 0.17f32, 0.34f32, -2.42f32 + sc.0 * 0.17f32, 0.013f32, p.walnut)
     }
-    for bi in 0u32..12u32 {
-        let ang = bi.to_f32() * 0.5236f32
+    for bi in 0u32..14u32 {
+        let ang = bi.to_f32() * 0.4488f32
         let sc = std.f32.sin_cos(ang)
-        let r0 = 0.03f32 + (bi % 3u32).to_f32() * 0.038f32
-        let h = 1.24f32 + (bi % 4u32).to_f32() * 0.19f32
-        push_cap(mut prims, -2.05f32 + sc.1 * r0, 0.54f32, -2.42f32 + sc.0 * r0, -2.05f32 + sc.1 * (r0 + 0.08f32), h, -2.42f32 + sc.0 * (r0 + 0.08f32), 0.018f32, p.leaf_green)
+        let r0 = 0.025f32 + (bi % 4u32).to_f32() * 0.032f32
+        let h = 1.18f32 + (bi % 5u32).to_f32() * 0.18f32
+        push_cone(mut prims, -2.05f32 + sc.1 * r0, -2.42f32 + sc.0 * r0, 0.54f32, h, 0.024f32, 0.002f32, p.leaf_green, 1u32)
     }
 
     // 6. Back-Right Mid-Century Walnut & White Sideboard + Framed Art + Coat Rack
@@ -195,11 +206,11 @@ pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
     push_box(mut prims, 0.635f32, 0.32f32, -2.645f32, 0.648f32, 0.92f32, -2.635f32, p.matte_black)
     push_box(mut prims, 1.10f32, 0.52f32, -2.645f32, 1.94f32, 0.532f32, -2.635f32, p.matte_black)
     push_box(mut prims, 1.10f32, 0.72f32, -2.645f32, 1.94f32, 0.732f32, -2.635f32, p.matte_black)
-    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(0.58f32, 0.84f32, -2.625f32), 0.016f32, p.matte_black)))
-    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(0.70f32, 0.84f32, -2.625f32), 0.016f32, p.matte_black)))
-    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.82f32, -2.625f32), 0.016f32, p.matte_black)))
-    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.62f32, -2.625f32), 0.016f32, p.matte_black)))
-    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.42f32, -2.625f32), 0.016f32, p.matte_black)))
+    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(0.58f32, 0.84f32, -2.625f32), 0.015f32, p.matte_black)))
+    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(0.70f32, 0.84f32, -2.625f32), 0.015f32, p.matte_black)))
+    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.82f32, -2.625f32), 0.015f32, p.matte_black)))
+    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.62f32, -2.625f32), 0.015f32, p.matte_black)))
+    prims.push(ichor.RtPrim.Sphere(ichor.RtSphere.new(vein_math.Vec3.new(1.52f32, 0.42f32, -2.625f32), 0.015f32, p.matte_black)))
     push_cap(mut prims, 0.24f32, 0.015f32, -2.70f32, 0.28f32, 0.29f32, -2.74f32, 0.022f32, p.walnut)
     push_cap(mut prims, 1.92f32, 0.015f32, -2.70f32, 1.88f32, 0.29f32, -2.74f32, 0.022f32, p.walnut)
     push_cap(mut prims, 0.24f32, 0.015f32, -3.08f32, 0.28f32, 0.29f32, -3.04f32, 0.022f32, p.walnut)
@@ -209,7 +220,7 @@ pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
     push_box(mut prims, 1.48f32, 0.96f32, -2.98f32, 1.88f32, 1.005f32, -2.74f32, p.paper_white)
     push_box(mut prims, 1.50f32, 1.005f32, -2.96f32, 1.85f32, 1.045f32, -2.76f32, p.wall_plaster)
 
-    // Two symmetrical framed architectural prints above the sideboard (clean white mat + centered art box)
+    // Two symmetrical framed architectural prints above the sideboard
     push_box(mut prims, 0.42f32, 1.42f32, -3.20f32, 1.04f32, 2.24f32, -3.165f32, p.frame_silver)
     push_box(mut prims, 0.45f32, 1.45f32, -3.17f32, 1.01f32, 2.21f32, -3.158f32, p.paper_white)
     push_box(mut prims, 0.56f32, 1.60f32, -3.16f32, 0.90f32, 2.06f32, -3.152f32, p.framed_art)
@@ -217,29 +228,27 @@ pub fn build_dining_room_scene(width: u32, height: u32) -> ichor.Src3DScene {
     push_box(mut prims, 1.21f32, 1.45f32, -3.17f32, 1.77f32, 2.21f32, -3.158f32, p.paper_white)
     push_box(mut prims, 1.32f32, 1.60f32, -3.16f32, 1.66f32, 2.06f32, -3.152f32, p.framed_art)
 
-    // Wooden coat rack on the far right with draped tweed jacket & dark teal tote bag
+    // Wooden coat rack on the far right with tapered draped overcoat & dark teal tote bag
     push_cyl(mut prims, 2.58f32, -2.02f32, 0.0f32, 0.035f32, 0.24f32, p.oak_light)
     push_cyl(mut prims, 2.58f32, -2.02f32, 0.035f32, 1.92f32, 0.026f32, p.oak_light)
-    push_cap(mut prims, 2.58f32, 1.48f32, -2.02f32, 2.40f32, 1.66f32, -2.05f32, 0.015f32, p.oak_light)
-    push_cap(mut prims, 2.58f32, 1.62f32, -2.02f32, 2.75f32, 1.78f32, -1.96f32, 0.015f32, p.oak_light)
-    push_cap(mut prims, 2.58f32, 1.74f32, -2.02f32, 2.44f32, 1.88f32, -1.92f32, 0.015f32, p.oak_light)
-    // Draped tweed jacket folds + dark teal tote bag
-    push_cap(mut prims, 2.44f32, 1.62f32, -2.05f32, 2.32f32, 0.80f32, -2.00f32, 0.068f32, p.tweed_coat)
-    push_cap(mut prims, 2.46f32, 1.56f32, -1.98f32, 2.38f32, 0.84f32, -1.92f32, 0.058f32, p.tweed_coat)
-    push_box(mut prims, 2.46f32, 0.68f32, -2.08f32, 2.72f32, 1.04f32, -1.96f32, p.teal_bag)
+    push_cap(mut prims, 2.58f32, 1.48f32, -2.02f32, 2.40f32, 1.66f32, -2.05f32, 0.014f32, p.oak_light)
+    push_cap(mut prims, 2.58f32, 1.62f32, -2.02f32, 2.75f32, 1.78f32, -1.96f32, 0.014f32, p.oak_light)
+    push_cap(mut prims, 2.58f32, 1.74f32, -2.02f32, 2.44f32, 1.88f32, -1.92f32, 0.014f32, p.oak_light)
+    // Tapered draped tweed coat (flared lower hem, narrow hooked collar)
+    push_cone(mut prims, 2.41f32, -2.02f32, 0.76f32, 1.64f32, 0.135f32, 0.042f32, p.tweed_coat, 1u32)
+    push_box(mut prims, 2.48f32, 0.68f32, -2.08f32, 2.72f32, 1.04f32, -1.96f32, p.teal_bag)
 
     let bvh = ichor.RtBvh.from_prims(prims.view_of())
     let lighting = ichor.Src3DLighting {
-        // Warm afternoon sun pouring diagonally through the left window onto the back-right wall, sideboard & coat rack!
         sun_dir: vein_math.Vec3.new(-0.84f32, 0.34f32, 0.42f32).normalize_or_zero(),
-        sun_color: vein_math.Vec3.new(1.0f32, 0.90f32, 0.72f32),
-        sun_angular_radius: 0.016f32,
-        sky_horizon: vein_math.Vec3.new(1.35f32, 1.38f32, 1.42f32),
-        sky_zenith: vein_math.Vec3.new(0.85f32, 1.02f32, 1.25f32),
+        sun_color: vein_math.Vec3.new(1.0f32, 0.91f32, 0.76f32),
+        sun_angular_radius: 0.022f32,
+        sky_horizon: vein_math.Vec3.new(1.55f32, 1.58f32, 1.62f32),
+        sky_zenith: vein_math.Vec3.new(0.95f32, 1.12f32, 1.38f32),
         portal_min: vein_math.Vec3.new(-3.16f32, 1.16f32, -1.52f32),
         portal_max: vein_math.Vec3.new(-3.14f32, 2.84f32, 1.92f32),
         portal_normal: vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32),
-        portal_color: vein_math.Vec3.new(0.92f32, 0.96f32, 1.0f32),
+        portal_color: vein_math.Vec3.new(0.95f32, 0.98f32, 1.0f32),
         bounds_min: vein_math.Vec3.new(-3.05f32, 0.15f32, -3.05f32),
         bounds_max: vein_math.Vec3.new(3.05f32, 2.95f32, 3.10f32),
     }
