@@ -35,3 +35,21 @@ test "infinite_city runs 4 human players, 144 smart ECS vehicles, Capillary cras
         }
     }
 }
+
+test "a pedestrian stays clear of generated lots through twenty turns" {
+    let grid = CityGrid.default()
+    let x = first_arterial_near(grid.seed, 0, grid.arterial_period)
+    let z = first_arterial_near(grid.seed ^ 0x55AA_55AAu64, 0, grid.arterial_period)
+    let h = HumanPlayer {
+        peer_id: 1u64, x: road_center(x, grid.tile_size) + 3.5f32, z: road_center(z, grid.tile_size) + 3.5f32,
+        dir_x: 1.0f32, dir_z: 0.0f32, speed: 0.0f32, walk_phase: 0.0f32,
+        key_w: false, key_a: false, key_s: false, key_d: false, key_shift: false,
+    }
+    let turns = 0u32
+    for tick in 1u64..3401u64 {
+        walk(mut h, grid, tick, 0.05f32)
+        if h.key_a || h.key_d { turns = turns + 1u32 }
+        assert clear_footprint(grid, h.x, h.z, 0.46f32)
+    }
+    assert turns >= 20u32
+}

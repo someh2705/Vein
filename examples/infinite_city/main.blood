@@ -179,16 +179,16 @@ pub fn spawn_fleet(mut ctx: vein_app.Ctx<City>) {
 
     // Place 4 human players cleanly on sidewalks adjacent to arterial avenues.
     let p_starts_x = [
-        road_center(rx0, ts) + 2.65f32,
-        road_center(rx1, ts) + 2.65f32,
-        road_center(rx0, ts) - 2.65f32,
-        road_center(rx1, ts) - 2.65f32,
+        road_center(rx0, ts) + 3.5f32,
+        road_center(rx1, ts) + 3.5f32,
+        road_center(rx0, ts) - 3.5f32,
+        road_center(rx1, ts) - 3.5f32,
     ]
     let p_starts_z = [
-        road_center(rz0, ts) + 2.65f32,
-        road_center(rz0, ts) - 2.65f32,
-        road_center(rz1, ts) + 2.65f32,
-        road_center(rz1, ts) - 2.65f32,
+        road_center(rz0, ts) + 3.5f32,
+        road_center(rz0, ts) - 3.5f32,
+        road_center(rz1, ts) + 3.5f32,
+        road_center(rz1, ts) - 3.5f32,
     ]
     let p_dirs_x = [1.0f32, 0.0f32, 1.0f32, 0.0f32]
     let p_dirs_z = [0.0f32, 1.0f32, 0.0f32, -1.0f32]
@@ -326,56 +326,9 @@ pub fn drive_humans(mut ctx: vein_app.Ctx<City>) {
 
     let hvals = ctx.state.fleet.humans.values_mut_mark(tick)
     for i in 0u64..hvals.len() {
-        let phase_tick = (st_tick + i * 73u64) % 240u64
-        // Realistic WASD human patrol: walk -> sprint -> turn right -> pause briefly -> turn left -> walk.
-        let kw = true
-        let ka = false
-        let ks = false
-        let kd = false
-        let kshift = false
-        let spd = 4.6f32
-
-        if phase_tick >= 40u64 && phase_tick < 95u64 {
-            kshift = true
-            spd = 7.4f32
-        } else if phase_tick >= 115u64 && phase_tick < 128u64 {
-            // Brief crosswalk pause
-            kw = false
-            spd = 0.0f32
-        } else if phase_tick == 130u64 {
-            // Smooth 90-degree right turn along intersecting sidewalk
-            kd = true
-            let ox = hvals[i].dir_x
-            let oz = hvals[i].dir_z
-            hvals[i].dir_x = -oz
-            hvals[i].dir_z = ox
-        } else if phase_tick > 130u64 && phase_tick < 140u64 {
-            kd = true
-        } else if phase_tick == 205u64 {
-            // Smooth 90-degree left turn back along main avenue
-            ka = true
-            let ox = hvals[i].dir_x
-            let oz = hvals[i].dir_z
-            hvals[i].dir_x = oz
-            hvals[i].dir_z = -ox
-        } else if phase_tick > 205u64 && phase_tick < 215u64 {
-            ka = true
-        }
-
-        hvals[i].key_w = kw
-        hvals[i].key_a = ka
-        hvals[i].key_s = ks
-        hvals[i].key_d = kd
-        hvals[i].key_shift = kshift
-        hvals[i].speed = spd
-        if spd > 0.1f32 {
-            hvals[i].x = hvals[i].x + hvals[i].dir_x * spd * dt
-            hvals[i].z = hvals[i].z + hvals[i].dir_z * spd * dt
-            hvals[i].walk_phase = hvals[i].walk_phase + spd * dt * 2.1f32
-        }
+        walk(mut hvals[i], ctx.state.grid, st_tick, dt)
     }
 
-    // Update Streaming observers to track the 4 human players.
     let p_ents = Vec.new<vein_ecs.Entity>()
     let p_obs = Vec.new<vein_ecs.Entity>()
     let pe = ctx.state.fleet.players.entities_view()

@@ -1,0 +1,52 @@
+namespace infinite_city
+
+/// The same global coordinates drive collision and streamed geometry.
+priv fn clear_footprint(grid: CityGrid, x: f32, z: f32, radius: f32) -> bool {
+    let ts = grid.tile_size
+    for gz in world_to_tile(z - radius, ts)..(world_to_tile(z + radius, ts) + 1) {
+        for gx in world_to_tile(x - radius, ts)..(world_to_tile(x + radius, ts) + 1) {
+            let cell = vein_procgen.collapse_infinite_tile(grid.seed, gx, gz, grid.arterial_period)
+            if vein_procgen.is_plot_tile(cell.tile) { return false }
+        }
+    }
+    true
+}
+
+/// Turn at a sidewalk corner. Never rotate on an arbitrary timer inside a block.
+priv fn walk(mut h: HumanPlayer, grid: CityGrid, tick: u64, dt: f32) {
+    let phase = (tick + (h.peer_id - 1u64) * 73u64) % 240u64
+    let running = phase >= 40u64 && phase < 95u64
+    let pause = phase >= 115u64 && phase < 128u64
+    let speed = if pause { 0.0f32 } else if running { 5.6f32 } else { 3.2f32 }
+    let step = speed * dt
+    let horizontal = h.dir_x != 0.0f32
+    let axis = if horizontal { h.x } else { h.z }
+    let sign = if horizontal { h.dir_x } else { h.dir_z }
+    let seed = if horizontal { grid.seed } else { grid.seed ^ 0x55AA_55AAu64 }
+    let corner = axis + sign * 3.5f32
+    let line = world_to_tile(corner, grid.tile_size)
+    let gap = (road_center(line, grid.tile_size) - corner) * sign
+    let turn = gap > 0.0f32 && gap <= step && vein_procgen.is_arterial_line(seed, line, grid.arterial_period)
+    let distance = if turn { gap } else { step }
+    let x = h.x + h.dir_x * distance
+    let z = h.z + h.dir_z * distance
+    h.key_w = !pause
+    h.key_s = false
+    h.key_a = false
+    h.key_d = false
+    h.key_shift = running
+    h.speed = 0.0f32
+    if !clear_footprint(grid, x, z, 0.46f32) { return }
+    h.x = x
+    h.z = z
+    h.speed = distance / dt
+    h.walk_phase = h.walk_phase + distance * 2.1f32
+    if turn {
+        let next_x = if horizontal { 0.0f32 } else if h.peer_id == 3u64 { -1.0f32 } else { 1.0f32 }
+        let next_z = if !horizontal { 0.0f32 } else if h.peer_id == 4u64 { -1.0f32 } else { 1.0f32 }
+        h.key_d = h.dir_x * next_z - h.dir_z * next_x > 0.0f32
+        h.key_a = !h.key_d
+        h.dir_x = next_x
+        h.dir_z = next_z
+    }
+}

@@ -100,12 +100,12 @@ pub struct InfiniteChunkGrid {
 }
 
 /// Returns `true` if global tile line `coord` carries a shared arterial road invariant
-/// (arXiv:2611.01048: shared line-transported invariant guarantees seamless infinite borders).
+/// Vary block length while preserving room for sidewalks on both sides.
 pub fn is_arterial_line(seed: u64, coord: i32, period: i32) -> bool {
     let p = if period >= 4 { period } else { 6 }
     let band = if coord >= 0 { coord / p } else { (coord - p + 1) / p }
     let rem = coord - band * p
-    let offset = (spatial_hash_2d(seed ^ 0xA11E_71A1u64, band, 0) % 2u64).to_i32()
+    let offset = (spatial_hash_2d(seed ^ 0xA11E_71A1u64, band, 0) % (p - 3).to_u64()).to_i32()
     rem == offset
 }
 
