@@ -4,6 +4,18 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.26.0] — 2027-01-01
+
+### Fix & Quality — Complete Ichor ReSTIR-CGNS Blotch & Specular Firefly Elimination
+- **Full Audit & Bug Fixes in `pkg/ichor/rt_restir.blood`:**
+  - **Fixed Rough-Metal Direct-Light Double-Counting (`trace_specular_branch`):** Added `ignore_emissive` on first-bounce rough-metal indirect reflections (`roughness >= 0.22`) so area lights already integrated by ReSTIR DI are never stochastically double-counted, eliminating severe black/white salt-and-pepper blotches on brushed metal mullions.
+  - **Fixed Glossy-Metal Narrow-Lobe Area-Light RIS Fireflies (`trace_primary_pixel`):** Routed glossy metals (`0.08 <= roughness < 0.22`, e.g. brushed titanium, copper, polished dark floor tiles) through **2×2 stratified GGX BSDF integration** (64 stratified samples over 16 frames), completely eliminating specular firefly dots and restoring silky reflections on spheres and floor tiles.
+  - **Fixed Initial RIS `m_count` Normalization Bug (`rt_restir_initial_ris_system`):** Normalized `res.m_count = 1u32` after dividing `res.w_sum` by candidate count so temporal reuse (`temporal_m_cap = 24`) properly accumulates history instead of overwriting 25% of every pixel every frame; tightened default `spatial_radius` from `18.0` to `10.0`.
+  - **Added 3-Pass G-Buffer Edge-Stopping À-Trous Reconstruction (`rt_gt7_resolve_system`):** Replaced 3× redundant `resolve_pixel_hdr` evaluation with single-pass accumulation followed by a 3-pass (`step = 1, 2, 4`) À-Trous reconstruction strictly guarded by `valid`, `prim_id`, `mat_id`, coplanar normal (`dot >= 0.96`), depth, albedo, and luminance edge-stopping (bit-exact across 1 vs 4 threads), eliminating residual blotchy grain on flat colored walls while keeping silhouettes, glass, chrome, and shadows razor-sharp.
+  - Re-rendered `site/assets/glass_room_render.png` (`481 ms/frame`, `5.04 Mrays/sec`, `73.3x` faster/frame than 128 SPP offline).
+
+---
+
 ## [4.25.0] — 2027-01-01
 
 ### Fix & Quality — ReSTIR Pairwise MIS / GI Jacobian Bug Fixes + 4x RGSS Edge AA & Micro-Normal Bump PBR

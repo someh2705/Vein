@@ -47,7 +47,7 @@ pub fn RtRestirConfig.default_for(width: u32, height: u32, seed: u64) -> RtResti
         ris_candidates: 8u32,
         spatial_candidates: 12u32,
         spatial_neighbors: 4u32,
-        spatial_radius: 18.0f32,
+        spatial_radius: 10.0f32,
         temporal_m_cap: 24u32,
         exposure: 0.88f32,
         firefly_clamp: 12.0f32,
@@ -714,6 +714,7 @@ priv fn trace_specular_branch(
     sky_h: vein_math.Vec3,
     sky_z: vein_math.Vec3,
     max_bounces: u32,
+    ignore_emissive: bool,
     mut rng: RtRng,
 ) -> (vein_math.Vec3, u64) {
     let ray = start_ray
@@ -735,6 +736,9 @@ priv fn trace_specular_branch(
                 }
                 match mat {
                     .Emissive { radiance } => {
+                        if ignore_emissive && b == 0u32 {
+                            return (vein_math.Vec3.zero(), rays)
+                        }
                         return (vein_math.Vec3.new(thr.x * radiance.x, thr.y * radiance.y, thr.z * radiance.z), rays)
                     },
                     .Diffuse { albedo } => {
@@ -879,7 +883,7 @@ priv fn trace_primary_pixel(
                                 split_count = split_count + 1u32
                                 let r_orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
                                 let r_ray = RtRay.new(r_orig, refl_dir, 1.0e-4f32, 1.0e9f32)
-                                let (refl_rad, rr) = trace_specular_branch(scene.bvh, mats, lights, r_ray, sky_h, sky_z, 3u32, mut rng)
+                                let (refl_rad, rr) = trace_specular_branch(scene.bvh, mats, lights, r_ray, sky_h, sky_z, 3u32, false, mut rng)
                                 rays = rays + rr
                                 let w_ref = vein_math.Vec3.new(thr.x * fresnel, thr.y * fresnel, thr.z * fresnel)
                                 acc_em = vein_math.Vec3.new(
@@ -911,6 +915,35 @@ priv fn trace_primary_pixel(
                                     return (out_g, sh, gi_res, rays)
                                 },
                             }
+                        } else if roughness < 0.22f32 {
+                            // Glossy metal (0.08 <= roughness < 0.22): 2x2 stratified GGX BSDF integration
+                            // (64 stratified samples over 16 frames) eliminates narrow-lobe area-light RIS fireflies.
+                            let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
+                            let sum_r = 0.0f32
+                            let sum_g = 0.0f32
+                            let sum_b = 0.0f32
+                            for sy_i in 0u32..2u32 {
+                                for sx_i in 0u32..2u32 {
+                                    let u1 = (sx_i.to_f32() + rng.next_f32()) * 0.5f32
+                                    let u2 = (sy_i.to_f32() + rng.next_f32()) * 0.5f32
+                                    if scatter_metal(ray.dir, hit.normal, albedo, roughness, u1, u2) is .Some(sc_b) {
+                                        let bray = RtRay.new(orig, sc_b.dir, 1.0e-4f32, 1.0e9f32)
+                                        let (bounce_rad, br) = trace_specular_branch(scene.bvh, mats, lights, bray, sky_h, sky_z, 3u32, false, mut rng)
+                                        rays = rays + br
+                                        let c_b = restir_compress_firefly(
+                                            vein_math.Vec3.new(sc_b.weight.x * bounce_rad.x, sc_b.weight.y * bounce_rad.y, sc_b.weight.z * bounce_rad.z),
+                                            cfg.firefly_clamp,
+                                        )
+                                        sum_r = sum_r + c_b.x
+                                        sum_g = sum_g + c_b.y
+                                        sum_b = sum_b + c_b.z
+                                    }
+                                }
+                            }
+                            sh.em_r = acc_em.x + thr.x * (sum_r * 0.25f32)
+                            sh.em_g = acc_em.y + thr.y * (sum_g * 0.25f32)
+                            sh.em_b = acc_em.z + thr.z * (sum_b * 0.25f32)
+                            return (out_g, sh, gi_res, rays)
                         } else {
                             out_g = RtHitGeom {
                                 px: hit.point.x, py: hit.point.y, pz: hit.point.z,
@@ -925,19 +958,32 @@ priv fn trace_primary_pixel(
                                 em_r: acc_em.x, em_g: acc_em.y, em_b: acc_em.z,
                                 roughness, is_metal: 1u32,
                             }
-                            if scatter_metal(ray.dir, hit.normal, albedo, roughness, rng.next_f32(), rng.next_f32()) is .Some(sc_b) {
-                                let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
-                                let bray = RtRay.new(orig, sc_b.dir, 1.0e-4f32, 1.0e9f32)
-                                let (bounce_rad, br) = trace_specular_branch(scene.bvh, mats, lights, bray, sky_h, sky_z, 3u32, mut rng)
-                                rays = rays + br
-                                let c_b = restir_compress_firefly(
-                                    vein_math.Vec3.new(sc_b.weight.x * bounce_rad.x, sc_b.weight.y * bounce_rad.y, sc_b.weight.z * bounce_rad.z),
-                                    cfg.firefly_clamp,
-                                )
-                                sh.em_r = acc_em.x + thr.x * c_b.x
-                                sh.em_g = acc_em.y + thr.y * c_b.y
-                                sh.em_b = acc_em.z + thr.z * c_b.z
+                            // 2x2 stratified GGX glossy indirect reflection (ignore_emissive=true avoids direct light double-count)
+                            let orig = vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 2.0e-4f32))
+                            let sum_r = 0.0f32
+                            let sum_g = 0.0f32
+                            let sum_b = 0.0f32
+                            for sy_i in 0u32..2u32 {
+                                for sx_i in 0u32..2u32 {
+                                    let u1 = (sx_i.to_f32() + rng.next_f32()) * 0.5f32
+                                    let u2 = (sy_i.to_f32() + rng.next_f32()) * 0.5f32
+                                    if scatter_metal(ray.dir, hit.normal, albedo, roughness, u1, u2) is .Some(sc_b) {
+                                        let bray = RtRay.new(orig, sc_b.dir, 1.0e-4f32, 1.0e9f32)
+                                        let (bounce_rad, br) = trace_specular_branch(scene.bvh, mats, lights, bray, sky_h, sky_z, 2u32, true, mut rng)
+                                        rays = rays + br
+                                        let c_b = restir_compress_firefly(
+                                            vein_math.Vec3.new(sc_b.weight.x * bounce_rad.x, sc_b.weight.y * bounce_rad.y, sc_b.weight.z * bounce_rad.z),
+                                            cfg.firefly_clamp,
+                                        )
+                                        sum_r = sum_r + c_b.x
+                                        sum_g = sum_g + c_b.y
+                                        sum_b = sum_b + c_b.z
+                                    }
+                                }
                             }
+                            sh.em_r = acc_em.x + thr.x * (sum_r * 0.25f32)
+                            sh.em_g = acc_em.y + thr.y * (sum_g * 0.25f32)
+                            sh.em_b = acc_em.z + thr.z * (sum_b * 0.25f32)
                             return (out_g, sh, gi_res, rays)
                         }
                     },
@@ -1272,8 +1318,10 @@ pub fn rt_restir_initial_ris_system(
                             res.w_ucw = 0.0f32
                             res.w_sum = 0.0f32
                         }
+                        res.m_count = 1u32
                     } else {
                         res.w_ucw = 0.0f32
+                        res.m_count = if res.m_count > 0u32 { 1u32 } else { 0u32 }
                     }
                     chunk[o_row + px.to_u64()] = res
                 }
@@ -1774,8 +1822,144 @@ priv fn resolve_pixel_hdr(
     restir_compress_firefly(vein_math.Vec3.new(r, g_c, b), clamp_v)
 }
 
+priv struct AtrousStripOut {
+    r: Vec<f32>,
+    g: Vec<f32>,
+    b: Vec<f32>,
+}
+
+/// One pass of G-buffer edge-stopping A-Trous irradiance reconstruction (2025-2026 ReSTIR PT Enhanced).
+///
+/// Strictly guarded by `valid`, `prim_id`, `mat_id`, coplanar normal (`dot >= 0.96`), depth,
+/// albedo, and luminance edge-stopping so silhouettes, glass/chrome reflections, checkerboard
+/// boundaries, and sharp shadow edges remain 100% crisp while flat-surface blotches vanish.
+priv fn restir_atrous_pass(
+    width: u32,
+    height: u32,
+    step: i32,
+    workers: u32,
+    gv: [RtHitGeom],
+    sv: [RtHitShade],
+    sr: [f32],
+    sg: [f32],
+    sb: [f32],
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
+    let strip_h = if workers <= 1u32 { height } else { RESTIR_STRIP_ROWS }
+    let num_strips = (height.to_u64() + strip_h.to_u64() - 1u64) / strip_h.to_u64()
+    let w64 = width.to_u64()
+    let w_i = width.to_i32()
+    let h_i = height.to_i32()
+
+    let strips = std.tasks.for_n_bounded<AtrousStripOut>(num_strips, workers.to_u64(), { s_idx =>
+        let y0 = (s_idx * strip_h.to_u64()).to_u32()
+        let raw_y1 = y0.to_u64() + strip_h.to_u64()
+        let y1 = if raw_y1 < height.to_u64() { raw_y1.to_u32() } else { height }
+        let cap = (y1 - y0).to_u64() * w64
+        let out_r = Vec.with_capacity<f32>(cap)
+        let out_g = Vec.with_capacity<f32>(cap)
+        let out_b = Vec.with_capacity<f32>(cap)
+        let py = y0
+        while py < y1 {
+            let row = py.to_u64() * w64
+            let py_i = py.to_i32()
+            for px in 0u32..width {
+                let idx = row + px.to_u64()
+                let g0 = gv[idx]
+                let cr = sr[idx]
+                let cg = sg[idx]
+                let cb = sb[idx]
+                if g0.valid == 0u32 {
+                    out_r.push(cr)
+                    out_g.push(cg)
+                    out_b.push(cb)
+                    continue
+                }
+                let sh0 = sv[idx]
+                let l0 = 0.2126f32 * cr + 0.7152f32 * cg + 0.0722f32 * cb
+                let sigma_l = 0.22f32 + 0.18f32 * l0
+                let inv_2s2 = 1.0f32 / (2.0f32 * sigma_l * sigma_l + 1.0e-5f32)
+                let depth_tol = 0.06f32 * (g0.depth + 0.1f32)
+                let px_i = px.to_i32()
+
+                let sum_r = cr * 0.25f32
+                let sum_g = cg * 0.25f32
+                let sum_b = cb * 0.25f32
+                let w_sum = 0.25f32
+
+                let dy = -1i32
+                while dy <= 1i32 {
+                    let qy = py_i + dy * step
+                    if qy >= 0i32 && qy < h_i {
+                        let ky = if dy == 0i32 { 0.5f32 } else { 0.25f32 }
+                        let q_row = qy.to_u64() * w64
+                        let dx = -1i32
+                        while dx <= 1i32 {
+                            if dx != 0i32 || dy != 0i32 {
+                                let qx = px_i + dx * step
+                                if qx >= 0i32 && qx < w_i {
+                                    let qi = q_row + qx.to_u64()
+                                    let gn = gv[qi]
+                                    if gn.valid != 0u32 && gn.prim_id == g0.prim_id && gn.mat_id == g0.mat_id {
+                                        let ndot = g0.nx * gn.nx + g0.ny * gn.ny + g0.nz * gn.nz
+                                        if ndot >= 0.96f32 && std.f32.abs(g0.depth - gn.depth) <= depth_tol {
+                                            let shn = sv[qi]
+                                            let alb_d = std.f32.abs(sh0.alb_r - shn.alb_r)
+                                                + std.f32.abs(sh0.alb_g - shn.alb_g)
+                                                + std.f32.abs(sh0.alb_b - shn.alb_b)
+                                            if alb_d <= 0.06f32 {
+                                                let qr = sr[qi]
+                                                let qg = sg[qi]
+                                                let qb = sb[qi]
+                                                let lq = 0.2126f32 * qr + 0.7152f32 * qg + 0.0722f32 * qb
+                                                let dl = l0 - lq
+                                                let w_l = std.f32.exp(-(dl * dl) * inv_2s2)
+                                                let kx = if dx == 0i32 { 0.5f32 } else { 0.25f32 }
+                                                let w = kx * ky * w_l
+                                                sum_r = sum_r + qr * w
+                                                sum_g = sum_g + qg * w
+                                                sum_b = sum_b + qb * w
+                                                w_sum = w_sum + w
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            dx = dx + 1i32
+                        }
+                    }
+                    dy = dy + 1i32
+                }
+
+                let inv_w = 1.0f32 / w_sum
+                out_r.push(sum_r * inv_w)
+                out_g.push(sum_g * inv_w)
+                out_b.push(sum_b * inv_w)
+            }
+            py = py + 1u32
+        }
+        AtrousStripOut { r: move out_r, g: move out_g, b: move out_b }
+    })
+
+    let pixels = width.to_u64() * height.to_u64()
+    let dr = Vec.with_capacity<f32>(pixels)
+    let dg = Vec.with_capacity<f32>(pixels)
+    let db = Vec.with_capacity<f32>(pixels)
+    for st in strips {
+        let rv = st.r.view_of()
+        let gv_s = st.g.view_of()
+        let bv = st.b.view_of()
+        for k in 0u64..rv.len() {
+            dr.push(rv[k])
+            dg.push(gv_s[k])
+            db.push(bv[k])
+        }
+    }
+    (move dr, move dg, move db)
+}
+
 // ---------------------------------------------------------------------------
-// Pass 5: Final Radiance Resolve + Progressive Accumulation + SIGGRAPH 2025 GT7 Tone Mapping
+// Pass 5: Final Radiance Resolve + Progressive Accumulation + Edge-Stopping A-Trous
+//         Reconstruction + SIGGRAPH 2025 GT7 Tone Mapping
 // ---------------------------------------------------------------------------
 @derive(vein_ecs.System)
 pub fn rt_gt7_resolve_system(
@@ -1803,41 +1987,64 @@ pub fn rt_gt7_resolve_system(
     let giv = reservoirs.gi_spatial.view_of()
     let clamp_v = cfg.firefly_clamp
 
-    // Accumulate HDR radiance per pixel (parallel over disjoint strips)
+    // Single-evaluation parallel HDR resolve per strip (avoids 3x redundant resolve_pixel_hdr)
+    let num_strips = (cfg.height.to_u64() + strip_h.to_u64() - 1u64) / strip_h.to_u64()
+    let resolved = std.tasks.for_n_bounded<AtrousStripOut>(num_strips, workers.to_u64(), { s_idx =>
+        let y0 = (s_idx * strip_h.to_u64()).to_u32()
+        let raw_y1 = y0.to_u64() + strip_h.to_u64()
+        let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+        let cap = (y1 - y0).to_u64() * w64
+        let fr = Vec.with_capacity<f32>(cap)
+        let fg = Vec.with_capacity<f32>(cap)
+        let fb = Vec.with_capacity<f32>(cap)
+        let base = y0.to_u64() * w64
+        for k in 0u64..cap {
+            let idx = base + k
+            let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
+            fr.push(hdr.x)
+            fg.push(hdr.y)
+            fb.push(hdr.z)
+        }
+        AtrousStripOut { r: move fr, g: move fg, b: move fb }
+    })
+
+    // Accumulate raw unbiased HDR sum into output.acc_* and build frame-averaged buffer
+    let avg_r = Vec.with_capacity<f32>(pixels)
+    let avg_g = Vec.with_capacity<f32>(pixels)
+    let avg_b = Vec.with_capacity<f32>(pixels)
     {
         let ar = output.acc_r.view_of_mut()
         let ag = output.acc_g.view_of_mut()
         let ab = output.acc_b.view_of_mut()
-        std.tasks.par_for_chunks_mut<f32>(mut ar, chunk_px, { chunk_idx, mut rc =>
-            let base = chunk_idx * chunk_px
-            for k in 0u64..rc.len() {
-                let idx = base + k
-                let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
-                rc[k] = rc[k] + hdr.x
+        let dst = 0u64
+        for st in resolved {
+            let srv = st.r.view_of()
+            let sgv = st.g.view_of()
+            let sbv = st.b.view_of()
+            for k in 0u64..srv.len() {
+                let nr = ar[dst] + srv[k]
+                let ng = ag[dst] + sgv[k]
+                let nb = ab[dst] + sbv[k]
+                ar[dst] = nr
+                ag[dst] = ng
+                ab[dst] = nb
+                avg_r.push(nr * inv_n)
+                avg_g.push(ng * inv_n)
+                avg_b.push(nb * inv_n)
+                dst = dst + 1u64
             }
-        })
-        std.tasks.par_for_chunks_mut<f32>(mut ag, chunk_px, { chunk_idx, mut gc =>
-            let base = chunk_idx * chunk_px
-            for k in 0u64..gc.len() {
-                let idx = base + k
-                let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
-                gc[k] = gc[k] + hdr.y
-            }
-        })
-        std.tasks.par_for_chunks_mut<f32>(mut ab, chunk_px, { chunk_idx, mut bc =>
-            let base = chunk_idx * chunk_px
-            for k in 0u64..bc.len() {
-                let idx = base + k
-                let hdr = resolve_pixel_hdr(gv[idx], sv[idx], rv[idx], giv[idx], clamp_v)
-                bc[k] = bc[k] + hdr.z
-            }
-        })
+        }
     }
 
+    // 3-pass G-buffer edge-stopping A-Trous reconstruction (step = 1, 2, 4)
+    let (r1, g1, b1) = restir_atrous_pass(cfg.width, cfg.height, 1i32, workers, gv, sv, avg_r.view_of(), avg_g.view_of(), avg_b.view_of())
+    let (r2, g2, b2) = restir_atrous_pass(cfg.width, cfg.height, 2i32, workers, gv, sv, r1.view_of(), g1.view_of(), b1.view_of())
+    let (r3, g3, b3) = restir_atrous_pass(cfg.width, cfg.height, 4i32, workers, gv, sv, r2.view_of(), g2.view_of(), b2.view_of())
+
     // Tone-map with SIGGRAPH 2025 GT7 curve -> sRGB8
-    let ar_v = output.acc_r.view_of()
-    let ag_v = output.acc_g.view_of()
-    let ab_v = output.acc_b.view_of()
+    let fr_v = r3.view_of()
+    let fg_v = g3.view_of()
+    let fb_v = b3.view_of()
     let om = output.rgb.view_of_mut()
     let chunk_bytes = chunk_px * 3u64
     std.tasks.par_for_chunks_mut<u8>(mut om, chunk_bytes, { chunk_idx, mut chunk =>
@@ -1845,7 +2052,7 @@ pub fn rt_gt7_resolve_system(
         let count = chunk.len() / 3u64
         for k in 0u64..count {
             let idx = base + k
-            let hdr = vein_math.Vec3.new(ar_v[idx] * inv_n, ag_v[idx] * inv_n, ab_v[idx] * inv_n)
+            let hdr = vein_math.Vec3.new(fr_v[idx], fg_v[idx], fb_v[idx])
             let tm = tonemap_gt7_2025(hdr, cfg.exposure)
             let off = k * 3u64
             chunk[off] = restir_srgb_u8(tm.x)
