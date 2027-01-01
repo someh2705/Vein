@@ -59,9 +59,10 @@ test "ocean_balls fluent Engine separates floating vs sunken materials with exac
     }
 }
 
-test "ocean_balls flagship preset spawns 4096 finite bodies inside arena bounds" {
+test "ocean_balls stress preset spawns 4096 finite bodies inside arena bounds" {
     let spec = OceanDemoSpec.flagship()
-    let world = spawn_ocean_bodies(spec.sim, spec.waves)
+    let stress = OceanSimSpec { ball_count: 4096u64, ..spec.sim }
+    let world = spawn_ocean_bodies(stress, spec.waves)
     assert world.body_count() == 4096u64
     let hr = world.hot.view_of()
     let cr = world.cold.view_of()

@@ -136,8 +136,8 @@ pub fn to_buoyancy_config(sim: OceanSimSpec) -> osteon.BuoyancyConfig {
 /// Builds the coastal golden-hour `Camera3D` for `(width, height)`.
 pub fn build_ocean_camera(width: u32, height: u32) -> ichor.Camera3D {
     let base = ichor.Camera3D.new(
-        vein_math.Vec3.new(0.0f32, 4.1f32, 23.0f32),
-        vein_math.Vec3.new(0.0f32, 1.05f32, -10.0f32),
+        vein_math.Vec3.new(4.8f32, 3.3f32, 23.5f32),
+        vein_math.Vec3.new(-2.0f32, -1.1f32, 3.0f32),
         width.to_f32(),
         height.to_f32(),
     )
@@ -291,19 +291,6 @@ pub fn summarize_materials(
         })
     }
     out
-}
-
-/// Builds a flat binned-SAH `RtBvh` over every simulated sphere in `world`.
-pub fn build_spheres_bvh(world: osteon.BuoyancyWorld3D) -> ichor.RtBvh {
-    let n = world.body_count()
-    let spheres = Vec.with_capacity<ichor.RtSphere>(n)
-    let hr = world.hot.view_of()
-    let cr = world.cold.view_of()
-    for i in 0u64..n {
-        spheres.push(ichor.RtSphere.new(vein_math.Vec3.new(hr.x[i], hr.y[i], hr.z[i]), cr.radius[i], cr.mat_id[i]))
-    }
-    let empty_boxes = Vec.with_capacity<ichor.RtBox>(0u64)
-    ichor.RtBvh.build(spheres.view_of(), empty_boxes.view_of())
 }
 
 priv fn mat_label(id: u32) -> str {
@@ -464,4 +451,18 @@ pub fn fmt_ocean_report(
     push_u64(mut out, ppm_bytes)
     out.push_str(" bytes, P6 binary PPM)\n")
     out.into_str_lossy()
+}
+
+/// A long diagonal swell under a shorter crossing wind sea.
+/// Both the buoyancy solver and the surface shader sample this field.
+pub fn cross_swell() -> vein_math.OceanWaveField {
+    let waves = [
+        vein_math.OceanWave.new(0.72f32, 0.69f32, 21.0f32, 1.12f32, 0.82f32, 0.0f32),
+        vein_math.OceanWave.new(-0.58f32, 0.82f32, 13.0f32, 0.52f32, 0.64f32, 1.1f32),
+        vein_math.OceanWave.new(0.42f32, 0.91f32, 8.6f32, 0.24f32, 0.61f32, 2.3f32),
+        vein_math.OceanWave.new(0.81f32, 0.59f32, 5.3f32, 0.11f32, 0.55f32, 0.7f32),
+        vein_math.OceanWave.new(-0.63f32, 0.78f32, 3.1f32, 0.05f32, 0.42f32, 1.9f32),
+        vein_math.OceanWave.new(0.21f32, -0.98f32, 1.7f32, 0.02f32, 0.36f32, 4.4f32),
+    ]
+    vein_math.OceanWaveField.new(9.81f32, waves).with_foam(0.86f32, 0.23f32)
 }

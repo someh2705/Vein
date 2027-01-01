@@ -1,5 +1,10 @@
 namespace ocean_balls
 
+priv fn sun_cycle(move app: vein_app.Engine<OceanSunState>) -> vein_app.Engine<OceanSunState> {
+    app
+        .add_system_if(.Update, in_capture_window, advance_ocean_sun)
+}
+
 /// Default output path for the raw sunlit ocean P6 PPM frame.
 pub const OUTPUT_PPM_PATH: str = "/tmp/vein_ocean_balls.ppm"
 
@@ -15,21 +20,21 @@ pub struct OceanDemoSpec {
 pub fn OceanDemoSpec.flagship() -> OceanDemoSpec {
     OceanDemoSpec.flagship_with(
         OceanSimSpec {
-            seed: 2026_0450u64, ball_count: 4096u64, ticks: 180u32, substeps: 2u32, workers: 0u32,
+            seed: 2026_0450u64, ball_count: 288u64, ticks: 180u32, substeps: 2u32, workers: 0u32,
             broadphase_bench_iters: 8u32, dt: 1.0f32 / 60.0f32, arena_half_extent: 34.0f32,
             seabed_y: -8.0f32, min_radius: 0.24f32, max_radius: 0.54f32, cell_size: 1.25f32,
         },
         OceanRenderSpec {
             seed: 2026_0450u64, width: 640u32, height: 360u32, spp: 8u32, workers: 0u32,
-            fast_mode: false, exposure: 0.78f32, max_dist: 240.0f32, seabed_y: -8.0f32,
-            sun_dir: vein_math.Vec3.new(0.25f32, 0.185f32, -0.950f32).normalize_or_zero(),
+            fast_mode: false, exposure: 0.59f32, max_dist: 240.0f32, seabed_y: -8.0f32,
+            sun_dir: vein_math.Vec3.new(-0.56f32, 0.285f32, -0.83f32).normalize_or_zero(),
             sun_radiance: vein_math.Vec3.new(11.0f32, 9.0f32, 6.4f32),
         },
     )
 }
 
 pub fn OceanDemoSpec.flagship_with(sim: OceanSimSpec, render: OceanRenderSpec) -> OceanDemoSpec {
-    OceanDemoSpec { sim, render, waves: vein_math.OceanWaveField.sunlit_swell(), materials: build_coastal_palette(), output_ppm_path: OUTPUT_PPM_PATH }
+    OceanDemoSpec { sim, render, waves: cross_swell(), materials: build_coastal_palette(), output_ppm_path: OUTPUT_PPM_PATH }
 }
 
 /// Resource driving the animated sunrise-to-sunset solar arc during video capture.
@@ -87,6 +92,7 @@ pub fn run_ocean_app(
         .add_plugin(.Physics3D(osteon.Physics3DState.new(move pw, spec.waves.clone(), cfg, spec.sim.dt)))
         .run_headless(spec.sim.ticks.to_u64(), 60u32)
 
+    let bvh = done.buoyant_bvh()
     let p3 = match move done.physics_3d {
         .Some(v) => move v,
         .None => osteon.Physics3DState.new(
@@ -98,7 +104,6 @@ pub fn run_ocean_app(
     }
 
     let bp_cmp: Option<BroadphaseComparison> = .Some(benchmark_broadphase(p3.world, spec.sim))
-    let bvh = build_spheres_bvh(p3.world)
     let bvh_nodes = bvh.node_count()
     let cam = build_ocean_camera(spec.render.width, spec.render.height)
     let rcfg = to_ocean_render_config(spec.render, p3.world.sim_time)
@@ -148,27 +153,31 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         let p2 = try { std.sys.Fs.exists("/tmp/vein_ocean_4k_p2.flag")? } catch { std.sys.IoError { .. } => false }
         let p3 = try { std.sys.Fs.exists("/tmp/vein_ocean_4k_p3.flag")? } catch { std.sys.IoError { .. } => false }
         let video_4k = p1 || p2 || p3 || (try { std.sys.Fs.exists("/tmp/vein_ocean_balls_4k_video.flag")? } catch { std.sys.IoError { .. } => false })
-        if video_4k {
+        let clip = try { std.sys.Fs.exists("/tmp/vein_ocean_clip.flag")? } catch { std.sys.IoError { .. } => false }
+        if video_4k || clip {
+            let width = if clip { 768u32 } else { 3840u32 }
+            let height = if clip { 432u32 } else { 2160u32 }
+            let hz = if clip { 30u32 } else { 12u32 }
             let start_f = if p1 { 0u64 } else if p2 { 60u64 } else if p3 { 120u64 } else { 0u64 }
             let end_f = if p1 { 60u64 } else if p2 { 120u64 } else { 180u64 }
             let base = OceanDemoSpec.flagship()
             let pw = spawn_ocean_bodies(base.sim, base.waves)
             let cfg = osteon.BuoyancyConfig { substeps: 4u32, ..to_buoyancy_config(base.sim) }
-            let cam = build_ocean_camera(3840u32, 2160u32)
+            let cam = build_ocean_camera(width, height)
             let mats = base.materials.view_of()
-            let rgb = Vec.with_capacity<u8>(3840u64 * 2160u64 * 3u64)
+            let rgb = Vec.with_capacity<u8>(width.to_u64() * height.to_u64() * 3u64)
             let sun_state = OceanSunState {
                 start_frame: start_f,
                 total_frames: 180u64,
-                render: OceanRenderSpec { width: 3840u32, height: 2160u32, spp: 1u32, fast_mode: true, ..base.render },
+                render: OceanRenderSpec { width, height, spp: if clip { 2u32 } else { 1u32 }, fast_mode: true, ..base.render },
             }
             let _ = vein_app.Engine.new(move sun_state)
-                .add_plugin(.Physics3D(osteon.Physics3DState.new(move pw, base.waves.clone(), cfg, 1.0f32 / 12.0f32)))
-                .add_system_if(.Update, in_capture_window, advance_ocean_sun)
-                .run_with(vein_app.Runner.headless(end_f, 12u32)) { ctx =>
+                .add_plugin(.Physics3D(osteon.Physics3DState.new(move pw, base.waves.clone(), cfg, 1.0f32 / hz.to_f32())))
+                .install(sun_cycle)
+                .run_with(vein_app.Runner.headless(end_f, hz)) { ctx =>
                     if ctx.frame.index < start_f { return }
                     if ctx.physics_3d is .Some(p3) {
-                        let bvh = build_spheres_bvh(p3.world)
+                        let bvh = ctx.buoyant_bvh()
                         let rcfg = to_ocean_render_config(ctx.state.render, p3.world.sim_time)
                         let _ = ichor.render_ocean_rgb24_into(bvh, mats, p3.waves, cam, rcfg, true, ctx.state.render.workers, mut rgb)
                         let _ = try { std.sys.Stdio.write_out(rgb.view_of())?; true } catch { std.sys.IoError { .. } => false }
