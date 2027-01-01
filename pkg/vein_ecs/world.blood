@@ -263,3 +263,21 @@ pub fn World.apply_commands(mut w: World) -> u64 {
 pub fn World.flush_events(mut w: World) -> Vec<LifecycleEvent> {
     w.events.drain()
 }
+
+/// Give a new entity its first component at the current world tick.
+pub fn World.spawn_with<T: Component>(
+    mut w: World, mut column: ComponentColumn<T>, move value: T,
+) -> Entity {
+    let entity = w.spawn()
+    column.insert(entity, move value, w.change_tick())
+    entity
+}
+
+/// Attach once. A stale handle or an existing component leaves the store unchanged.
+pub fn World.attach<T: Component>(
+    w: World, entity: Entity, mut column: ComponentColumn<T>, move value: T,
+) -> bool {
+    if !w.is_alive(entity) || column.contains(entity) { return false }
+    column.insert(entity, move value, w.change_tick())
+    true
+}

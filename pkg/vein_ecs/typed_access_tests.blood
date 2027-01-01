@@ -150,3 +150,22 @@ test "prop typed_access conflict symmetry and stable bit assignment" (
     assert AccessSet.conflicts_with(s2, s1) == expect_conflict
     let _ = seed
 }
+
+test "typed spawn and attach reject duplicate and stale handles after slot reuse" {
+    let world = World.new()
+    let a = ComponentColumn.new<TestCompA>()
+    let b = ComponentColumn.new<TestCompB>()
+    let first = world.spawn_with(mut a, TestCompA { v: 2.0f32 })
+    assert !world.attach(first, mut a, TestCompA { v: 9.0f32 })
+    if a.get_view(first) is .Some(original) {
+        assert original.v == 2.0f32
+    } else {
+        assert false
+    }
+    assert world.despawn(first)
+    let second = world.spawn()
+    assert !world.attach(first, mut b, TestCompB { v: 1u32 })
+    assert world.attach(second, mut b, TestCompB { v: 2u32 })
+    assert b.len() == 1u64 && b.contains(second)
+    assert a.prune_dead(world) == 1u64
+}
