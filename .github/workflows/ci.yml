@@ -34,10 +34,10 @@ jobs:
           fi
           clang --version
 
-      - name: Install Blood v0.0.28 (SHA-256 verified)
+      - name: Install Blood v0.0.30 (SHA-256 verified)
         shell: bash
         env:
-          BLOOD_VERSION: "0.0.28"
+          BLOOD_VERSION: "0.0.30"
         run: |
           set -euo pipefail
           ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"

@@ -29,5 +29,5 @@ Workspace {
         "examples/nordic_dining",
         "examples/infinite_city",
     ]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
 }

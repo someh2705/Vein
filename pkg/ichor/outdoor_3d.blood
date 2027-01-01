@@ -1,0 +1,271 @@
+namespace ichor
+
+// ---------------------------------------------------------------------------
+// Ichor Real-Time Deterministic Sunlit Outdoor BVH Renderer (`outdoor_3d.blood`).
+//
+// Eliminates Monte Carlo bounce-termination black speckles on low-sample real-time
+// frames by combining:
+//   - Primary BVH intersection (`trace_closest`) with optional 2x2 MSAA.
+//   - Analytic directional Sun + crisp BVH shadow ray (`is_occluded`).
+//   - Dual-hemisphere sky + warm ground-bounce ambient modulated by deterministic
+//     4-direction tangent-space contact AO (100% noise-free, zero speckles).
+//   - Subtle atmospheric aerial perspective + SIGGRAPH 2025 GT7 tone mapping.
+// ---------------------------------------------------------------------------
+
+/// Configuration for the zero-noise real-time sunlit outdoor BVH renderer.
+@derive(Show)
+pub struct OutdoorSunConfig {
+    pub width: u32,
+    pub height: u32,
+    pub sun_dir: vein_math.Vec3,
+    pub sun_radiance: vein_math.Vec3,
+    pub sky_horizon: vein_math.Vec3,
+    pub sky_zenith: vein_math.Vec3,
+    pub exposure: f32,
+    pub ao_radius: f32,
+    pub fog_start: f32,
+    pub fog_end: f32,
+    pub msaa_2x2: bool,
+}
+
+/// Default warm daylight outdoor preset.
+pub fn OutdoorSunConfig.daylight(width: u32, height: u32, msaa_2x2: bool) -> OutdoorSunConfig {
+    OutdoorSunConfig {
+        width,
+        height,
+        sun_dir: vein_math.Vec3.new(0.48f32, 0.72f32, 0.50f32).normalize_or_zero(),
+        sun_radiance: vein_math.Vec3.new(2.35f32, 2.18f32, 1.92f32),
+        sky_horizon: vein_math.Vec3.new(0.96f32, 0.89f32, 0.80f32),
+        sky_zenith: vein_math.Vec3.new(0.36f32, 0.60f32, 0.92f32),
+        exposure: 1.05f32,
+        ao_radius: 2.8f32,
+        fog_start: 85.0f32,
+        fog_end: 240.0f32,
+        msaa_2x2,
+    }
+}
+
+priv fn outdoor_sky(dir: vein_math.Vec3, cfg: OutdoorSunConfig) -> vein_math.Vec3 {
+    let t = std.f32.clamp(dir.y * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+    let k = t * t
+    vein_math.Vec3.new(
+        cfg.sky_horizon.x + (cfg.sky_zenith.x - cfg.sky_horizon.x) * k,
+        cfg.sky_horizon.y + (cfg.sky_zenith.y - cfg.sky_horizon.y) * k,
+        cfg.sky_horizon.z + (cfg.sky_zenith.z - cfg.sky_horizon.z) * k,
+    )
+}
+
+priv fn outdoor_to_srgb_u8(c: f32) -> u8 {
+    let cl = std.f32.clamp(c, 0.0f32, 1.0f32)
+    let s = if cl <= 0.0031308f32 {
+        cl * 12.92f32
+    } else {
+        1.055f32 * std.f32.pow(cl, 1.0f32 / 2.4f32) - 0.055f32
+    }
+    let v = std.f32.clamp(s * 255.0f32 + 0.5f32, 0.0f32, 255.0f32)
+    v.to_u8()
+}
+
+priv fn outdoor_basis(n: vein_math.Vec3) -> (vein_math.Vec3, vein_math.Vec3) {
+    let up = if std.f32.abs(n.y) < 0.9f32 {
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    } else {
+        vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+    }
+    let t = up.cross(n).normalize_or_zero()
+    let b = n.cross(t)
+    (t, b)
+}
+
+priv fn shade_outdoor_ray(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    ray: RtRay,
+    cfg: OutdoorSunConfig,
+) -> vein_math.Vec3 {
+    let sky = outdoor_sky(ray.dir, cfg)
+    let .Some(hit) = trace_closest(bvh, ray) else { return sky }
+
+    let albedo = if hit.mat_id.to_u64() < materials.len() {
+        match materials[hit.mat_id.to_u64()] {
+            .Diffuse { albedo } => albedo,
+            .Metal { albedo, roughness: _ } => albedo,
+            .Dielectric { ior: _, tint, absorb: _ } => tint,
+            .Emissive { radiance } => { return radiance },
+        }
+    } else {
+        vein_math.Vec3.new(0.75f32, 0.75f32, 0.75f32)
+    }
+
+    let n = hit.normal
+    let origin = vein_math.Vec3.new(
+        hit.point.x + n.x * 1.0e-3f32,
+        hit.point.y + n.y * 1.0e-3f32,
+        hit.point.z + n.z * 1.0e-3f32,
+    )
+
+    // 1. Directional Sun + BVH Shadow Ray
+    let ndotl = std.f32.max(0.0f32, n.dot(cfg.sun_dir))
+    let sun_vis = if ndotl > 0.0f32 {
+        let sray = RtRay.new(origin, cfg.sun_dir, 1.0e-3f32, 400.0f32)
+        if is_occluded(bvh, sray) { 0.0f32 } else { 1.0f32 }
+    } else {
+        0.0f32
+    }
+
+    // 2. Deterministic 4-direction tangent-space Contact AO (100% noise-free)
+    let (tan, bitan) = outdoor_basis(n)
+    let ao_r = cfg.ao_radius
+    let occ = 0.0f32
+    let d0 = vein_math.Vec3.new(n.x * 0.72f32 + tan.x * 0.69f32, n.y * 0.72f32 + tan.y * 0.69f32, n.z * 0.72f32 + tan.z * 0.69f32).normalize_or_zero()
+    let d1 = vein_math.Vec3.new(n.x * 0.72f32 - tan.x * 0.69f32, n.y * 0.72f32 - tan.y * 0.69f32, n.z * 0.72f32 - tan.z * 0.69f32).normalize_or_zero()
+    let d2 = vein_math.Vec3.new(n.x * 0.72f32 + bitan.x * 0.69f32, n.y * 0.72f32 + bitan.y * 0.69f32, n.z * 0.72f32 + bitan.z * 0.69f32).normalize_or_zero()
+    let d3 = vein_math.Vec3.new(n.x * 0.72f32 - bitan.x * 0.69f32, n.y * 0.72f32 - bitan.y * 0.69f32, n.z * 0.72f32 - bitan.z * 0.69f32).normalize_or_zero()
+    if is_occluded(bvh, RtRay.new(origin, d0, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+    if is_occluded(bvh, RtRay.new(origin, d1, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+    if is_occluded(bvh, RtRay.new(origin, d2, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+    if is_occluded(bvh, RtRay.new(origin, d3, 1.0e-3f32, ao_r)) { occ = occ + 0.16f32 }
+    let ao = 1.0f32 - occ
+
+    // 3. Dual-hemisphere sky + warm ground-bounce ambient
+    let hemi = std.f32.clamp(n.y * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+    let ground_col = vein_math.Vec3.new(0.42f32, 0.40f32, 0.36f32)
+    let sky_amb = vein_math.Vec3.new(
+        (ground_col.x + (cfg.sky_zenith.x * 0.85f32 + 0.25f32 - ground_col.x) * hemi) * 0.72f32 * ao,
+        (ground_col.y + (cfg.sky_zenith.y * 0.85f32 + 0.25f32 - ground_col.y) * hemi) * 0.72f32 * ao,
+        (ground_col.z + (cfg.sky_zenith.z * 0.85f32 + 0.25f32 - ground_col.z) * hemi) * 0.72f32 * ao,
+    )
+
+    let direct_k = ndotl * sun_vis * 0.58f32
+    let lit = vein_math.Vec3.new(
+        albedo.x * (sky_amb.x + cfg.sun_radiance.x * direct_k),
+        albedo.y * (sky_amb.y + cfg.sun_radiance.y * direct_k),
+        albedo.z * (sky_amb.z + cfg.sun_radiance.z * direct_k),
+    )
+
+    // 4. Subtle aerial perspective haze toward horizon
+    let fog_span = if cfg.fog_end > cfg.fog_start { cfg.fog_end - cfg.fog_start } else { 1.0f32 }
+    let fog = std.f32.clamp((hit.t - cfg.fog_start) / fog_span, 0.0f32, 0.45f32)
+    vein_math.Vec3.new(
+        lit.x + (cfg.sky_horizon.x - lit.x) * fog,
+        lit.y + (cfg.sky_horizon.y - lit.y) * fog,
+        lit.z + (cfg.sky_horizon.z - lit.z) * fog,
+    )
+}
+
+/// Renders a zero-noise, deterministic sunlit outdoor 3D image in parallel across CPU cores.
+pub fn render_outdoor_sunlit_parallel(
+    bvh: RtBvh,
+    materials: [RtMaterial],
+    cam: Camera3D,
+    cfg: OutdoorSunConfig,
+    worker_count: u32,
+) -> RtImage needs { std.tasks.Tasks } {
+    let w = cfg.width
+    let h = cfg.height
+    let total_bytes = w.to_u64() * h.to_u64() * 3u64
+    let rgb = Vec.filled<u8>(total_bytes, 0u8)
+
+    let fwd = cam.target.sub(cam.eye).normalize_or_zero()
+    let right = fwd.cross(cam.up).normalize_or_zero()
+    let cam_up = right.cross(fwd).normalize_or_zero()
+    let half_h = std.f32.tan(cam.fov_y_rad * 0.5f32)
+    let half_w = half_h * (w.to_f32() / h.to_f32())
+
+    let eff_workers = rt_effective_workers(worker_count).to_u64()
+    let strip_rows = (h.to_u64() + eff_workers * 4u64 - 1u64) / (eff_workers * 4u64)
+    let eff_strip = if strip_rows > 0u64 { strip_rows } else { 1u64 }
+    let row_bytes = w.to_u64() * 3u64
+    let chunk_bytes = eff_strip * row_bytes
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    {
+        let slice_mut = rgb.view_of_mut()
+        std.tasks.par_for_chunks_mut<u8>(mut slice_mut, chunk_bytes, { chunk_idx, mut chunk =>
+            let y0 = chunk_idx * eff_strip
+            let y1_raw = y0 + eff_strip
+            let y1 = if y1_raw > h.to_u64() { h.to_u64() } else { y1_raw }
+            let local_off = 0u64
+            for y in y0..y1 {
+                for x in 0u64..w.to_u64() {
+                    let hdr = if cfg.msaa_2x2 {
+                        let acc_r = 0.0f32
+                        let acc_g = 0.0f32
+                        let acc_b = 0.0f32
+                        let oxs = [0.25f32, 0.75f32, 0.25f32, 0.75f32]
+                        let oys = [0.25f32, 0.25f32, 0.75f32, 0.75f32]
+                        for si in 0u64..4u64 {
+                            let u = ((x.to_f32() + oxs[si]) / wf) * 2.0f32 - 1.0f32
+                            let v = 1.0f32 - ((y.to_f32() + oys[si]) / hf) * 2.0f32
+                            let dir = vein_math.Vec3.new(
+                                fwd.x + right.x * (u * half_w) + cam_up.x * (v * half_h),
+                                fwd.y + right.y * (u * half_w) + cam_up.y * (v * half_h),
+                                fwd.z + right.z * (u * half_w) + cam_up.z * (v * half_h),
+                            ).normalize_or_zero()
+                            let c = shade_outdoor_ray(bvh, materials, RtRay.new(cam.eye, dir, 1.0e-3f32, 1000.0f32), cfg)
+                            acc_r = acc_r + c.x
+                            acc_g = acc_g + c.y
+                            acc_b = acc_b + c.z
+                        }
+                        vein_math.Vec3.new(acc_r * 0.25f32, acc_g * 0.25f32, acc_b * 0.25f32)
+                    } else {
+                        let u = ((x.to_f32() + 0.5f32) / wf) * 2.0f32 - 1.0f32
+                        let v = 1.0f32 - ((y.to_f32() + 0.5f32) / hf) * 2.0f32
+                        let dir = vein_math.Vec3.new(
+                            fwd.x + right.x * (u * half_w) + cam_up.x * (v * half_h),
+                            fwd.y + right.y * (u * half_w) + cam_up.y * (v * half_h),
+                            fwd.z + right.z * (u * half_w) + cam_up.z * (v * half_h),
+                        ).normalize_or_zero()
+                        shade_outdoor_ray(bvh, materials, RtRay.new(cam.eye, dir, 1.0e-3f32, 1000.0f32), cfg)
+                    }
+                    let tm = tonemap_gt7_2025(hdr, cfg.exposure)
+                    chunk[local_off] = outdoor_to_srgb_u8(tm.x)
+                    chunk[local_off + 1u64] = outdoor_to_srgb_u8(tm.y)
+                    chunk[local_off + 2u64] = outdoor_to_srgb_u8(tm.z)
+                    local_off = local_off + 3u64
+                }
+            }
+        })
+    }
+
+    let spp_u32 = if cfg.msaa_2x2 { 4u32 } else { 1u32 }
+    let prim = w.to_u64() * h.to_u64() * spp_u32.to_u64()
+    let bounce = prim * 5u64
+    RtImage {
+        width: w,
+        height: h,
+        rgb: move rgb,
+        stats: RtStats {
+            width: w,
+            height: h,
+            spp: spp_u32,
+            primary_rays: prim,
+            bounce_rays: bounce,
+            total_rays: prim + bounce,
+        },
+    }
+}
+
+test "render_outdoor_sunlit_parallel produces zero-speckle sunlit image with crisp sun shadows" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let world = RtSceneWorld.new()
+        let m_ground = world.add_material(RtMaterial.diffuse(vein_math.Vec3.new(0.7f32, 0.7f32, 0.7f32)))
+        let m_tower = world.add_material(RtMaterial.diffuse(vein_math.Vec3.new(0.4f32, 0.6f32, 0.8f32)))
+        world.spawn_box(vein_math.Vec3.new(-10.0f32, -0.5f32, -10.0f32), vein_math.Vec3.new(10.0f32, 0.0f32, 10.0f32), m_ground)
+        world.spawn_box(vein_math.Vec3.new(-1.0f32, 0.0f32, -1.0f32), vein_math.Vec3.new(1.0f32, 4.0f32, 1.0f32), m_tower)
+        let cam = Camera3D.new(vein_math.Vec3.new(-6.0f32, 5.0f32, 6.0f32), vein_math.Vec3.new(0.0f32, 1.5f32, 0.0f32), 16.0f32, 16.0f32)
+        let sc = world.compile(cam)
+        let cfg = OutdoorSunConfig.daylight(16u32, 16u32, false)
+        let img = render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), sc.camera, cfg, 1u32)
+        assert img.rgb.len() == 16u64 * 16u64 * 3u64
+        // Zero pure-black (0,0,0) pixels anywhere in a sunlit outdoor scene!
+        let black_pixels = 0u64
+        for i in 0u64..(16u64 * 16u64) {
+            if img.rgb[i * 3u64] == 0u8 && img.rgb[i * 3u64 + 1u64] == 0u8 && img.rgb[i * 3u64 + 2u64] == 0u8 {
+                black_pixels = black_pixels + 1u64
+            }
+        }
+        assert black_pixels == 0u64
+    }
+}

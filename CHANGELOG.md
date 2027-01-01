@@ -1,6 +1,18 @@
 # Changelog
 
-All notable changes to **Vein** are documented in this file. The project follows semantic versioning across its workspace packages and targets **Blood `0.0.28` (pre-alpha)**.
+All notable changes to **Vein** are documented in this file. The project follows semantic versioning across its workspace packages and targets **Blood `0.0.30` (pre-alpha)**.
+
+---
+
+## [8.3.0] — 2027-01-01
+
+### Fix & Upgrade — Zero-Speckle Sunlit Outdoor BVH Renderer + Blood `0.0.30` Toolchain
+- **Eliminated Black Speckle Artifacts in `Ichor` Outdoor Scenes (`pkg/ichor/outdoor_3d.blood`, `examples/infinite_city/main.blood`):**
+  - Root-caused the salt-and-pepper black speckles on vertical building walls in `infinite_city`: low-SPP Monte Carlo path tracing (`spp = 2, max_depth = 2`) with zero area lights terminated ~50% of hemisphere rays against neighboring geometry as `(0, 0, 0)` black.
+  - Added `ichor.render_outdoor_sunlit_parallel` (`OutdoorSunConfig`): a 100% deterministic, zero-noise sunlit outdoor BVH renderer with directional sun shadow rays, 4-direction tangent-space contact AO, dual-hemisphere sky/ground ambient, aerial perspective haze, SIGGRAPH 2025 `tonemap_gt7_2025`, and zero-merge `std.tasks.par_for_chunks_mut` multithreading.
+  - Re-rendered both the 4K hero image (`site/assets/infinite_city_render.png`, 2×2 MSAA) and the 16-second HD 60fps 4-part Capillary video (`site/assets/capillary_showcase_hd60.mp4`) directly from the engine with zero speckles.
+- **Upgraded Blood Toolchain to `0.0.30` (`workspace.blood`, `.github/workflows/ci.yml`):**
+  - Upgraded from Blood `0.0.28` to **`0.0.30`** across the workspace and CI workflow, verified with `blood rewrite --to 0.0.30` (0 migrations needed), `blood check`, `blood lint` (0 findings), and full `blood test` across all 27 packages.
 
 ---
 

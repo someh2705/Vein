@@ -405,10 +405,8 @@ pub fn render_city_frame(
     }
 
     let .Some(sc) = render.compile_rt_scene(render_world) else { return .None }
-    let cfg = ichor.RtConfig.new(width, height, spp, 2u32, grid.seed)
-        .with_exposure(1.08f32)
-        .with_sky(vein_math.Vec3.new(0.98f32, 0.88f32, 0.74f32), vein_math.Vec3.new(0.28f32, 0.56f32, 0.94f32))
-    .Some(ichor.render_path_traced_qmc_nee_parallel(sc.bvh, sc.materials.view_of(), sc.lights.view_of(), sc.camera, cfg, 10.0f32, 0u32))
+    let cfg = ichor.OutdoorSunConfig.daylight(width, height, spp > 1u32)
+    .Some(ichor.render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), sc.camera, cfg, 0u32))
 }
 
 /// Runs the Infinite City ECS simulation at 20 Hz with Engine-managed Streaming and Capillary plugins.
@@ -449,7 +447,7 @@ pub fn stream_capillary_hd60_video() needs { std.sys.Clock, std.tasks.Tasks, std
                     0.0f32
                 }
                 for sub in 0u32..3u32 {
-                    if render_city_frame(ctx.state.0, ctx.state.1, st, cap, sub.to_f32() * sub_step, lift, 1280u32, 720u32, 2u32) is .Some(img) {
+                    if render_city_frame(ctx.state.0, ctx.state.1, st, cap, sub.to_f32() * sub_step, lift, 1280u32, 720u32, 1u32) is .Some(img) {
                         let _ = try { std.sys.Stdio.write_out_or_broken_pipe(img.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
                     }
                 }
