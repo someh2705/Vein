@@ -1,7 +1,8 @@
-/// vein_net: Pure transport-agnostic delta state sync, snapshots, and spatial interest filtering.
+/// vein_net: 2025-2026 Distributed Authority Multi-World ECS networking,
+/// ownership handoff with atomic state flush, and spatial interest filtering.
 Package {
     name: "vein_net"
-    version: "1.19.0"
+    version: "2.0.0"
     src: "."
     caps: []
     deps: [

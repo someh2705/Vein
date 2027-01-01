@@ -1,0 +1,99 @@
+namespace vein_net
+
+test "Distributed Authority rebalances Distributable entities on join/leave and migrates SessionOwner" {
+    let world = vein_ecs.World.new()
+    let da = DistributedAuthorityWorld.new(1u64)
+
+    let e_player = da.spawn_networked(mut world, 1u64, .Locked, 0.0f32, 0.0f32, 0.0f32)
+    let e_session = da.spawn_networked(mut world, 1u64, .SessionOwner, 0.0f32, 5.0f32, 0.0f32)
+    let _d1 = da.spawn_networked(mut world, 1u64, .Distributable, 1.0f32, 0.0f32, 0.0f32)
+    let _d2 = da.spawn_networked(mut world, 1u64, .Distributable, 2.0f32, 0.0f32, 0.0f32)
+    let _d3 = da.spawn_networked(mut world, 1u64, .Distributable, 3.0f32, 0.0f32, 0.0f32)
+    let _d4 = da.spawn_networked(mut world, 1u64, .Distributable, 4.0f32, 0.0f32, 0.0f32)
+
+    // Peer 2 joins -> half of Distributable entities automatically rebalance to Peer 2.
+    let moved_on_join = da.join_peer(world, 2u64)
+    assert moved_on_join == 2u64
+    // Locked player avatar stays with Peer 1.
+    assert da.is_local_authority(e_player)
+
+    // Peer 1 (SessionOwner) leaves -> SessionOwner & Distributable entities migrate to Peer 2.
+    let migrated_on_leave = da.leave_peer(world, 1u64)
+    assert migrated_on_leave >= 3u64
+    assert da.session_owner == 2u64
+    if da.authority.get_view(e_session) is .Some(a) {
+        assert a.owner == 2u64
+    } else {
+        assert false
+    }
+}
+
+test "Atomic handoff_with_flush prevents lost state writes on ownership transfer and rejects stale deltas" {
+    let reg = vein_ecs.WorldRegistry.new()
+    let w1 = reg.create_world("peer_1", .Peer(1u64))
+    let w2 = reg.create_world("peer_2", .Peer(2u64))
+
+    let da1 = DistributedAuthorityWorld.new(1u64)
+    let da2 = DistributedAuthorityWorld.new(2u64)
+
+    let e1 = vein_ecs.Entity.invalid()
+    let _ = reg.with_world_mut(w1) { mut w =>
+        let _ = da1.join_peer(w, 2u64)
+        e1 = da1.spawn_networked(mut w, 1u64, .Transferable, 0.0f32, 0.0f32, 0.0f32)
+    }
+    let e2 = vein_ecs.Entity.invalid()
+    let _ = reg.with_world_mut(w2) { mut w =>
+        let _ = da2.join_peer(w, 1u64)
+        e2 = da2.spawn_networked(mut w, 1u64, .Transferable, 0.0f32, 0.0f32, 0.0f32)
+    }
+    assert e1.raw() == e2.raw()
+
+    // Peer 1 writes state and atomically hands off to Peer 2 with final state flush.
+    let env_opt: Option<HandoffEnvelope> = .None
+    let _ = reg.with_world(w1) { w =>
+        env_opt = da1.handoff_with_flush(w, e1, 1u64, 2u64, 12.5f32, 3.0f32, -4.0f32, 1.0f32, 0.0f32, 0.0f32)
+    }
+    let .Some(env) = env_opt else { assert false; return }
+
+    // Peer 2 receives atomic handoff: gets BOTH the final state (12.5, 3.0, -4.0) AND authority!
+    let applied = false
+    let _ = reg.with_world(w2) { w =>
+        applied = da2.apply_handoff(w, env)
+    }
+    assert applied
+    assert da2.is_local_authority(e2)
+    if da2.transforms.get_view(e2) is .Some(t) {
+        assert t.x == 12.5f32 && t.y == 3.0f32 && t.z == -4.0f32
+    } else {
+        assert false
+    }
+
+    // Stale delta from old owner (Peer 1, epoch 1) is rejected by Peer 2!
+    let stale_rejected = true
+    let _ = reg.with_world(w2) { w =>
+        stale_rejected = !da2.apply_remote_delta(
+            w,
+            AuthorityDelta {
+                entity_raw: e2.raw(),
+                author_peer: 1u64,
+                epoch: 1u64,
+                x: 999.0f32,
+                y: 0.0f32,
+                z: 0.0f32,
+                vx: 0.0f32,
+                vy: 0.0f32,
+                vz: 0.0f32,
+            },
+        )
+    }
+    assert stale_rejected
+
+    // Spatial interest filter retains nearby deltas and drops distant ones.
+    let deltas = [
+        AuthorityDelta { entity_raw: 1u64, author_peer: 2u64, epoch: 2u64, x: 1.0f32, y: 0.0f32, z: 0.0f32, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32 },
+        AuthorityDelta { entity_raw: 2u64, author_peer: 2u64, epoch: 2u64, x: 100.0f32, y: 0.0f32, z: 0.0f32, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32 },
+    ]
+    let near = filter_deltas_by_interest(deltas, 0.0f32, 0.0f32, 0.0f32, 10.0f32)
+    assert near.len() == 1u64
+    assert near[0].entity_raw == 1u64
+}

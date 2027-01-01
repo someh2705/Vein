@@ -1,0 +1,134 @@
+namespace vein_ecs
+
+// ---------------------------------------------------------------------------
+// First-Class Multi-World ECS (`WorldRegistry`, `WorldId`, `WorldRole`).
+//
+// Grounded in 2025-2026 Multi-World ECS research (Bevy Multi-World #20238,
+// Jul-Aug 2025): a single monolithic `World` cannot cleanly isolate concurrent
+// simulation shards, client/server play-mode peers, render/physics sub-worlds,
+// or background asset worlds. `WorldRegistry` manages multiple independent
+// `World` instances under one central executor with explicit sync points.
+// ---------------------------------------------------------------------------
+
+/// Stable handle identifying a `World` inside a `WorldRegistry`.
+@derive(Copy, Eq, Show)
+pub struct WorldId {
+    pub id: u64,
+}
+
+/// Architectural role of a registered `World`.
+@derive(Copy, Eq, Show)
+pub enum WorldRole {
+    Main,
+    Render,
+    Physics,
+    Peer(u64),
+    Shard(u64),
+    Custom,
+}
+
+/// Named `World` entry managed by `WorldRegistry`.
+pub struct WorldSlot {
+    pub id: WorldId,
+    pub name: str,
+    pub role: WorldRole,
+    pub world: World,
+}
+
+/// Multi-World registry owning dynamically created and removed `World` instances.
+pub struct WorldRegistry {
+    priv slots: Vec<WorldSlot>,
+    priv next_id: u64,
+}
+
+/// Creates a `WorldRegistry` pre-populated with the canonical `"main"` world (`WorldId { id: 0 }`).
+pub fn WorldRegistry.new() -> WorldRegistry {
+    let slots = Vec.new<WorldSlot>()
+    slots.push(WorldSlot {
+        id: WorldId { id: 0u64 },
+        name: "main",
+        role: .Main,
+        world: World.new(),
+    })
+    WorldRegistry { slots, next_id: 1u64 }
+}
+
+/// Returns the canonical main world handle (`WorldId { id: 0 }`).
+pub fn WorldRegistry.main_id() -> WorldId {
+    WorldId { id: 0u64 }
+}
+
+/// Dynamically creates a new isolated `World` with `name` and `role`, returning its `WorldId`.
+pub fn WorldRegistry.create_world(mut r: WorldRegistry, name: str, role: WorldRole) -> WorldId {
+    let id = WorldId { id: r.next_id }
+    r.next_id = r.next_id + 1u64
+    r.slots.push(WorldSlot {
+        id,
+        name: name.clone(),
+        role,
+        world: World.new(),
+    })
+    id
+}
+
+/// Removes a dynamically created world by `id` (the canonical `"main"` world cannot be removed).
+pub fn WorldRegistry.remove_world(mut r: WorldRegistry, id: WorldId) -> bool {
+    if id.id == 0u64 { return false }
+    let found_idx: Option<u64> = for i in 0u64..r.slots.len() {
+        if r.slots[i].id == id { break .Some(i) }
+    } else {
+        .None
+    }
+    let .Some(idx) = found_idx else { return false }
+    let _ = r.slots.swap_remove(idx) catch { std.NotFound => return false }
+    true
+}
+
+/// Returns the number of live worlds in this registry.
+pub fn WorldRegistry.world_count(r: WorldRegistry) -> u64 {
+    r.slots.len()
+}
+
+/// Looks up a world handle by its registered `name`.
+pub fn WorldRegistry.find_world(r: WorldRegistry, name: str) -> Option<WorldId> {
+    for i in 0u64..r.slots.len() {
+        if r.slots[i].name == name {
+            return .Some(r.slots[i].id)
+        }
+    }
+    .None
+}
+
+/// Mutates the `World` identified by `id` in place. Returns `true` if `id` exists.
+pub fn WorldRegistry.with_world_mut(mut r: WorldRegistry, id: WorldId, f: |mut World| -> ()) -> bool {
+    let sv = r.slots.view_of_mut()
+    for i in 0u64..sv.len() {
+        if sv[i].id == id {
+            f(mut sv[i].world)
+            return true
+        }
+    }
+    false
+}
+
+/// Reads the `World` identified by `id` via `f`. Returns `true` if `id` exists.
+pub fn WorldRegistry.with_world(r: WorldRegistry, id: WorldId, f: |World| -> ()) -> bool {
+    let sv = r.slots.view_of()
+    for i in 0u64..sv.len() {
+        if sv[i].id == id {
+            f(sv[i].world)
+            return true
+        }
+    }
+    false
+}
+
+/// Advances the change tick and flushes deferred commands across EVERY registered `World`
+/// (explicit cross-world frame sync point).
+pub fn WorldRegistry.sync_all_worlds(mut r: WorldRegistry) {
+    let sv = r.slots.view_of_mut()
+    for i in 0u64..sv.len() {
+        let _ = sv[i].world.apply_commands()
+        let _ = sv[i].world.increment_tick()
+    }
+}

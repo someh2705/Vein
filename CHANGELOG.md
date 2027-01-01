@@ -4,6 +4,21 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [6.2.0] — 2027-01-01
+
+### Architecture — Multi-World ECS (`WorldRegistry`) & 2025–2026 Distributed Authority Networking
+- **Removed Legacy Single-World Multiplayer Code (`pkg/vein_net/`):**
+  - Deleted legacy single-world P2P lockstep/rollback (`rollback.blood`, `rollback_tests.blood`) and monolithic single-server snapshot replication (`net.blood`, `net_tests.blood`).
+- **First-Class Multi-World ECS (`pkg/vein_ecs/multi_world.blood`, `multi_world_tests.blood`):**
+  - Grounded in Bevy Multi-World research (`#20238`, Jul–Aug 2025): added `WorldId`, `WorldRole` (`Main`, `Render`, `Physics`, `Peer(u64)`, `Shard(u64)`, `Custom`), and `WorldRegistry` supporting dynamic world creation/removal and explicit cross-world `sync_all_worlds()` points.
+  - Wired `worlds: vein_ecs.WorldRegistry` directly onto `vein_app.Ctx<S>` with automatic per-frame syncing.
+- **2025–2026 Distributed Authority ECS (`pkg/vein_net/distributed_authority.blood`, `distributed_authority_tests.blood`):**
+  - Grounded in 2025–2026 Distributed Authority topologies (Unity DA GA May 2025 – NGO 2.11/3.3 2026): per-entity `AuthorityComp` (`Locked`, `Distributable`, `Transferable`, `RequestRequired`, `SessionOwner`), automatic `Distributable` rebalancing on peer join/leave, and `SessionOwner` failover.
+  - Added atomic `handoff_with_flush` / `apply_handoff` via `HandoffEnvelope` (bundling the outgoing owner's final state delta with monotonic `epoch` increment to eliminate lost writes on ownership transfer).
+  - Added authority-verified `AuthorityDelta` collection/application (rejecting unauthorized or stale-epoch deltas) and spatial interest filtering (`filter_deltas_by_interest`).
+
+---
+
 ## [6.1.0] — 2027-01-01
 
 ### Architecture — "Everything is Entity" Across All Engine Packages

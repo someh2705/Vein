@@ -1,0 +1,488 @@
+namespace vein_net
+
+// ---------------------------------------------------------------------------
+// 2025-2026 Distributed Authority Multi-World ECS Networking (`vein_net`).
+//
+// Replaces legacy single-world lockstep/rollback and monolithic server snapshot
+// code with a modern Distributed Authority ECS architecture grounded in:
+//   - Distributed Authority Topology (Unity DA GA May 2025 - NGO 2.11/3.3 2026):
+//     per-entity ownership policies (`Locked`, `Distributable`, `Transferable`,
+//     `RequestRequired`, `SessionOwner`), automatic load rebalancing when peers
+//     join or leave, and zero-interruption host/session-owner failover.
+//   - Atomic State-Flush Ownership Handoff: carries the previous owner's final
+//     state delta and a monotonic authority `epoch` inside `HandoffEnvelope`,
+//     eliminating the classic lost-write-on-transfer race.
+//   - Multi-World ECS (`vein_ecs.WorldRegistry`, Bevy Multi-World #20238, 2025):
+//     each peer or shard simulates in its own isolated `World`, exchanging only
+//     authority-verified, interest-filtered `AuthorityDelta` packets.
+// ---------------------------------------------------------------------------
+
+/// Per-entity Distributed Authority ownership policy (2025-2026 model).
+@derive(Copy, Eq, Show)
+pub enum OwnershipPolicy {
+    /// Cannot be redistributed, requested, or transferred (e.g. local player avatar).
+    Locked,
+    /// Automatically redistributed evenly across connected peers on join/leave.
+    Distributable,
+    /// Any peer can immediately claim ownership on interaction (zero interaction lag).
+    Transferable,
+    /// Peer must request ownership; current owner approves or denies.
+    RequestRequired,
+    /// Always owned by the active `session_owner`; auto-migrates on session-owner failover.
+    SessionOwner,
+}
+
+/// Result of calling `request_ownership` in a Distributed Authority session.
+@derive(Copy, Eq, Show)
+pub enum OwnershipStatus {
+    Granted,
+    PendingApproval,
+    AlreadyOwner,
+    DeniedLocked,
+    DeniedRequestInProgress,
+    DeniedSessionOwnerOnly,
+    DeniedDistributableOnly,
+    NotFound,
+}
+
+/// Per-entity authority component attached to every networked `vein_ecs.Entity`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct AuthorityComp {
+    pub owner: u64,
+    pub policy: OwnershipPolicy,
+    pub locked: bool,
+    pub request_in_progress: bool,
+    pub epoch: u64,
+}
+
+/// Replicated spatial state component owned by `AuthorityComp.owner`.
+@derive(Copy, Show, vein_ecs.Component)
+pub struct ReplicatedTransformComp {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub epoch: u64,
+    pub dirty: bool,
+}
+
+/// Atomic ownership-handoff packet bundling the previous owner's final state flush
+/// together with the incremented authority `epoch` (prevents lost writes on transfer).
+@derive(Copy, Show)
+pub struct HandoffEnvelope {
+    pub entity_raw: u64,
+    pub from_peer: u64,
+    pub to_peer: u64,
+    pub new_epoch: u64,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+}
+
+/// Authority-tagged entity state delta emitted only by `AuthorityComp.owner`.
+@derive(Copy, Show)
+pub struct AuthorityDelta {
+    pub entity_raw: u64,
+    pub author_peer: u64,
+    pub epoch: u64,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+}
+
+/// Per-peer Distributed Authority ECS replication state (`vein_ecs.Resource`).
+@derive(vein_ecs.Resource)
+pub struct DistributedAuthorityWorld {
+    pub local_peer: u64,
+    pub session_owner: u64,
+    pub peers: Vec<u64>,
+    pub authority: vein_ecs.ComponentColumn<AuthorityComp>,
+    pub transforms: vein_ecs.ComponentColumn<ReplicatedTransformComp>,
+}
+
+/// Creates a new `DistributedAuthorityWorld` for `local_peer` (initially also `session_owner`).
+pub fn DistributedAuthorityWorld.new(local_peer: u64) -> DistributedAuthorityWorld {
+    let peers = Vec.new<u64>()
+    peers.push(local_peer)
+    DistributedAuthorityWorld {
+        local_peer,
+        session_owner: local_peer,
+        peers,
+        authority: vein_ecs.ComponentColumn.new<AuthorityComp>(),
+        transforms: vein_ecs.ComponentColumn.new<ReplicatedTransformComp>(),
+    }
+}
+
+priv fn has_peer(peers: [u64], peer_id: u64) -> bool {
+    for p in peers {
+        if p == peer_id { return true }
+    }
+    false
+}
+
+/// Spawns a networked `vein_ecs.Entity` in `world` with Distributed Authority metadata.
+pub fn DistributedAuthorityWorld.spawn_networked(
+    mut da: DistributedAuthorityWorld,
+    mut world: vein_ecs.World,
+    owner: u64,
+    policy: OwnershipPolicy,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> vein_ecs.Entity {
+    let e = world.spawn()
+    let tick = world.change_tick()
+    let eff_owner = match policy {
+        .SessionOwner => da.session_owner,
+        _ => owner,
+    }
+    da.authority.insert(
+        e,
+        AuthorityComp {
+            owner: eff_owner,
+            policy,
+            locked: policy == .Locked,
+            request_in_progress: false,
+            epoch: 1u64,
+        },
+        tick,
+    )
+    da.transforms.insert(
+        e,
+        ReplicatedTransformComp {
+            x,
+            y,
+            z,
+            vx: 0.0f32,
+            vy: 0.0f32,
+            vz: 0.0f32,
+            epoch: 1u64,
+            dirty: eff_owner == da.local_peer,
+        },
+        tick,
+    )
+    e
+}
+
+/// Returns `true` if `da.local_peer` currently holds authority over `entity`.
+pub fn DistributedAuthorityWorld.is_local_authority(da: DistributedAuthorityWorld, entity: vein_ecs.Entity) -> bool {
+    if da.authority.get_view(entity) is .Some(a) {
+        return a.owner == da.local_peer
+    }
+    false
+}
+
+/// Sets or clears the temporary ownership lock on `entity` (only the current owner may change it).
+pub fn DistributedAuthorityWorld.set_ownership_lock(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+    locked: bool,
+) -> bool {
+    let is_owner = da.is_local_authority(entity)
+    if !is_owner { return false }
+    da.authority.update(entity, world.change_tick()) { mut a =>
+        a.locked = locked
+    }
+}
+
+/// Rebalances all unlocked, non-pending `Distributable` entities evenly across `da.peers`.
+/// Returns how many entities changed owner.
+pub fn DistributedAuthorityWorld.rebalance_distributable(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+) -> u64 {
+    let _ = da.authority.prune_dead(world)
+    let _ = da.transforms.prune_dead(world)
+    let peer_count = da.peers.len()
+    if peer_count == 0u64 { return 0u64 }
+    let moved = 0u64
+    let slot = 0u64
+    let vals = da.authority.values_mut_mark(world.change_tick())
+    for i in 0u64..vals.len() {
+        if vals[i].policy == .Distributable && !vals[i].locked && !vals[i].request_in_progress {
+            let target = da.peers[slot % peer_count]
+            slot = slot + 1u64
+            if vals[i].owner != target {
+                vals[i].owner = target
+                vals[i].epoch = vals[i].epoch + 1u64
+                moved = moved + 1u64
+            }
+        }
+    }
+    moved
+}
+
+/// Adds `peer_id` to the session and automatically rebalances `Distributable` entities.
+pub fn DistributedAuthorityWorld.join_peer(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    peer_id: u64,
+) -> u64 {
+    if !has_peer(da.peers.view_of(), peer_id) {
+        da.peers.push(peer_id)
+    }
+    da.rebalance_distributable(world)
+}
+
+/// Removes `peer_id` from the session, migrating `SessionOwner` entities if needed and
+/// redistributing any `Distributable` or orphaned entities to surviving peers.
+pub fn DistributedAuthorityWorld.leave_peer(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    peer_id: u64,
+) -> u64 {
+    let found: Option<u64> = for i in 0u64..da.peers.len() {
+        if da.peers[i] == peer_id { break .Some(i) }
+    } else {
+        .None
+    }
+    if found is .Some(idx) {
+        let _ = da.peers.swap_remove(idx) catch { std.NotFound => 0u64 }
+    }
+    if da.peers.is_empty() { return 0u64 }
+
+    let migrated = 0u64
+    if da.session_owner == peer_id {
+        da.session_owner = da.peers[0]
+        let vals = da.authority.values_mut_mark(world.change_tick())
+        for i in 0u64..vals.len() {
+            if vals[i].policy == .SessionOwner {
+                vals[i].owner = da.session_owner
+                vals[i].epoch = vals[i].epoch + 1u64
+                migrated = migrated + 1u64
+            }
+        }
+    }
+    migrated + da.rebalance_distributable(world)
+}
+
+/// Evaluates an ownership request from `requester` for `entity` under Distributed Authority rules.
+pub fn DistributedAuthorityWorld.request_ownership(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+    requester: u64,
+) -> OwnershipStatus {
+    let .Some(av) = da.authority.get_view(entity) else { return .NotFound }
+    if av.owner == requester { return .AlreadyOwner }
+    if av.locked { return .DeniedLocked }
+    if av.request_in_progress { return .DeniedRequestInProgress }
+    match av.policy {
+        .Locked => .DeniedLocked,
+        .SessionOwner => .DeniedSessionOwnerOnly,
+        .Distributable => .DeniedDistributableOnly,
+        .Transferable => {
+            let _ = da.authority.update(entity, world.change_tick()) { mut a =>
+                a.owner = requester
+                a.epoch = a.epoch + 1u64
+            }
+            .Granted
+        },
+        .RequestRequired => {
+            let _ = da.authority.update(entity, world.change_tick()) { mut a =>
+                a.request_in_progress = true
+            }
+            .PendingApproval
+        },
+    }
+}
+
+/// Atomically flushes the outgoing owner's latest transform AND increments authority `epoch`
+/// into a `HandoffEnvelope` so zero state writes are ever dropped during ownership transfer.
+pub fn DistributedAuthorityWorld.handoff_with_flush(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+    from_peer: u64,
+    to_peer: u64,
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+) -> Option<HandoffEnvelope> {
+    let .Some(av) = da.authority.get_view(entity) else { return .None }
+    if av.owner != from_peer || av.locked { return .None }
+    let next_epoch = av.epoch + 1u64
+    let tick = world.change_tick()
+    let _ = da.authority.update(entity, tick) { mut a =>
+        a.owner = to_peer
+        a.request_in_progress = false
+        a.epoch = next_epoch
+    }
+    let _ = da.transforms.update(entity, tick) { mut t =>
+        t.x = x
+        t.y = y
+        t.z = z
+        t.vx = vx
+        t.vy = vy
+        t.vz = vz
+        t.epoch = next_epoch
+        t.dirty = false
+    }
+    .Some(HandoffEnvelope {
+        entity_raw: entity.raw(),
+        from_peer,
+        to_peer,
+        new_epoch: next_epoch,
+        x,
+        y,
+        z,
+        vx,
+        vy,
+        vz,
+    })
+}
+
+/// Applies an incoming `HandoffEnvelope` on any peer, atomically committing both the final
+/// pre-transfer state and the new owner/epoch (rejects stale epochs).
+pub fn DistributedAuthorityWorld.apply_handoff(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    env: HandoffEnvelope,
+) -> bool {
+    let .Some(entity) = vein_ecs.Entity.from_raw(env.entity_raw) else { return false }
+    let .Some(av) = da.authority.get_view(entity) else { return false }
+    if env.new_epoch <= av.epoch { return false }
+    let tick = world.change_tick()
+    let _ = da.authority.update(entity, tick) { mut a =>
+        a.owner = env.to_peer
+        a.request_in_progress = false
+        a.epoch = env.new_epoch
+    }
+    let _ = da.transforms.update(entity, tick) { mut t =>
+        t.x = env.x
+        t.y = env.y
+        t.z = env.z
+        t.vx = env.vx
+        t.vy = env.vy
+        t.vz = env.vz
+        t.epoch = env.new_epoch
+        t.dirty = false
+    }
+    true
+}
+
+/// Writes a simulated transform on `entity` ONLY if `da.local_peer` holds authority.
+pub fn DistributedAuthorityWorld.write_local_transform(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    entity: vein_ecs.Entity,
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+) -> bool {
+    if !da.is_local_authority(entity) { return false }
+    let epoch = match da.authority.get_view(entity) {
+        .Some(a) => a.epoch,
+        .None => return false,
+    }
+    da.transforms.update(entity, world.change_tick()) { mut t =>
+        t.x = x
+        t.y = y
+        t.z = z
+        t.vx = vx
+        t.vy = vy
+        t.vz = vz
+        t.epoch = epoch
+        t.dirty = true
+    }
+}
+
+/// Collects dirty `AuthorityDelta` packets ONLY for entities owned by `da.local_peer`
+/// and clears their dirty flags.
+pub fn DistributedAuthorityWorld.collect_local_deltas(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+) -> Vec<AuthorityDelta> {
+    let _ = da.authority.prune_dead(world)
+    let _ = da.transforms.prune_dead(world)
+    let out = Vec.new<AuthorityDelta>()
+    let ents = da.transforms.entities_view()
+    let tvals = da.transforms.values_view()
+    let to_clear = Vec.new<vein_ecs.Entity>()
+    for i in 0u64..tvals.len() {
+        let t = tvals[i]
+        if !t.dirty { continue }
+        let e = ents[i]
+        if da.authority.get_view(e) is .Some(a) {
+            if a.owner == da.local_peer {
+                out.push(AuthorityDelta {
+                    entity_raw: e.raw(),
+                    author_peer: da.local_peer,
+                    epoch: a.epoch,
+                    x: t.x,
+                    y: t.y,
+                    z: t.z,
+                    vx: t.vx,
+                    vy: t.vy,
+                    vz: t.vz,
+                })
+                to_clear.push(e)
+            }
+        }
+    }
+    let tick = world.change_tick()
+    for e in to_clear {
+        let _ = da.transforms.update(e, tick) { mut t => t.dirty = false }
+    }
+    out
+}
+
+/// Applies an incoming `AuthorityDelta` ONLY if `delta.author_peer` is the entity's current
+/// authority and `delta.epoch >= current_epoch` (rejects stale or unauthorized writes).
+pub fn DistributedAuthorityWorld.apply_remote_delta(
+    mut da: DistributedAuthorityWorld,
+    world: vein_ecs.World,
+    delta: AuthorityDelta,
+) -> bool {
+    let .Some(entity) = vein_ecs.Entity.from_raw(delta.entity_raw) else { return false }
+    let .Some(av) = da.authority.get_view(entity) else { return false }
+    if delta.author_peer != av.owner || delta.epoch < av.epoch {
+        return false
+    }
+    da.transforms.update(entity, world.change_tick()) { mut t =>
+        t.x = delta.x
+        t.y = delta.y
+        t.z = delta.z
+        t.vx = delta.vx
+        t.vy = delta.vy
+        t.vz = delta.vz
+        t.epoch = delta.epoch
+        t.dirty = false
+    }
+}
+
+/// Spatial interest management: retains only deltas within `radius` of `(cx, cy, cz)`.
+pub fn filter_deltas_by_interest(
+    deltas: [AuthorityDelta],
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    radius: f32,
+) -> Vec<AuthorityDelta> {
+    let r2 = if radius > 0.0f32 { radius * radius } else { 0.0f32 }
+    let out = Vec.new<AuthorityDelta>()
+    for d in deltas {
+        let dx = d.x - cx
+        let dy = d.y - cy
+        let dz = d.z - cz
+        if dx * dx + dy * dy + dz * dz <= r2 {
+            out.push(d)
+        }
+    }
+    out
+}

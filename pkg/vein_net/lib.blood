@@ -1,4 +1,4 @@
 namespace vein_net
 
-/// Version string for vein_net.
-pub fn version() -> str { "1.19.0" }
+/// Version string for vein_net (Distributed Authority ECS).
+pub fn version() -> str { "2.0.0" }

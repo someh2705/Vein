@@ -1,0 +1,38 @@
+namespace vein_ecs
+
+test "Multi-World WorldRegistry creates, isolates, ticks, and removes peer/shard worlds" {
+    let reg = WorldRegistry.new()
+    assert reg.world_count() == 1u64
+
+    let peer_a = reg.create_world("peer_1", .Peer(1u64))
+    let peer_b = reg.create_world("peer_2", .Peer(2u64))
+    let shard_0 = reg.create_world("zone_north", .Shard(0u64))
+    assert reg.world_count() == 4u64
+    assert reg.find_world("zone_north") == .Some(shard_0)
+
+    let ok_a = reg.with_world_mut(peer_a) { mut w =>
+        let _ = w.spawn_named("player_1")
+        let _ = w.spawn_named("crate_1")
+    }
+    let ok_b = reg.with_world_mut(peer_b) { mut w =>
+        let _ = w.spawn_named("player_2")
+    }
+    assert ok_a && ok_b
+
+    let count_a = 0u64
+    let _ = reg.with_world(peer_a) { w => count_a = w.entity_count() }
+    let count_b = 0u64
+    let _ = reg.with_world(peer_b) { w => count_b = w.entity_count() }
+    assert count_a == 2u64
+    assert count_b == 1u64
+
+    reg.sync_all_worlds()
+    let tick_a = 0u64
+    let _ = reg.with_world(peer_a) { w => tick_a = w.change_tick() }
+    assert tick_a == 2u64
+
+    // Main world cannot be removed; dynamic worlds can.
+    assert !reg.remove_world(WorldRegistry.main_id())
+    assert reg.remove_world(shard_0)
+    assert reg.world_count() == 3u64
+}

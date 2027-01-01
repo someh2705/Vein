@@ -52,11 +52,13 @@ pub struct EngineTimings {
 
 /// Engine-managed execution context passed to every registered system.
 ///
-/// Owns the canonical `vein_ecs.World` ("Everything is Entity") alongside user
+/// Owns both the primary `vein_ecs.World` and a Multi-World `vein_ecs.WorldRegistry`
+/// (supporting concurrent peers, shards, and isolated sub-worlds) alongside user
 /// state `S`, optional engine-managed physics (`Osteon`) and rendering (`Ichor`)
 /// states, plus `Time`, `Frame`, `Control`, and `EngineTimings`.
 pub struct Ctx<S> {
     pub world: vein_ecs.World,
+    pub worlds: vein_ecs.WorldRegistry,
     pub state: S,
     pub physics_2d: Option<osteon.Physics2DState>,
     pub physics_3d: Option<osteon.Physics3DState>,
@@ -106,11 +108,12 @@ pub struct Engine<S> {
     priv post_update: Vec<SystemEntry<S>>,
 }
 
-/// Creates a new fluent `Engine<S>` owning `state` and a fresh `vein_ecs.World`.
+/// Creates a new fluent `Engine<S>` owning `state`, a primary `World`, and a Multi-World `WorldRegistry`.
 pub fn Engine.new<S>(move state: S) -> Engine<S> {
     Engine {
         ctx: Ctx {
             world: vein_ecs.World.new(),
+            worlds: vein_ecs.WorldRegistry.new(),
             state,
             physics_2d: .None,
             physics_3d: .None,
@@ -333,6 +336,7 @@ priv fn step_engine_update<S>(
     run_stage_entries(mut ctx, pre_update)
     run_stage_entries(mut ctx, update)
     let _ = ctx.world.apply_commands()
+    ctx.worlds.sync_all_worlds()
     let r0 = std.sys.Clock.now()
     let rendered = false
     match move ctx.render_3d {
