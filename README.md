@@ -10,30 +10,41 @@
 | **`ocean_balls`**<br>4,096-ball sunlit ocean | ![4,096 multi-material balls on an 8-octave sunlit ocean](site/assets/ocean_balls_render.png)<br>[Watch `1440p 60fps` MP4](site/assets/ocean_balls_1440p60.mp4) (`11 MB`, `180` frames) | `4,096` balls, `10` densities, `360` substeps in **`310.26 ms`** (**`4.75M` ball-substeps/sec**, `1.74 g`) · `XzCsrGrid` `0.23 ms/step` vs cold `Bvh3D` rebuild `4.67 ms/step` (**`20.28x`**, exact `256 == 256` pairs) |
 | **`coin_cascade`**<br>2D rigid bodies & joints | ![2,048 coins pouring through 5 spinning gears and 2 articulated 3-link arms](site/assets/coin_cascade_render.png)<br>[Watch `720p 60fps` MP4](site/assets/coin_cascade_60fps.mp4) (`8.9 MB`, `360` frames) | `2,048` coins (`7/tick` over `360` ticks, ramped `0 -> 2,048`), `5` gears, `2x` 3-link arms (`max_joint_error = 0.000263`) · physics **`946.48 ms`** (`2.63 ms/tick`) · `1280x720` AA SDF **`12.72 ms`** (**`78.6 FPS`**) |
 
-## Real ECS + Blood Effects (`examples/coin_cascade/main.blood`)
+## Clean `App` + `Plugin` + Typed `Access` (`examples/coin_cascade/main.blood`)
 
 ```blood
 @derive(Copy, std.SoA, Show)
-pub struct Coin {
-    pub kind: u32,
-    pub radius: f32,
+pub struct Coin { pub kind: u32, pub radius: f32 }
+impl vein_ecs.Component for Coin { fn type_key() -> str { "coin_cascade::Coin" } }
+
+pub fn coin_dispenser_system(
+    mut coins: Coin.SoA, mut disp: Dispenser,
+    mut world: vein_physics.PhysicsWorld2DRot, mut rng: CascadeRng,
+) { ... }
+
+impl vein_app.Plugin for CoinCascadePlugin {
+    fn name(_p: CoinCascadePlugin) -> str { "CoinCascadePlugin" }
+    fn build(_p: CoinCascadePlugin, mut app: vein_app.App) {
+        let s_disp = app.register_system(.FixedUpdate, "coin_dispenser",
+            vein_ecs.Access.new().write<Coin>().res_mut<Dispenser>().res_mut<Physics2DRes>().res_mut<CascadeRng>())
+        let s_gear = app.register_system(.FixedUpdate, "gear_motor",
+            vein_ecs.Access.new().read<Gear>().res_mut<Physics2DRes>())
+        let s_phys = app.register_system(.FixedUpdate, "physics_2d",
+            vein_ecs.Access.new().read<Coin>().read<Gear>().res_mut<Physics2DRes>().res_mut<PhysicsStatsRes>())
+        let chain = [s_disp, s_gear, s_phys]
+        app.order_chain(.FixedUpdate, chain)
+    }
 }
 
-priv layer CascadeSystems: vein_ecs.StageSystem needs { CascadeSlot } {
-    fn run(sys_id: u64) -> u64 { CascadeSlot.run_stage(sys_id); sys_id }
-}
-
-pub fn build_cascade_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.FixedUpdate)
-    let s_disp = sched.add_system("coin_dispenser", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(0u32)))
-    let s_gear = sched.add_system("gear_motor", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(1u32)))
-    let s_phys = sched.add_system("physics_2d", vein_ecs.AccessSet.read_write(0b11u64, 0b111u64))
-    let s_draw = sched.add_system("raster_frame", vein_ecs.AccessSet.read(0b111u64))
-    sched.before(s_disp, s_phys)
-    sched.before(s_gear, s_phys)
-    sched.before(s_phys, s_draw)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_disp, s_gear, s_phys, s_draw)
-}
+let _ = vein_app.App.new()
+    .with_plugin(vein_app.DefaultPlugins {})
+    .with_plugin(vein_app.HeadlessPlugin.new(spec.total_ticks, 60u32))
+    .with_plugin(CoinCascadePlugin {})
+    .run_stages({ ctx, mut _ctrl => match ctx.label {
+        .FixedUpdate => { coin_dispenser_system(mut coins, mut disp, mut world, mut rng); ... },
+        .PostUpdate => if stream || ctx.is_last_tick { let _ = raster_frame_system(world, spec, mut bufs) },
+        _ => {},
+    } })?
 ```
 
 ## Run It

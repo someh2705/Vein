@@ -43,68 +43,90 @@
   });
 
   // ---------------------------------------------------------------------------
-  // Compact 3-tab real ECS code preview
+  // Compact 3-tab real App + Plugin + typed Access code preview
   // ---------------------------------------------------------------------------
   const snippets = [
     {
       label: "coin_cascade",
       file: "examples/coin_cascade/main.blood",
-      desc: "SoA components, StageSystem effect layer, and 3-stage parallel plan.",
+      desc: "Typed Component/Resource Access, HeadlessPlugin, and explicit system params.",
       code: `@derive(Copy, std.SoA, Show)
-pub struct Coin {
-    pub kind: u32,
-    pub radius: f32,
+pub struct Coin { pub kind: u32, pub radius: f32 }
+impl vein_ecs.Component for Coin { fn type_key() -> str { "coin_cascade::Coin" } }
+
+impl vein_app.Plugin for CoinCascadePlugin {
+    fn name(_p: CoinCascadePlugin) -> str { "CoinCascadePlugin" }
+    fn build(_p: CoinCascadePlugin, mut app: vein_app.App) {
+        let s_disp = app.register_system(.FixedUpdate, "coin_dispenser", vein_ecs.Access.new()
+            .write<Coin>().res_mut<Dispenser>().res_mut<Physics2DRes>().res_mut<CascadeRng>())
+        let s_gear = app.register_system(.FixedUpdate, "gear_motor", vein_ecs.Access.new()
+            .read<Gear>().res_mut<Physics2DRes>())
+        let s_phys = app.register_system(.FixedUpdate, "physics_2d", vein_ecs.Access.new()
+            .read<Coin>().read<Gear>().res_mut<Physics2DRes>().res_mut<PhysicsStatsRes>())
+        let chain = [s_disp, s_gear, s_phys]
+        app.order_chain(.FixedUpdate, chain)
+    }
 }
 
-priv layer CascadeSystems: vein_ecs.StageSystem needs { CascadeSlot } {
-    fn run(sys_id: u64) -> u64 { CascadeSlot.run_stage(sys_id); sys_id }
-}
-
-pub fn build_cascade_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.FixedUpdate)
-    let s_disp = sched.add_system("coin_dispenser", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(0u32)))
-    let s_gear = sched.add_system("gear_motor", vein_ecs.AccessSet.write(vein_ecs.AccessSet.bit(1u32)))
-    let s_phys = sched.add_system("physics_2d", vein_ecs.AccessSet.read_write(0b11u64, 0b111u64))
-    let s_draw = sched.add_system("raster_frame", vein_ecs.AccessSet.read(0b111u64))
-    sched.before(s_disp, s_phys)
-    sched.before(s_gear, s_phys)
-    sched.before(s_phys, s_draw)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_disp, s_gear, s_phys, s_draw)
-}`,
+let _ = vein_app.App.new()
+    .with_plugin(vein_app.DefaultPlugins {})
+    .with_plugin(vein_app.HeadlessPlugin.new(spec.total_ticks, 60u32))
+    .with_plugin(CoinCascadePlugin {})
+    .run_stages({ ctx, mut _ctrl => match ctx.label {
+        .FixedUpdate => { coin_dispenser_system(mut coins, mut disp, mut world, mut rng); gear_motor_system(gears, mut world); ... },
+        .PostUpdate => if stream || ctx.is_last_tick { let _ = raster_frame_system(world, spec, mut bufs) },
+        _ => {},
+    } })?`,
     },
     {
       label: "glass_room",
       file: "examples/glass_room/main.blood",
-      desc: "3-stage raw QMC + NEE path-tracing pipeline compiled into flat CSR.",
-      code: `pub fn build_pipeline_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.Update)
-    let b_scene = vein_ecs.AccessSet.bit(COMP_SCENE)
-    let b_frame = vein_ecs.AccessSet.bit(COMP_FRAME)
-    let b_metrics = vein_ecs.AccessSet.bit(COMP_METRICS)
-    let s_build = sched.add_system("build_chamber_system", vein_ecs.AccessSet.write(b_scene))
-    let s_render = sched.add_system("render_frame_system", vein_ecs.AccessSet.read_write(b_scene, b_frame))
-    let s_write = sched.add_system("write_ppm_system", vein_ecs.AccessSet.read_write(b_frame, b_metrics))
-    sched.before(s_build, s_render)
-    sched.before(s_render, s_write)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_build, s_render, s_write)
-}`,
+      desc: "One-shot HeadlessPlugin.once() pipeline for raw unbiased 128 SPP path tracing.",
+      code: `impl vein_app.Plugin for GlassRoomPlugin {
+    fn name(_p: GlassRoomPlugin) -> str { "GlassRoomPlugin" }
+    fn build(_p: GlassRoomPlugin, mut app: vein_app.App) {
+        let _ = app.register_system(.Startup, "build_chamber", vein_ecs.Access.new()
+            .res<RenderPreset>().res<ChamberDims>().res_mut<SceneRes>())
+        let _ = app.register_system(.Update, "render_frame", vein_ecs.Access.new()
+            .res<SceneRes>().res<RenderPreset>().res_mut<FrameRes>())
+        let _ = app.register_system(.PostUpdate, "write_ppm", vein_ecs.Access.new()
+            .res<SceneRes>().res<FrameRes>().res<RenderPreset>())
+    }
+}
+
+let _ = vein_app.App.new()
+    .with_plugin(vein_app.DefaultPlugins {})
+    .with_plugin(vein_app.HeadlessPlugin.once())
+    .with_plugin(GlassRoomPlugin {})
+    .run_stages({ ctx, mut _ctrl => match ctx.label {
+        .Startup => scene_opt = .Some(build_chamber_system(preset, dims)),
+        .Update => if scene_opt is .Some(sc) { ... render_frame_system(sc, preset) ... },
+        .PostUpdate => { ... write_ppm_system(sc, img, preset, trace_ns, eff_workers, write_output, output_path) ... },
+        _ => {},
+    } })?`,
     },
     {
       label: "ocean_balls",
       file: "examples/ocean_balls/main.blood",
-      desc: "Ocean physics, broadphase benchmark, and parallel PBR render stages.",
-      code: `pub fn build_ocean_plan() -> (vein_ecs.ParallelStagePlan, u64, u64, u64) fails { vein_ecs.ScheduleError } {
-    let sched = vein_ecs.Schedule.for_label(.Update)
-    let b_phys = vein_ecs.AccessSet.bit(COMP_PHYSICS)
-    let b_bench = vein_ecs.AccessSet.bit(COMP_BROADPHASE_BENCH)
-    let b_frame = vein_ecs.AccessSet.bit(COMP_FRAME)
-    let s_phys = sched.add_system("ocean_physics_system", vein_ecs.AccessSet.write(b_phys))
-    let s_bench = sched.add_system("broadphase_bench_system", vein_ecs.AccessSet.read_write(b_phys, b_bench))
-    let s_ren = sched.add_system("ocean_render_system", vein_ecs.AccessSet.read_write(b_bench, b_frame))
-    sched.before(s_phys, s_bench)
-    sched.before(s_bench, s_ren)
-    (vein_ecs.ParallelStagePlan.compile(sched)?, s_phys, s_bench, s_ren)
-}`,
+      desc: "4,096-ball buoyancy, broadphase benchmark, and parallel ocean rendering.",
+      code: `impl vein_app.Plugin for OceanBallsPlugin {
+    fn name(_p: OceanBallsPlugin) -> str { "OceanBallsPlugin" }
+    fn build(_p: OceanBallsPlugin, mut app: vein_app.App) {
+        let _ = app.register_system(.FixedUpdate, "ocean_physics", vein_ecs.Access.new()
+            .res_mut<BuoyancyWorldRes>().res<WaveFieldRes>().res<BuoyancyCfgRes>().res<OceanSimSpec>())
+        let s_bench = app.register_system(.PostUpdate, "broadphase_bench", vein_ecs.Access.new()
+            .res<BuoyancyWorldRes>().res<OceanSimSpec>().res_mut<BroadphaseComparison>())
+        let s_ren = app.register_system(.PostUpdate, "ocean_render", vein_ecs.Access.new()
+            .res<BuoyancyWorldRes>().res<WaveFieldRes>().res<OceanRenderSpec>())
+        app.order_before(.PostUpdate, s_bench, s_ren)
+    }
+}
+
+let _ = vein_app.App.new()
+    .with_plugin(vein_app.DefaultPlugins {})
+    .with_plugin(vein_app.HeadlessPlugin.new(spec.sim.ticks.to_u64(), 60u32))
+    .with_plugin(OceanBallsPlugin {})
+    .run_stages({ ctx, mut _ctrl => ... })?`,
     },
   ];
 
