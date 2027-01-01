@@ -1062,7 +1062,7 @@ priv fn src_is_edge_pixel(gv: [RtHitGeom], w: u32, h: u32, px: u32, py: u32) -> 
 }
 
 // ---------------------------------------------------------------------------
-// Pass 3: Adaptive 4x RGSS Anti-Aliased Shading + Edge-Stopping Smooth
+// Pass 3: Adaptive 8x Anti-Aliased Shading + Edge-Stopping Smooth
 // ---------------------------------------------------------------------------
 @derive(vein_ecs.System)
 pub fn ichor_3d_src_shade_system(
@@ -1105,9 +1105,6 @@ pub fn ichor_3d_src_shade_system(
         let ro = Vec.with_capacity<f32>(cap)
         let go = Vec.with_capacity<f32>(cap)
         let bo = Vec.with_capacity<f32>(cap)
-        // Optimal 4x Rotated-Grid subpixel offsets eliminating both H/V and diagonal jaggies
-        let rgss_x = [0.625f32, 0.125f32, 0.875f32, 0.375f32]
-        let rgss_y = [0.125f32, 0.375f32, 0.625f32, 0.875f32]
         let py = y0
         while py < y1 {
             let row = py.to_u64() * w64
@@ -1118,8 +1115,9 @@ pub fn ichor_3d_src_shade_system(
                     let ar = 0.0f32
                     let ag = 0.0f32
                     let ab = 0.0f32
-                    for si in 0u64..4u64 {
-                        let sray = rt_primary_ray(basis, px, py, rgss_x[si], rgss_y[si], inv_w, inv_h)
+                    for si in 0u64..8u64 {
+                        let (u, v) = coverage_offset(si)
+                        let sray = rt_primary_ray(basis, px, py, u, v, inv_w, inv_h)
                         let sg = match trace_closest(scene.bvh, sray) {
                             .None => RtHitGeom {
                                 px: 0.0f32, py: 0.0f32, pz: 0.0f32,
@@ -1137,9 +1135,9 @@ pub fn ichor_3d_src_shade_system(
                         ag = ag + col.y
                         ab = ab + col.z
                     }
-                    ro.push(ar * 0.25f32)
-                    go.push(ag * 0.25f32)
-                    bo.push(ab * 0.25f32)
+                    ro.push(ar * 0.125f32)
+                    go.push(ag * 0.125f32)
+                    bo.push(ab * 0.125f32)
                 } else {
                     let g = gv[idx]
                     let dir = vein_math.Vec3.new(dxv[idx], dyv[idx], dzv[idx])

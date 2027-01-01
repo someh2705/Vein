@@ -1,5 +1,14 @@
 namespace ichor
 
+/// An eight-rook pattern covers each row and column of an 8x8 pixel grid once.
+priv fn coverage_offset(i: u64) -> (f32, f32) {
+    let x = [1u32, 5u32, 3u32, 7u32, 0u32, 4u32, 2u32, 6u32]
+    ((x[i].to_f32() + 0.5f32) * 0.125f32, (i.to_f32() + 0.5f32) * 0.125f32)
+}
+
+priv const MIXED_PIXEL: u32 = 0xfffffffeu32
+
+
 /// A display-space filter for offline RGB8 frames. Each tap must share
 /// the center ray's primitive. Range weights preserve edges inside mirrors.
 priv fn resolve_pass(
@@ -10,6 +19,14 @@ priv fn resolve_pass(
         for x in 0u64..width {
             let i = y * width + x
             let k = 3u64 * i
+            // Keep subpixel coverage from the integrator. A center-ray ID
+            // alone would snap a partially covered pixel to one surface.
+            if ids[i] == MIXED_PIXEL {
+                dst.push(src[k])
+                dst.push(src[k + 1u64])
+                dst.push(src[k + 2u64])
+                continue
+            }
             let r = src[k].to_f32()
             let g = src[k + 1u64].to_f32()
             let b = src[k + 2u64].to_f32()
@@ -85,9 +102,31 @@ pub fn resolve_qmc_edges(mut image: RtImage, bvh: RtBvh, camera: Camera3D) {
             })
         }
     }
+    let guide = Vec.with_capacity<u32>(w * h)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let i = y * w + x
+            let id = ids[i]
+            let near_edge = (x > 0u64 && ids[i-1u64] != id) || (x+1u64 < w && ids[i+1u64] != id)
+                || (y > 0u64 && ids[i-w] != id) || (y+1u64 < h && ids[i+w] != id)
+            let mixed = false
+            if near_edge {
+                for sample in 0u64..8u64 {
+                    let (u, v) = coverage_offset(sample)
+                    let r = rt_primary_ray(basis, x.to_u32(), y.to_u32(), u, v, iw, ih)
+                    let other = match trace_closest(bvh, r) {
+                        .Some(hit) => hit.prim_id,
+                        .None => std.u32.MAX,
+                    }
+                    if other != id { mixed = true; break }
+                }
+            }
+            guide.push(if mixed { MIXED_PIXEL } else { id })
+        }
+    }
     // Widen the footprint only after suppressing isolated samples. Tighten
     // the range gate on coarse levels to keep reflected silhouettes sharp.
     for stride in [1u64, 2u64, 4u64, 8u64] {
-        image.rgb = resolve_pass(image.rgb.view_of(), ids.view_of(), w, h, stride)
+        image.rgb = resolve_pass(image.rgb.view_of(), guide.view_of(), w, h, stride)
     }
 }

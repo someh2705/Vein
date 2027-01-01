@@ -697,7 +697,7 @@ pub fn render_city_frame(
     sub_dt: f32,
     width: u32,
     height: u32,
-    msaa_2x2: bool,
+    supersample: bool,
 ) -> Option<ichor.RtImage> needs { std.tasks.Tasks } {
     let f1x = 0.0f32
     let f1z = 0.0f32
@@ -718,7 +718,7 @@ pub fn render_city_frame(
         exposure: 0.72f32,
         sun_dir: vein_math.vec3(0.80f32, 0.42f32, -0.44f32).normalize_or_zero(),
         sun_radiance: vein_math.vec3(2.75f32, 1.94f32, 1.30f32),
-        ..ichor.OutdoorSunConfig.daylight(width, height, msaa_2x2)
+        ..ichor.OutdoorSunConfig.daylight(width, height, supersample)
     }
     .Some(ichor.render_outdoor_sunlit_parallel(sc.bvh, sc.materials.view_of(), sc.camera, cfg, 0u32))
 }

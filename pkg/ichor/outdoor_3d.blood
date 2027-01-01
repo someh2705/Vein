@@ -5,7 +5,7 @@ namespace ichor
 //
 // Eliminates Monte Carlo bounce-termination black speckles on low-sample real-time
 // frames by combining:
-//   - Primary BVH intersection (`trace_closest`) with optional 2x2 MSAA.
+//   - Primary BVH intersection (`trace_closest`) with optional 8-sample coverage.
 //   - Analytic directional Sun + crisp BVH shadow ray (`is_occluded`).
 //   - Dual-hemisphere sky + warm ground-bounce ambient modulated by deterministic
 //     4-direction tangent-space contact AO (100% noise-free, zero speckles).
@@ -25,12 +25,12 @@ pub struct OutdoorSunConfig {
     pub ao_radius: f32,
     pub fog_start: f32,
     pub fog_end: f32,
-    pub msaa_2x2: bool,
+    pub supersample: bool,
     pub ao_samples: u32,
 }
 
 /// Default warm daylight outdoor preset (4-ray contact AO).
-pub fn OutdoorSunConfig.daylight(width: u32, height: u32, msaa_2x2: bool) -> OutdoorSunConfig {
+pub fn OutdoorSunConfig.daylight(width: u32, height: u32, supersample: bool) -> OutdoorSunConfig {
     OutdoorSunConfig {
         width,
         height,
@@ -42,7 +42,7 @@ pub fn OutdoorSunConfig.daylight(width: u32, height: u32, msaa_2x2: bool) -> Out
         ao_radius: 2.8f32,
         fog_start: 85.0f32,
         fog_end: 240.0f32,
-        msaa_2x2,
+        supersample,
         ao_samples: 4u32,
     }
 }
@@ -61,7 +61,7 @@ pub fn OutdoorSunConfig.daylight_fast(width: u32, height: u32) -> OutdoorSunConf
         ao_radius: cfg.ao_radius,
         fog_start: cfg.fog_start,
         fog_end: cfg.fog_end,
-        msaa_2x2: false,
+        supersample: false,
         ao_samples: 2u32,
     }
 }
@@ -206,15 +206,14 @@ pub fn render_outdoor_sunlit_parallel(
             let local_off = 0u64
             for y in y0..y1 {
                 for x in 0u64..w.to_u64() {
-                    let hdr = if cfg.msaa_2x2 {
+                    let hdr = if cfg.supersample {
                         let acc_r = 0.0f32
                         let acc_g = 0.0f32
                         let acc_b = 0.0f32
-                        let oxs = [0.625f32, 0.125f32, 0.875f32, 0.375f32]
-                        let oys = [0.125f32, 0.375f32, 0.625f32, 0.875f32]
-                        for si in 0u64..4u64 {
-                            let u = ((x.to_f32() + oxs[si]) / wf) * 2.0f32 - 1.0f32
-                            let v = 1.0f32 - ((y.to_f32() + oys[si]) / hf) * 2.0f32
+                        for si in 0u64..8u64 {
+                            let (ox, oy) = coverage_offset(si)
+                            let u = ((x.to_f32() + ox) / wf) * 2.0f32 - 1.0f32
+                            let v = 1.0f32 - ((y.to_f32() + oy) / hf) * 2.0f32
                             let dir = vein_math.Vec3.new(
                                 fwd.x + right.x * (u * half_w) + cam_up.x * (v * half_h),
                                 fwd.y + right.y * (u * half_w) + cam_up.y * (v * half_h),
@@ -225,7 +224,7 @@ pub fn render_outdoor_sunlit_parallel(
                             acc_g = acc_g + c.y
                             acc_b = acc_b + c.z
                         }
-                        vein_math.Vec3.new(acc_r * 0.25f32, acc_g * 0.25f32, acc_b * 0.25f32)
+                        vein_math.Vec3.new(acc_r * 0.125f32, acc_g * 0.125f32, acc_b * 0.125f32)
                     } else {
                         let u = ((x.to_f32() + 0.5f32) / wf) * 2.0f32 - 1.0f32
                         let v = 1.0f32 - ((y.to_f32() + 0.5f32) / hf) * 2.0f32
@@ -246,7 +245,7 @@ pub fn render_outdoor_sunlit_parallel(
         })
     }
 
-    let spp_u32 = if cfg.msaa_2x2 { 4u32 } else { 1u32 }
+    let spp_u32 = if cfg.supersample { 8u32 } else { 1u32 }
     let prim = w.to_u64() * h.to_u64() * spp_u32.to_u64()
     let bounce = prim * 5u64
     RtImage {
