@@ -157,7 +157,7 @@ pub fn build_dining_room_scene(width: u32, height: u32, vase: ichor.StaticMesh) 
     add_curved_chair(mut prims, 0.56f32, 0.20f32, std.f32.PI + 0.04f32, p)
     add_curved_chair(mut prims, 0.50f32, 0.92f32, std.f32.PI + 0.16f32, p)
 
-    // Matte black round serving tray + smooth lathed white ceramic vase & delicate foliage + small planter + magazine
+    // Serving tray, imported ceramic vase and foliage.
     push_cyl(mut prims, -0.45f32, -0.05f32, 0.78f32, 0.796f32, 0.28f32, p.matte_black)
     push_cone(mut prims, -0.45f32, -0.05f32, 0.794f32, 0.842f32, 0.28f32, 0.285f32, p.matte_black, 0u32)
     // The artist asset is Y-up in millimeters. Scene coordinates are meters.
