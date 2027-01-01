@@ -103,8 +103,21 @@ priv fn add_curved_chair(
     }
 }
 
+pub struct DiningModels {
+    pub vase: ichor.StaticMesh,
+    pub shade: ichor.StaticMesh,
+    pub saucer: ichor.StaticMesh,
+}
+
+pub fn load_models() -> Option<DiningModels> needs { std.sys.Fs } {
+    let .Some(vase) = vein_app.load_glb("examples/nordic_dining/assets/fluted.glb") else { return .None }
+    let .Some(shade) = vein_app.load_glb("examples/nordic_dining/assets/pendant.glb") else { return .None }
+    let .Some(saucer) = vein_app.load_glb("examples/nordic_dining/assets/saucer.glb") else { return .None }
+    .Some(DiningModels { vase, shade, saucer })
+}
+
 /// Builds the complete sunlit Scandinavian dining room interior BVH and lighting rig.
-pub fn build_dining_room_scene(width: u32, height: u32, vase: ichor.StaticMesh) -> ichor.Src3DScene {
+pub fn build_dining_room_scene(width: u32, height: u32, models: DiningModels) -> ichor.Src3DScene {
     let mats = Vec.new<ichor.Src3DMaterial>()
     let p = build_palette(mut mats)
     let prims = Vec.new<ichor.RtPrim>()
@@ -160,8 +173,7 @@ pub fn build_dining_room_scene(width: u32, height: u32, vase: ichor.StaticMesh) 
     // Serving tray, imported ceramic vase and foliage.
     push_cyl(mut prims, -0.45f32, -0.05f32, 0.78f32, 0.796f32, 0.28f32, p.matte_black)
     push_cone(mut prims, -0.45f32, -0.05f32, 0.794f32, 0.842f32, 0.28f32, 0.285f32, p.matte_black, 0u32)
-    // The artist asset is Y-up in millimeters. Scene coordinates are meters.
-    let _ = vase.place(mut prims, vein_math.vec3(-0.34f32, 0.796f32, 0.02f32), 0.001f32, p.glossy_white)
+    let _ = models.vase.place(mut prims, vein_math.vec3(-0.34f32, 0.796f32, 0.02f32), 1.0f32, p.glossy_white)
     // Sculpted eucalyptus branches with layered botanical leaf blades
     push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.27f32, 1.46f32, 0.06f32, 0.0040f32, p.leaf_green)
     push_cap(mut prims, -0.34f32, 1.01f32, 0.02f32, -0.42f32, 1.41f32, -0.05f32, 0.0040f32, p.leaf_green)
@@ -203,18 +215,18 @@ pub fn build_dining_room_scene(width: u32, height: u32, vase: ichor.StaticMesh) 
     push_box(mut prims, -0.44f32, 0.784f32, 0.56f32, -0.433f32, 0.808f32, 0.82f32, p.teal_bag)
     push_box(mut prims, -0.42f32, 0.812f32, 0.57f32, -0.415f32, 0.813f32, 0.81f32, p.bronze_metal)
     // Stoneware cup and saucer with an open rim.
-    push_cone(mut prims, 0.059f32, 0.72f32, 0.78f32, 0.794f32, 0.064f32, 0.114f32, p.glossy_white, 1u32)
+    let _ = models.saucer.place(mut prims, vein_math.vec3(0.059f32, 0.78f32, 0.72f32), 1.0f32, p.glossy_white)
     push_cone(mut prims, 0.059f32, 0.72f32, 0.794f32, 0.889f32, 0.041f32, 0.064f32, p.glossy_white, 0u32)
     push_cyl(mut prims, 0.059f32, 0.72f32, 0.878f32, 0.879f32, 0.061f32, p.matte_black)
     push_cap(mut prims, 0.110f32, 0.87f32, 0.72f32, 0.155f32, 0.86f32, 0.72f32, 0.008f32, p.glossy_white)
     push_cap(mut prims, 0.155f32, 0.86f32, 0.72f32, 0.109f32, 0.815f32, 0.72f32, 0.008f32, p.glossy_white)
 
     // 4. Two Glossy White Conical Pendant Lamps Hanging Above the Table
-    push_cone(mut prims, -0.76f32, -0.34f32, 1.72f32, 2.02f32, 0.27f32, 0.048f32, p.glossy_white, 0u32)
+    let _ = models.shade.place(mut prims, vein_math.vec3(-0.76f32, 1.72f32, -0.34f32), 0.94f32, p.glossy_white)
     push_cyl(mut prims, -0.76f32, -0.34f32, 2.02f32, 2.08f32, 0.032f32, p.matte_black)
     push_cyl(mut prims, -0.76f32, -0.34f32, 2.08f32, 3.10f32, 0.006f32, p.matte_black)
 
-    push_cone(mut prims, -0.14f32, 0.42f32, 1.66f32, 1.98f32, 0.30f32, 0.052f32, p.glossy_white, 0u32)
+    let _ = models.shade.place(mut prims, vein_math.vec3(-0.14f32, 1.66f32, 0.42f32), 1.0f32, p.glossy_white)
     push_cyl(mut prims, -0.14f32, 0.42f32, 1.98f32, 2.04f32, 0.034f32, p.matte_black)
     push_cyl(mut prims, -0.14f32, 0.42f32, 2.04f32, 3.10f32, 0.006f32, p.matte_black)
 
