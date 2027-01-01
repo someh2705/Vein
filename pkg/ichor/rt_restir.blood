@@ -727,7 +727,7 @@ priv fn trace_specular_branch(
                 }
                 match mat {
                     .Emissive { radiance } => {
-                        if ignore_emissive && b == 0u32 {
+                        if (ignore_emissive && b == 0u32) || !nee_emits_toward(lights, hit.prim_id, hit.front_face, hit.normal) {
                             return (vein_math.Vec3.zero(), rays)
                         }
                         return (vein_math.Vec3.new(thr.x * radiance.x, thr.y * radiance.y, thr.z * radiance.z), rays)
@@ -849,6 +849,12 @@ priv fn trace_primary_pixel(
                 }
                 match mat {
                     .Emissive { radiance } => {
+                        if !nee_emits_toward(lights, hit.prim_id, hit.front_face, hit.normal) {
+                            sh.em_r = acc_em.x
+                            sh.em_g = acc_em.y
+                            sh.em_b = acc_em.z
+                            return (out_g, sh, gi_res, rays)
+                        }
                         sh.em_r = acc_em.x + thr.x * radiance.x
                         sh.em_g = acc_em.y + thr.y * radiance.y
                         sh.em_b = acc_em.z + thr.z * radiance.z

@@ -277,6 +277,7 @@ priv fn trace_path_sample_qmc_nee_unit(
 
                 match mat {
                     .Emissive { radiance } => {
+                        if !nee_emits_toward(lights, hit.prim_id, hit.front_face, hit.normal) { break }
                         let e = rt_sanitize_finite_nonneg_vec3(radiance)
                         let w_mis = if depth == 0u32 || prev_specular {
                             1.0f32

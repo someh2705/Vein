@@ -575,6 +575,7 @@ priv fn trace_path_sample_nee_unit(
                 let mat = rt_lookup_material(materials, hit.mat_id)
                 match mat {
                     .Emissive { radiance: emit } => {
+                        if !nee_emits_toward(lights, hit.prim_id, hit.front_face, hit.normal) { break }
                         let clean_emit = rt_sanitize_nonneg_vec3(emit)
                         let mis_w = nee_emissive_mis_weight(
                             lights,
@@ -882,4 +883,17 @@ pub fn render_path_traced_nee(
         rgb,
         stats,
     }
+}
+
+/// Match ray hits to the outward face sampled by next-event estimation.
+/// Unregistered emissive geometry retains its material's two-sided behavior.
+priv fn nee_emits_toward(lights: [RtAreaLight], id: u32, front: bool, normal: vein_math.Vec3) -> bool {
+    let registered = false
+    for light in lights {
+        if light.prim_id != id { continue }
+        registered = true
+        let (_, face) = nee_axis_and_normal(light.min, light.max, light.normal)
+        if front && normal.dot(face) > 0.5f32 { return true }
+    }
+    !registered
 }

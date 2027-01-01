@@ -330,3 +330,14 @@ test "wide resolve removes chroma variation but retains a reflected edge inside 
         assert src[i * 3u64] >= 63u8 && src[i * 3u64] <= 67u8
     }
 }
+
+test "a downward area light emits only through its sampled face" {
+    let (_, _, lights, _) = qmc_build_two_light_box()
+    let down = vein_math.vec3(0.0f32, -1.0f32, 0.0f32)
+    let side = vein_math.vec3(1.0f32, 0.0f32, 0.0f32)
+    assert nee_emits_toward(lights.view_of(), 3u32, true, down)
+    assert !nee_emits_toward(lights.view_of(), 3u32, false, down)
+    assert !nee_emits_toward(lights.view_of(), 3u32, true, side)
+    assert !nee_emits_toward(lights.view_of(), 3u32, true, down.mul_scalar(-1.0f32))
+    assert nee_emits_toward(lights.view_of(), 99u32, true, side)
+}
