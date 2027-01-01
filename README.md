@@ -12,7 +12,7 @@ An endless low-poly city of roads, sidewalks, parks, and distinct district skyli
 
 ![Infinite City 4K showcase](site/assets/infinite_city_render.png)
 
-[Experience Capillary Live on GitHub Pages](https://someh2705.github.io/Vein/#capillary)
+[Watch HD 60fps 4-Part Capillary Video](site/assets/capillary_showcase_hd60.mp4) · [Interactive Chapter Player on GitHub Pages](https://someh2705.github.io/Vein/#capillary)
 
 ### Glass Room — Real-Time Lighting & Reflections
 

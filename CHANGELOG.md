@@ -4,6 +4,17 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [8.2.0] — 2027-01-01
+
+### Showcase — Real HD 60fps 4-Part Capillary Engine Capture (Zero JS Mockups)
+- **Removed JS Canvas Mockup from GitHub Pages (`site/index.html`, `site/app.js`):**
+  - Replaced the client-side JS mockup with a **100% real Blood/Vein engine HD (`1280x720`) 60fps 4-part capture** (`site/assets/capillary_showcase_hd60.mp4`) and interactive chapter-jump buttons.
+- **Massive ECS Fleet & Real 4-Part Capillary Scenario (`examples/infinite_city/main.blood`):**
+  - Upgraded to **160 active ECS vehicles** (4 player cars + 156 arterial traffic cars colored by their live `Capillary` authority owner) running at 20 Hz server tick with 3x smooth 60fps sub-frame visual interpolation.
+  - Captures four real live engine scenarios with burned-in chapter captions: (1) 4-Peer Distributed Authority fleet, (2) distance-scaled 20Hz→2Hz Tick-LOD & auto-unload, (3) live Peer 2 crash at 8.0s with zero-downtime `recover_crashed_peer` handoff, and (4) live Peer 2 reconnect at 12.0s with dynamic rebalancing.
+
+---
+
 ## [8.1.0] — 2027-01-01
 
 ### Refactor — True Separation-of-Concerns ECS (Zero `*State` God-Structs, Engine-Managed Streaming & Capillary Plugins)
