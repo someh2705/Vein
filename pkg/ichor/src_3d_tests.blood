@@ -1,0 +1,87 @@
+namespace ichor
+
+priv struct Src3DTestWorld {
+    scene: Src3DScene,
+    cfg: Src3DConfig,
+    cache: Src3DRadianceCache,
+    gbuf: Src3DGBuffer,
+    output: Src3DOutput,
+}
+
+@derive(RenderPipeline)
+priv struct Src3DTestPipeline {
+    world: Src3DTestWorld,
+    passes: (
+        ichor_3d_src_build_cache_system.System,
+        ichor_3d_src_primary_system.System,
+        ichor_3d_src_shade_system.System,
+        ichor_3d_src_gt7_resolve_system.System,
+    ),
+}
+
+test "RenderPipeline validates 4-pass 2026 Split Radiance Cascades 3D pipeline" {
+    assert Src3DTestPipeline.pass_count() == 4u64
+    let plan = Src3DTestPipeline.pipeline_plan()
+    assert plan.contains("ichor_3d_src_build_cache_system")
+    assert plan.contains("ichor_3d_src_primary_system")
+    assert plan.contains("ichor_3d_src_shade_system")
+    assert plan.contains("ichor_3d_src_gt7_resolve_system")
+}
+
+test "Analytic Cone, Capsule, and Arc BVH primitives intersect cleanly with unit normals" {
+    let prims = Vec.new<RtPrim>()
+    prims.push(RtPrim.Cone(RtCone.frustum(0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 0.2f32, 0u32, 1u32)))
+    prims.push(RtPrim.Capsule(RtCapsule.new(vein_math.Vec3.new(2.0f32, 0.0f32, 0.0f32), vein_math.Vec3.new(2.0f32, 1.0f32, 0.0f32), 0.2f32, 1u32)))
+    prims.push(RtPrim.Arc(RtArc.new(-2.0f32, 0.0f32, 0.0f32, 1.0f32, 0.6f32, 0.0f32, 1.2f32, 2u32)))
+    let bvh = RtBvh.from_prims(prims.view_of())
+    assert bvh.prim_count() == 3u64
+
+    let r_cone = RtRay.new(vein_math.Vec3.new(0.0f32, 0.5f32, 3.0f32), vein_math.Vec3.new(0.0f32, 0.0f32, -1.0f32), 1.0e-4f32, 20.0f32)
+    assert trace_closest(bvh, r_cone) is .Some(hc) && hc.mat_id == 0u32
+
+    let r_cap = RtRay.new(vein_math.Vec3.new(2.0f32, 0.5f32, 3.0f32), vein_math.Vec3.new(0.0f32, 0.0f32, -1.0f32), 1.0e-4f32, 20.0f32)
+    assert trace_closest(bvh, r_cap) is .Some(hp) && hp.mat_id == 1u32
+
+    let r_arc = RtRay.new(vein_math.Vec3.new(-0.5f32, 0.5f32, 0.0f32), vein_math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), 1.0e-4f32, 20.0f32)
+    assert trace_closest(bvh, r_arc) is .Some(ha) && ha.mat_id == 2u32
+}
+
+test "2026 Split Radiance Cascades 4-pass pipeline builds probe cache and renders deterministic RGB8" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let prims = Vec.new<RtPrim>()
+        prims.push(RtPrim.Box(RtBox.new(vein_math.Vec3.new(-3.0f32, -0.1f32, -3.0f32), vein_math.Vec3.new(3.0f32, 0.0f32, 3.0f32), 0u32)))
+        prims.push(RtPrim.Cone(RtCone.cylinder(0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.45f32, 1u32)))
+        let bvh = RtBvh.from_prims(prims.view_of())
+        let mats = Vec.new<Src3DMaterial>()
+        mats.push(Src3DMaterial.pbr(vein_math.Vec3.new(0.65f32, 0.52f32, 0.36f32), 0.55f32, 1u32, 2.0f32))
+        mats.push(Src3DMaterial.pbr(vein_math.Vec3.new(0.85f32, 0.84f32, 0.80f32), 0.25f32, 0u32, 1.0f32))
+        let lighting = Src3DLighting {
+            sun_dir: vein_math.Vec3.new(-0.7f32, 0.55f32, 0.45f32).normalize_or_zero(),
+            sun_color: vein_math.Vec3.new(1.0f32, 0.92f32, 0.78f32),
+            sun_angular_radius: 0.02f32,
+            sky_horizon: vein_math.Vec3.new(0.95f32, 0.97f32, 1.0f32),
+            sky_zenith: vein_math.Vec3.new(0.55f32, 0.72f32, 0.95f32),
+            portal_min: vein_math.Vec3.new(-3.0f32, 0.8f32, -1.5f32),
+            portal_max: vein_math.Vec3.new(-2.95f32, 2.4f32, 1.5f32),
+            portal_normal: vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32),
+            portal_color: vein_math.Vec3.new(0.92f32, 0.96f32, 1.0f32),
+            bounds_min: vein_math.Vec3.new(-2.8f32, 0.1f32, -2.8f32),
+            bounds_max: vein_math.Vec3.new(2.8f32, 2.6f32, 2.8f32),
+        }
+        let cam = Camera3D.new(vein_math.Vec3.new(0.0f32, 1.4f32, 2.8f32), vein_math.Vec3.new(0.0f32, 0.5f32, 0.0f32), 24.0f32, 16.0f32)
+        let scene = Src3DScene { bvh: move bvh, materials: move mats, camera: cam, lighting }
+        let cfg = Src3DConfig { probe_nx: 3u32, probe_ny: 2u32, probe_nz: 3u32, probe_rays: 16u32, workers: 1u32, ..Src3DConfig.default_for(24u32, 16u32) }
+        let cache = Src3DRadianceCache.new()
+        let gbuf = Src3DGBuffer.new()
+        let out = Src3DOutput.new()
+
+        ichor_3d_src_build_cache_system(scene, cfg, mut cache)
+        ichor_3d_src_primary_system(scene, cfg, mut gbuf, mut out)
+        ichor_3d_src_shade_system(scene, cfg, gbuf, cache, mut out)
+        ichor_3d_src_gt7_resolve_system(cfg, mut out)
+
+        assert cache.built
+        assert out.frame_index == 1u32
+        assert out.rgb.len() == 24u64 * 16u64 * 3u64
+    }
+}

@@ -1,0 +1,14 @@
+/// nordic_dining: 2026 Split Radiance Cascades + Spatial MIS sunlit architectural walkthrough.
+Package {
+    name: "nordic_dining"
+    version: "4.24.0"
+    src: "."
+    entry: "nordic_dining.main"
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "vein_math" }
+        Dep { name: "vein_ecs" }
+        Dep { name: "vein_app", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "ichor" }
+    ]
+}

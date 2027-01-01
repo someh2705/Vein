@@ -122,11 +122,73 @@ pub fn RtBox.new(min: vein_math.Vec3, max: vein_math.Vec3, mat_id: u32) -> RtBox
     }
 }
 
-/// 32-byte `Copy` tagged analytic primitive stored contiguously inside `RtBvh`.
+/// 32-byte `Copy` analytic vertical truncated cone / cylinder primitive (`capped != 0` adds disk caps).
+@derive(Copy, Show)
+pub struct RtCone {
+    pub cx: f32,
+    pub cz: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub r_bot: f32,
+    pub r_top: f32,
+    pub mat_id: u32,
+    pub capped: u32,
+}
+
+/// Creates a capped vertical cylinder (`r_bot == r_top == radius`).
+pub fn RtCone.cylinder(cx: f32, cz: f32, y_min: f32, y_max: f32, radius: f32, mat_id: u32) -> RtCone {
+    RtCone { cx, cz, y_min, y_max, r_bot: radius, r_top: radius, mat_id, capped: 1u32 }
+}
+
+/// Creates a vertical truncated cone (`capped = 1` for solid, `0` for hollow shade/rim).
+pub fn RtCone.frustum(cx: f32, cz: f32, y_min: f32, y_max: f32, r_bot: f32, r_top: f32, mat_id: u32, capped: u32) -> RtCone {
+    RtCone { cx, cz, y_min, y_max, r_bot, r_top, mat_id, capped }
+}
+
+/// 32-byte `Copy` analytic 3D capsule primitive between `a` and `b` with `radius`.
+@derive(Copy, Show)
+pub struct RtCapsule {
+    pub ax: f32,
+    pub ay: f32,
+    pub az: f32,
+    pub bx: f32,
+    pub by: f32,
+    pub bz: f32,
+    pub radius: f32,
+    pub mat_id: u32,
+}
+
+/// Creates an `RtCapsule` from `a` to `b` with `radius`.
+pub fn RtCapsule.new(a: vein_math.Vec3, b: vein_math.Vec3, radius: f32, mat_id: u32) -> RtCapsule {
+    RtCapsule { ax: a.x, ay: a.y, az: a.z, bx: b.x, by: b.y, bz: b.z, radius, mat_id }
+}
+
+/// 32-byte `Copy` analytic vertical cylindrical arc shell (for curved chair backs & shells).
+@derive(Copy, Show)
+pub struct RtArc {
+    pub cx: f32,
+    pub cz: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub radius: f32,
+    pub ang_center: f32,
+    pub ang_half: f32,
+    pub mat_id: u32,
+}
+
+/// Creates a vertical cylindrical arc centered at `(cx, cz)` spanning `ang_center ± ang_half`.
+pub fn RtArc.new(cx: f32, cz: f32, y_min: f32, y_max: f32, radius: f32, ang_center: f32, ang_half: f32, mat_id: u32) -> RtArc {
+    RtArc { cx, cz, y_min, y_max, radius, ang_center, ang_half, mat_id }
+}
+
+/// 36-byte `Copy` tagged analytic primitive stored contiguously inside `RtBvh`.
 @derive(Copy, Show)
 pub enum RtPrim {
     Sphere(RtSphere),
     Box(RtBox),
+    Cone(RtCone),
+    Capsule(RtCapsule),
+    Arc(RtArc),
 }
 
 /// 32-byte compact BVH node (2 nodes per 64-byte cache line).
@@ -545,6 +607,244 @@ pub fn intersect_prim(prim: RtPrim, ray: RtRay, prim_id: u32) -> Option<RtHit> {
     intersect_prim_bounded(prim, ray, prim_id, ray.t_max)
 }
 
+/// Analytic ray vs vertical truncated cone/cylinder intersection (`y in [y_min, y_max]`).
+priv fn intersect_cone_bounded(
+    c: RtCone,
+    ray: RtRay,
+    prim_id: u32,
+    t_limit: f32,
+) -> Option<RtHit> {
+    let h = c.y_max - c.y_min
+    if h <= 1.0e-5f32 { return .None }
+    let ox = (ray.origin.x - c.cx).to_f64()
+    let oy = (ray.origin.y - c.y_min).to_f64()
+    let oz = (ray.origin.z - c.cz).to_f64()
+    let dx = ray.dir.x.to_f64()
+    let dy = ray.dir.y.to_f64()
+    let dz = ray.dir.z.to_f64()
+    let h64 = h.to_f64()
+    let r0 = c.r_bot.to_f64()
+    let r1 = c.r_top.to_f64()
+    let k = (r1 - r0) / h64
+
+    let best_t = t_limit.to_f64()
+    let found = false
+    let best_nx = 0.0f32
+    let best_ny = 1.0f32
+    let best_nz = 0.0f32
+    let t_min64 = ray.t_min.to_f64()
+
+    // Side surface: (ox + t*dx)^2 + (oz + t*dz)^2 = (r0 + k*(oy + t*dy))^2
+    let r_o = r0 + k * oy
+    let r_d = k * dy
+    let a = dx * dx + dz * dz - r_d * r_d
+    let b = 2.0 * (ox * dx + oz * dz - r_o * r_d)
+    let cc = ox * ox + oz * oz - r_o * r_o
+    if std.f64.abs(a) > 1.0e-12 {
+        let disc = b * b - 4.0 * a * cc
+        if disc >= 0.0 {
+            let sd = std.f64.sqrt(disc)
+            let inv2a = 0.5 / a
+            let t0 = (-b - sd) * inv2a
+            let t1 = (-b + sd) * inv2a
+            let ts = [t0, t1]
+            for idx in 0u64..2u64 {
+                let t = ts[idx]
+                if t >= t_min64 && t <= best_t {
+                    let y = oy + t * dy
+                    if y >= 0.0 && y <= h64 {
+                        let hx = ox + t * dx
+                        let hz = oz + t * dz
+                        let r_cur = std.f64.sqrt(hx * hx + hz * hz)
+                        if r_cur > 1.0e-8 {
+                            let n = vein_math.Vec3.new((hx / r_cur).to_f32(), (-k).to_f32(), (hz / r_cur).to_f32()).normalize_or_zero()
+                            best_t = t
+                            best_nx = n.x
+                            best_ny = n.y
+                            best_nz = n.z
+                            found = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional flat disk caps
+    if c.capped != 0u32 && std.f64.abs(dy) > 1.0e-9 {
+        // Bottom cap (y = y_min)
+        if r0 > 1.0e-6 {
+            let tb = -oy / dy
+            if tb >= t_min64 && tb <= best_t {
+                let hx = ox + tb * dx
+                let hz = oz + tb * dz
+                if hx * hx + hz * hz <= r0 * r0 {
+                    best_t = tb
+                    best_nx = 0.0f32
+                    best_ny = -1.0f32
+                    best_nz = 0.0f32
+                    found = true
+                }
+            }
+        }
+        // Top cap (y = y_max)
+        if r1 > 1.0e-6 {
+            let tt = (h64 - oy) / dy
+            if tt >= t_min64 && tt <= best_t {
+                let hx = ox + tt * dx
+                let hz = oz + tt * dz
+                if hx * hx + hz * hz <= r1 * r1 {
+                    best_t = tt
+                    best_nx = 0.0f32
+                    best_ny = 1.0f32
+                    best_nz = 0.0f32
+                    found = true
+                }
+            }
+        }
+    }
+
+    if !found { return .None }
+    let t_f = best_t.to_f32()
+    let pt = RtRay.at(ray, t_f)
+    let out_n = vein_math.Vec3.new(best_nx, best_ny, best_nz)
+    let front = vein_math.Vec3.dot(ray.dir, out_n) <= 0.0f32
+    let n = if front { out_n } else { vein_math.Vec3.new(-out_n.x, -out_n.y, -out_n.z) }
+    .Some(RtHit { t: t_f, point: pt, normal: n, front_face: front, mat_id: c.mat_id, prim_id })
+}
+
+/// Analytic ray vs 3D capsule intersection (cylinder body + two hemisphere endcaps).
+priv fn intersect_capsule_bounded(
+    cap: RtCapsule,
+    ray: RtRay,
+    prim_id: u32,
+    t_limit: f32,
+) -> Option<RtHit> {
+    if cap.radius <= 1.0e-5f32 { return .None }
+    let bax = (cap.bx - cap.ax).to_f64()
+    let bay = (cap.by - cap.ay).to_f64()
+    let baz = (cap.bz - cap.az).to_f64()
+    let oax = (ray.origin.x - cap.ax).to_f64()
+    let oay = (ray.origin.y - cap.ay).to_f64()
+    let oaz = (ray.origin.z - cap.az).to_f64()
+    let dx = ray.dir.x.to_f64()
+    let dy = ray.dir.y.to_f64()
+    let dz = ray.dir.z.to_f64()
+
+    let baba = bax * bax + bay * bay + baz * baz
+    if baba <= 1.0e-10 {
+        return intersect_sphere_bounded(RtSphere.new(vein_math.Vec3.new(cap.ax, cap.ay, cap.az), cap.radius, cap.mat_id), ray, prim_id, t_limit)
+    }
+    let bard = bax * dx + bay * dy + baz * dz
+    let baoa = bax * oax + bay * oay + baz * oaz
+    let rdoa = dx * oax + dy * oay + dz * oaz
+    let oaoa = oax * oax + oay * oay + oaz * oaz
+    let rdrd = dx * dx + dy * dy + dz * dz
+    let r = cap.radius.to_f64()
+    let r2 = r * r
+
+    let a = baba * rdrd - bard * bard
+    let b = baba * rdoa - baoa * bard
+    let c = baba * oaoa - baoa * baoa - r2 * baba
+    let h = b * b - a * c
+    if h < 0.0 { return .None }
+
+    let t = if std.f64.abs(a) > 1.0e-12 { (-b - std.f64.sqrt(h)) / a } else { -1.0 }
+    let y = baoa + t * bard
+    let hit_t = -1.0
+    if y > 0.0 && y < baba {
+        hit_t = t
+    } else {
+        // Check nearest hemisphere cap
+        let ocx = if y <= 0.0 { oax } else { (ray.origin.x - cap.bx).to_f64() }
+        let ocy = if y <= 0.0 { oay } else { (ray.origin.y - cap.by).to_f64() }
+        let ocz = if y <= 0.0 { oaz } else { (ray.origin.z - cap.bz).to_f64() }
+        let cb = dx * ocx + dy * ocy + dz * ocz
+        let cc = ocx * ocx + ocy * ocy + ocz * ocz - r2
+        let ch = cb * cb - rdrd * cc
+        if ch < 0.0 { return .None }
+        hit_t = (-cb - std.f64.sqrt(ch)) / rdrd
+    }
+
+    if hit_t < ray.t_min.to_f64() || hit_t > t_limit.to_f64() { return .None }
+    let t_f = hit_t.to_f32()
+    let pt = RtRay.at(ray, t_f)
+    let pax = (pt.x - cap.ax).to_f64()
+    let pay = (pt.y - cap.ay).to_f64()
+    let paz = (pt.z - cap.az).to_f64()
+    let u_raw = (pax * bax + pay * bay + paz * baz) / baba
+    let u = if u_raw < 0.0 { 0.0 } else if u_raw > 1.0 { 1.0 } else { u_raw }
+    let out_n = vein_math.Vec3.new(
+        (pax - u * bax).to_f32(),
+        (pay - u * bay).to_f32(),
+        (paz - u * baz).to_f32(),
+    ).normalize_or_zero()
+    let front = vein_math.Vec3.dot(ray.dir, out_n) <= 0.0f32
+    let n = if front { out_n } else { vein_math.Vec3.new(-out_n.x, -out_n.y, -out_n.z) }
+    .Some(RtHit { t: t_f, point: pt, normal: n, front_face: front, mat_id: cap.mat_id, prim_id })
+}
+
+/// Analytic ray vs vertical cylindrical arc shell intersection (razor-smooth curved chair backs).
+priv fn intersect_arc_bounded(
+    arc: RtArc,
+    ray: RtRay,
+    prim_id: u32,
+    t_limit: f32,
+) -> Option<RtHit> {
+    if arc.radius <= 1.0e-5f32 || arc.y_max <= arc.y_min { return .None }
+    let ox = (ray.origin.x - arc.cx).to_f64()
+    let oz = (ray.origin.z - arc.cz).to_f64()
+    let dx = ray.dir.x.to_f64()
+    let dz = ray.dir.z.to_f64()
+    let a = dx * dx + dz * dz
+    if a <= 1.0e-12 { return .None }
+    let b = 2.0 * (ox * dx + oz * dz)
+    let r = arc.radius.to_f64()
+    let c = ox * ox + oz * oz - r * r
+    let disc = b * b - 4.0 * a * c
+    if disc < 0.0 { return .None }
+    let sd = std.f64.sqrt(disc)
+    let inv2a = 0.5 / a
+    let t0 = (-b - sd) * inv2a
+    let t1 = (-b + sd) * inv2a
+    let sc = std.f32.sin_cos(arc.ang_center)
+    let dir_x = sc.1.to_f64()
+    let dir_z = sc.0.to_f64()
+    let cos_half = std.f32.cos(arc.ang_half).to_f64()
+    let inv_r = 1.0 / r
+    let t_min64 = ray.t_min.to_f64()
+    let best_t = t_limit.to_f64()
+    let found = false
+    let best_nx = 0.0f32
+    let best_nz = 1.0f32
+
+    let ts = [t0, t1]
+    for idx in 0u64..2u64 {
+        let t = ts[idx]
+        if t >= t_min64 && t <= best_t {
+            let py = ray.origin.y + ray.dir.y * t.to_f32()
+            if py >= arc.y_min && py <= arc.y_max {
+                let hx = ox + t * dx
+                let hz = oz + t * dz
+                let cos_ang = (hx * dir_x + hz * dir_z) * inv_r
+                if cos_ang >= cos_half {
+                    best_t = t
+                    best_nx = (hx * inv_r).to_f32()
+                    best_nz = (hz * inv_r).to_f32()
+                    found = true
+                }
+            }
+        }
+    }
+    if !found { return .None }
+    let t_f = best_t.to_f32()
+    let pt = RtRay.at(ray, t_f)
+    let out_n = vein_math.Vec3.new(best_nx, 0.0f32, best_nz)
+    let front = vein_math.Vec3.dot(ray.dir, out_n) <= 0.0f32
+    let n = if front { out_n } else { vein_math.Vec3.new(-out_n.x, 0.0f32, -out_n.z) }
+    .Some(RtHit { t: t_f, point: pt, normal: n, front_face: front, mat_id: arc.mat_id, prim_id })
+}
+
 priv fn intersect_prim_bounded(
     prim: RtPrim,
     ray: RtRay,
@@ -554,6 +854,9 @@ priv fn intersect_prim_bounded(
     match prim {
         .Sphere(s) => intersect_sphere_bounded(s, ray, prim_id, t_limit),
         .Box(b) => intersect_box_bounded(b, ray, prim_id, t_limit),
+        .Cone(c) => intersect_cone_bounded(c, ray, prim_id, t_limit),
+        .Capsule(cp) => intersect_capsule_bounded(cp, ray, prim_id, t_limit),
+        .Arc(ar) => intersect_arc_bounded(ar, ray, prim_id, t_limit),
     }
 }
 
@@ -561,6 +864,9 @@ priv fn prim_hits_any(prim: RtPrim, ray: RtRay) -> bool {
     match prim {
         .Sphere(s) => sphere_hits_any(s, ray),
         .Box(b) => box_hits_any(b, ray),
+        .Cone(c) => intersect_cone_bounded(c, ray, 0u32, ray.t_max) is .Some(_),
+        .Capsule(cp) => intersect_capsule_bounded(cp, ray, 0u32, ray.t_max) is .Some(_),
+        .Arc(ar) => intersect_arc_bounded(ar, ray, 0u32, ray.t_max) is .Some(_),
     }
 }
 
@@ -670,6 +976,45 @@ priv fn rt_prim_info(prim: RtPrim) -> (bool, RtBounds, vein_math.Vec3) {
                 min_y * 0.5f32 + max_y * 0.5f32,
                 min_z * 0.5f32 + max_z * 0.5f32,
             )
+            (true, b, c)
+        },
+        .Cone(co) => {
+            if !std.f32.is_finite(co.cx) || !std.f32.is_finite(co.cz) || co.y_max <= co.y_min {
+                return (false, rt_bounds_empty(), vein_math.Vec3.zero())
+            }
+            let r = std.f32.max(std.f32.abs(co.r_bot), std.f32.abs(co.r_top))
+            if r <= 0.0f32 { return (false, rt_bounds_empty(), vein_math.Vec3.zero()) }
+            let b = RtBounds {
+                min_x: co.cx - r, min_y: co.y_min, min_z: co.cz - r,
+                max_x: co.cx + r, max_y: co.y_max, max_z: co.cz + r,
+            }
+            let c = vein_math.Vec3.new(co.cx, 0.5f32 * (co.y_min + co.y_max), co.cz)
+            (true, b, c)
+        },
+        .Capsule(cp) => {
+            if !std.f32.is_finite(cp.radius) || cp.radius <= 0.0f32 {
+                return (false, rt_bounds_empty(), vein_math.Vec3.zero())
+            }
+            let min_x = std.f32.min(cp.ax, cp.bx) - cp.radius
+            let min_y = std.f32.min(cp.ay, cp.by) - cp.radius
+            let min_z = std.f32.min(cp.az, cp.bz) - cp.radius
+            let max_x = std.f32.max(cp.ax, cp.bx) + cp.radius
+            let max_y = std.f32.max(cp.ay, cp.by) + cp.radius
+            let max_z = std.f32.max(cp.az, cp.bz) + cp.radius
+            let b = RtBounds { min_x, min_y, min_z, max_x, max_y, max_z }
+            let c = vein_math.Vec3.new(0.5f32 * (cp.ax + cp.bx), 0.5f32 * (cp.ay + cp.by), 0.5f32 * (cp.az + cp.bz))
+            (true, b, c)
+        },
+        .Arc(ar) => {
+            if !std.f32.is_finite(ar.radius) || ar.radius <= 0.0f32 || ar.y_max <= ar.y_min {
+                return (false, rt_bounds_empty(), vein_math.Vec3.zero())
+            }
+            let r = ar.radius + 1.0e-3f32
+            let b = RtBounds {
+                min_x: ar.cx - r, min_y: ar.y_min, min_z: ar.cz - r,
+                max_x: ar.cx + r, max_y: ar.y_max, max_z: ar.cz + r,
+            }
+            let c = vein_math.Vec3.new(ar.cx, 0.5f32 * (ar.y_min + ar.y_max), ar.cz)
             (true, b, c)
         },
     }

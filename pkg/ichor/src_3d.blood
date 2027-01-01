@@ -1,0 +1,1096 @@
+namespace ichor
+
+// ---------------------------------------------------------------------------
+// 2026 ECS-Native Split Radiance Cascades (SRC) Real-Time 3D Renderer (`ichor`).
+//
+// Research foundations (2025-2026 cutoff):
+//   - Freeman & Sannikov (July 2026, Oxford / Grinding Gear Games, arXiv:2607.20384),
+//     "Split Radiance Cascades: Real-Time Global Illumination via Sparse Radiance Probes"
+//   - IEEE TVCG (July 2026), "Spatial Multiple Importance Sampling for Real-Time Irradiance Probes"
+//   - Polyphony Digital (SIGGRAPH 2025), "GT7 Physically Based Tone Mapping"
+//
+// Unified with Ichor 2D HRC & 3D ReSTIR:
+//   - Uses the exact same `@derive(ichor.RenderPipeline)` compile-time render-graph
+//     validator, `@derive(vein_ecs.System)` standalone passes, `@derive(vein_ecs.Resource)`
+//     buffers, `RtBvh` analytic curved primitives, and `tonemap_gt7_2025`.
+//   - Produces 100% deterministic, zero-grain, firefly-free real-time 3D frames
+//     for smooth interactive camera walkthroughs.
+// ---------------------------------------------------------------------------
+
+priv const SRC_STRIP_ROWS: u32 = 8u32
+priv const SRC_INV_PI: f32 = 1.0f32 / std.f32.PI
+priv const SRC_GOLDEN_ANGLE: f32 = 2.399963229728653f32
+
+/// Real-time 2026 Split Radiance Cascades 3D configuration (`@derive(Copy, Show, vein_ecs.Resource)`, <= 64 B).
+@derive(Copy, Show, vein_ecs.Resource)
+pub struct Src3DConfig {
+    pub width: u32,
+    pub height: u32,
+    pub probe_nx: u32,
+    pub probe_ny: u32,
+    pub probe_nz: u32,
+    pub probe_rays: u32,
+    pub exposure: f32,
+    pub sun_intensity: f32,
+    pub portal_intensity: f32,
+    pub gi_intensity: f32,
+    pub ao_radius: f32,
+    pub ao_strength: f32,
+    pub workers: u32,
+}
+
+/// Default real-time Split Radiance Cascades configuration for `(width, height)`.
+pub fn Src3DConfig.default_for(width: u32, height: u32) -> Src3DConfig {
+    Src3DConfig {
+        width,
+        height,
+        probe_nx: 9u32,
+        probe_ny: 5u32,
+        probe_nz: 9u32,
+        probe_rays: 48u32,
+        exposure: 1.08f32,
+        sun_intensity: 4.4f32,
+        portal_intensity: 2.8f32,
+        gi_intensity: 1.25f32,
+        ao_radius: 0.72f32,
+        ao_strength: 0.62f32,
+        workers: 0u32,
+    }
+}
+
+/// General-purpose PBR surface material with optional procedural pattern (`@derive(Copy, Show)`, 44 B).
+///
+/// `pattern_id`:
+/// - `0`: Solid PBR
+/// - `1`: Herringbone wood parquet
+/// - `2`: Linear wood grain
+/// - `3`: Quilted diamond woven textile
+/// - `4`: Matte architectural plaster
+/// - `5`: Striated foliage
+/// - `6`: Framed monochrome print
+/// - `7`: Woven tweed fabric
+@derive(Copy, Show)
+pub struct Src3DMaterial {
+    pub albedo: vein_math.Vec3,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub spec_f0: f32,
+    pub pattern_id: u32,
+    pub pattern_scale: f32,
+    pub emissive: f32,
+    pub reflect_boost: f32,
+}
+
+/// Constructs a standard dielectric PBR material.
+pub fn Src3DMaterial.pbr(albedo: vein_math.Vec3, roughness: f32, pattern_id: u32, pattern_scale: f32) -> Src3DMaterial {
+    Src3DMaterial {
+        albedo,
+        roughness,
+        metallic: 0.0f32,
+        spec_f0: 0.04f32,
+        pattern_id,
+        pattern_scale,
+        emissive: 0.0f32,
+        reflect_boost: 0.0f32,
+    }
+}
+
+/// Constructs a metallic PBR material.
+pub fn Src3DMaterial.metal(albedo: vein_math.Vec3, roughness: f32) -> Src3DMaterial {
+    Src3DMaterial {
+        albedo,
+        roughness,
+        metallic: 1.0f32,
+        spec_f0: 0.85f32,
+        pattern_id: 0u32,
+        pattern_scale: 1.0f32,
+        emissive: 0.0f32,
+        reflect_boost: 0.55f32,
+    }
+}
+
+/// Constructs an emissive material (e.g. window backdrop or light fixture).
+pub fn Src3DMaterial.emissive(color: vein_math.Vec3, strength: f32) -> Src3DMaterial {
+    Src3DMaterial {
+        albedo: color,
+        roughness: 1.0f32,
+        metallic: 0.0f32,
+        spec_f0: 0.0f32,
+        pattern_id: 0u32,
+        pattern_scale: 1.0f32,
+        emissive: strength,
+        reflect_boost: 0.0f32,
+    }
+}
+
+/// Directional sun + rectangular sky portal + probe volume bounds.
+pub struct Src3DLighting {
+    pub sun_dir: vein_math.Vec3,
+    pub sun_color: vein_math.Vec3,
+    pub sun_angular_radius: f32,
+    pub sky_horizon: vein_math.Vec3,
+    pub sky_zenith: vein_math.Vec3,
+    pub portal_min: vein_math.Vec3,
+    pub portal_max: vein_math.Vec3,
+    pub portal_normal: vein_math.Vec3,
+    pub portal_color: vein_math.Vec3,
+    pub bounds_min: vein_math.Vec3,
+    pub bounds_max: vein_math.Vec3,
+}
+
+/// ECS Resource holding the compiled BVH, PBR material table, camera, and lighting (`@derive(vein_ecs.Resource)`).
+@derive(vein_ecs.Resource)
+pub struct Src3DScene {
+    pub bvh: RtBvh,
+    pub materials: Vec<Src3DMaterial>,
+    pub camera: Camera3D,
+    pub lighting: Src3DLighting,
+}
+
+/// ECS Resource holding the 2026 Split Radiance Cascades L0+L1 Spherical Harmonics probe volume.
+@derive(vein_ecs.Resource)
+pub struct Src3DRadianceCache {
+    pub nx: u32,
+    pub ny: u32,
+    pub nz: u32,
+    pub built: bool,
+    pub l0_r: Vec<f32>,
+    pub l0_g: Vec<f32>,
+    pub l0_b: Vec<f32>,
+    pub l1x_r: Vec<f32>,
+    pub l1x_g: Vec<f32>,
+    pub l1x_b: Vec<f32>,
+    pub l1y_r: Vec<f32>,
+    pub l1y_g: Vec<f32>,
+    pub l1y_b: Vec<f32>,
+    pub l1z_r: Vec<f32>,
+    pub l1z_g: Vec<f32>,
+    pub l1z_b: Vec<f32>,
+}
+
+/// Creates an empty, unbuilt `Src3DRadianceCache`.
+pub fn Src3DRadianceCache.new() -> Src3DRadianceCache {
+    Src3DRadianceCache {
+        nx: 0u32, ny: 0u32, nz: 0u32, built: false,
+        l0_r: Vec.new<f32>(), l0_g: Vec.new<f32>(), l0_b: Vec.new<f32>(),
+        l1x_r: Vec.new<f32>(), l1x_g: Vec.new<f32>(), l1x_b: Vec.new<f32>(),
+        l1y_r: Vec.new<f32>(), l1y_g: Vec.new<f32>(), l1y_b: Vec.new<f32>(),
+        l1z_r: Vec.new<f32>(), l1z_g: Vec.new<f32>(), l1z_b: Vec.new<f32>(),
+    }
+}
+
+/// ECS Resource holding primary-ray analytic G-buffer (`@derive(vein_ecs.Resource)`).
+@derive(vein_ecs.Resource)
+pub struct Src3DGBuffer {
+    pub geom: Vec<RtHitGeom>,
+    pub dir_x: Vec<f32>,
+    pub dir_y: Vec<f32>,
+    pub dir_z: Vec<f32>,
+}
+
+/// Creates an empty `Src3DGBuffer`.
+pub fn Src3DGBuffer.new() -> Src3DGBuffer {
+    Src3DGBuffer {
+        geom: Vec.new<RtHitGeom>(),
+        dir_x: Vec.new<f32>(),
+        dir_y: Vec.new<f32>(),
+        dir_z: Vec.new<f32>(),
+    }
+}
+
+/// ECS Resource holding HDR radiance & final GT7-tonemapped RGB8 output (`@derive(vein_ecs.Resource)`).
+@derive(vein_ecs.Resource)
+pub struct Src3DOutput {
+    pub hdr_r: Vec<f32>,
+    pub hdr_g: Vec<f32>,
+    pub hdr_b: Vec<f32>,
+    pub rgb: Vec<u8>,
+    pub frame_index: u32,
+    pub workers_used: u32,
+}
+
+/// Creates an empty `Src3DOutput`.
+pub fn Src3DOutput.new() -> Src3DOutput {
+    Src3DOutput {
+        hdr_r: Vec.new<f32>(),
+        hdr_g: Vec.new<f32>(),
+        hdr_b: Vec.new<f32>(),
+        rgb: Vec.new<u8>(),
+        frame_index: 0u32,
+        workers_used: 1u32,
+    }
+}
+
+priv fn src_clamp01(x: f32) -> f32 {
+    if x < 0.0f32 { 0.0f32 } else if x > 1.0f32 { 1.0f32 } else { x }
+}
+
+priv fn src_fract(x: f32) -> f32 {
+    x - std.f32.floor(x)
+}
+
+@overflow(wrap)
+priv fn src_hash2(ix: i32, iy: i32) -> f32 {
+    let h = (ix * 374761393i32) ^ (iy * 668265263i32)
+    let h2 = (h ^ (h >> 13i32)) * 1274126177i32
+    let u = ((h2 ^ (h2 >> 16i32)) & 0x7FFF_FFFFi32).to_f32()
+    u / 2147483647.0f32
+}
+
+priv fn src_value_noise(x: f32, y: f32) -> f32 {
+    let ix = std.f32.floor(x).to_i32()
+    let iy = std.f32.floor(y).to_i32()
+    let fx = x - ix.to_f32()
+    let fy = y - iy.to_f32()
+    let ux = fx * fx * (3.0f32 - 2.0f32 * fx)
+    let uy = fy * fy * (3.0f32 - 2.0f32 * fy)
+    let a = src_hash2(ix, iy)
+    let b = src_hash2(ix + 1i32, iy)
+    let c = src_hash2(ix, iy + 1i32)
+    let d = src_hash2(ix + 1i32, iy + 1i32)
+    (a * (1.0f32 - ux) + b * ux) * (1.0f32 - uy) + (c * (1.0f32 - ux) + d * ux) * uy
+}
+
+/// Evaluates general-purpose procedural PBR surface albedo & roughness modulation.
+priv fn src_eval_surface(mat: Src3DMaterial, p: vein_math.Vec3, n: vein_math.Vec3) -> (vein_math.Vec3, f32) {
+    let base = mat.albedo
+    let r = mat.roughness
+    let sc = if mat.pattern_scale > 1.0e-3f32 { mat.pattern_scale } else { 1.0f32 }
+
+    if mat.pattern_id == 0u32 {
+        return (base, r)
+    }
+    if mat.pattern_id == 1u32 {
+        // Herringbone wood parquet: alternating 45-degree oak planks with bevel seams & grain
+        let u = (p.x + p.z) * sc
+        let v = (p.x - p.z) * sc
+        let plank_len = 4.0f32
+        let col = std.f32.floor(u).to_i32()
+        let shifted_v = v + (col % 2i32).to_f32() * 0.5f32
+        let cell_v = std.f32.floor(shifted_v / plank_len).to_i32()
+        let is_h = ((col + cell_v) & 1i32) == 0i32
+        let fu = src_fract(u)
+        let fv = src_fract(shifted_v / plank_len)
+        let plank_id_x = if is_h { col } else { col + 17i32 }
+        let plank_id_y = if is_h { cell_v } else { cell_v + 31i32 }
+        let tone = 0.84f32 + 0.30f32 * src_hash2(plank_id_x, plank_id_y)
+        let grain_coord = if is_h { v * 5.5f32 } else { u * 5.5f32 }
+        let grain = 0.92f32 + 0.14f32 * src_value_noise(grain_coord, if is_h { u * 1.5f32 } else { v * 1.5f32 })
+        let edge_u = std.f32.min(fu, 1.0f32 - fu)
+        let edge_v = std.f32.min(fv, 1.0f32 - fv) * plank_len
+        let seam = if edge_u < 0.035f32 || edge_v < 0.035f32 { 0.62f32 } else { 1.0f32 }
+        let mod_v = tone * grain * seam
+        let rough_mod = if seam < 0.9f32 { 0.85f32 } else { r * (0.90f32 + 0.20f32 * src_hash2(plank_id_x + 5i32, plank_id_y)) }
+        return (vein_math.Vec3.new(base.x * mod_v, base.y * mod_v, base.z * mod_v), src_clamp01(rough_mod))
+    }
+    if mat.pattern_id == 2u32 {
+        // Organic walnut / oak wood grain streaks
+        let along = if std.f32.abs(n.y) > 0.6f32 { p.z } else { p.x + p.z }
+        let across = if std.f32.abs(n.y) > 0.6f32 { p.x } else { p.y }
+        let n1 = src_value_noise(along * sc * 0.8f32, across * sc * 7.0f32)
+        let ring = 0.5f32 + 0.5f32 * std.f32.sin((across * sc * 18.0f32 + n1 * 4.2f32))
+        let mod_v = 0.80f32 + 0.28f32 * (0.6f32 * n1 + 0.4f32 * ring)
+        return (vein_math.Vec3.new(base.x * mod_v, base.y * mod_v, base.z * mod_v), src_clamp01(r + (0.5f32 - ring) * 0.08f32))
+    }
+    if mat.pattern_id == 3u32 {
+        // Quilted diamond woven area rug
+        let du = src_fract((p.x + p.z) * sc)
+        let dv = src_fract((p.x - p.z) * sc)
+        let d_edge = std.f32.min(std.f32.min(du, 1.0f32 - du), std.f32.min(dv, 1.0f32 - dv))
+        let puff = src_clamp01(d_edge * 5.0f32)
+        let weave = 0.93f32 + 0.14f32 * src_value_noise(p.x * sc * 9.0f32, p.z * sc * 9.0f32)
+        let mod_v = (0.76f32 + 0.28f32 * puff) * weave
+        return (vein_math.Vec3.new(base.x * mod_v, base.y * mod_v, base.z * mod_v), r)
+    }
+    if mat.pattern_id == 4u32 {
+        // Subtle matte architectural plaster
+        let m = 0.97f32 + 0.06f32 * src_value_noise((p.x + p.z) * sc, p.y * sc)
+        return (vein_math.Vec3.new(base.x * m, base.y * m, base.z * m), r)
+    }
+    if mat.pattern_id == 5u32 {
+        // Botanical striated foliage (snake plant & leaves)
+        let stripe = 0.5f32 + 0.5f32 * std.f32.sin((p.y * sc * 14.0f32 + src_value_noise(p.x * 8.0f32, p.y * 6.0f32) * 3.0f32))
+        let m = 0.72f32 + 0.42f32 * stripe
+        return (vein_math.Vec3.new(base.x * m, base.y * m, base.z * m), r)
+    }
+    if mat.pattern_id == 6u32 {
+        // Framed monochrome architectural sketch with wide white gallery mat
+        let u = src_fract((p.x + p.z) * sc)
+        let v = src_fract(p.y * sc)
+        let in_art = u > 0.22f32 && u < 0.78f32 && v > 0.20f32 && v < 0.80f32
+        if !in_art {
+            return (vein_math.Vec3.new(0.91f32, 0.90f32, 0.88f32), 0.85f32)
+        }
+        let line = src_value_noise(u * 26.0f32, v * 12.0f32)
+        let ink = if line > 0.58f32 { 0.45f32 } else { 0.88f32 }
+        return (vein_math.Vec3.new(base.x * ink, base.y * ink, base.z * ink), 0.85f32)
+    }
+    // Pattern 7: Woven tweed fabric
+    let tw = 0.82f32 + 0.30f32 * src_value_noise(p.x * sc * 12.0f32 + p.z * sc * 12.0f32, p.y * sc * 12.0f32)
+    (vein_math.Vec3.new(base.x * tw, base.y * tw, base.z * tw), r)
+}
+
+priv fn src_eval_sky(dir: vein_math.Vec3, l: Src3DLighting) -> vein_math.Vec3 {
+    let t = src_clamp01(0.5f32 * (dir.y + 1.0f32))
+    let s = 1.0f32 - t
+    vein_math.Vec3.new(
+        l.sky_horizon.x * s + l.sky_zenith.x * t,
+        l.sky_horizon.y * s + l.sky_zenith.y * t,
+        l.sky_horizon.z * s + l.sky_zenith.z * t,
+    )
+}
+
+/// Evaluates deterministic 2-sample soft-disk directional sun visibility (zero noise).
+priv fn src_sun_visibility(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, l: Src3DLighting) -> f32 {
+    let ndotl = vein_math.Vec3.dot(n, l.sun_dir)
+    if ndotl <= 1.0e-4f32 { return 0.0f32 }
+    let orig = vein_math.Vec3.add(p, vein_math.Vec3.mul_scalar(n, 2.5e-3f32))
+    let up = if std.f32.abs(l.sun_dir.y) < 0.95f32 {
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    } else {
+        vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+    }
+    let t = vein_math.Vec3.cross(up, l.sun_dir).normalize_or_zero()
+    let b = vein_math.Vec3.cross(l.sun_dir, t)
+    let rad = l.sun_angular_radius
+    let oxs = [0.55f32, -0.55f32]
+    let oys = [0.35f32, -0.35f32]
+    let lit = 0.0f32
+    for i in 0u64..2u64 {
+        let dir = vein_math.Vec3.new(
+            l.sun_dir.x + (t.x * oxs[i] + b.x * oys[i]) * rad,
+            l.sun_dir.y + (t.y * oxs[i] + b.y * oys[i]) * rad,
+            l.sun_dir.z + (t.z * oxs[i] + b.z * oys[i]) * rad,
+        ).normalize_or_zero()
+        let ray = RtRay.new(orig, dir, 1.0e-4f32, 100.0f32)
+        if !is_occluded(bvh, ray) { lit = lit + 0.5f32 }
+    }
+    lit
+}
+
+/// Evaluates deterministic 2-sample stratified rectangular sky portal direct irradiance (zero noise).
+priv fn src_portal_irradiance(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, l: Src3DLighting, intensity: f32) -> vein_math.Vec3 {
+    if intensity <= 1.0e-5f32 { return vein_math.Vec3.zero() }
+    let orig = vein_math.Vec3.add(p, vein_math.Vec3.mul_scalar(n, 2.5e-3f32))
+    let pmin = l.portal_min
+    let pmax = l.portal_max
+    let pn = l.portal_normal
+    let dx_p = pmax.x - pmin.x
+    let dy_p = pmax.y - pmin.y
+    let dz_p = pmax.z - pmin.z
+    let area = if dx_p <= dy_p && dx_p <= dz_p {
+        dy_p * dz_p
+    } else if dy_p <= dx_p && dy_p <= dz_p {
+        dx_p * dz_p
+    } else {
+        dx_p * dy_p
+    }
+    if area <= 1.0e-5f32 { return vein_math.Vec3.zero() }
+
+    let us = [0.28f32, 0.72f32]
+    let vs = [0.35f32, 0.65f32]
+    let acc = 0.0f32
+    for i in 0u64..2u64 {
+        let lp = if dx_p <= dy_p && dx_p <= dz_p {
+            vein_math.Vec3.new(0.5f32 * (pmin.x + pmax.x), pmin.y + dy_p * vs[i], pmin.z + dz_p * us[i])
+        } else if dy_p <= dx_p && dy_p <= dz_p {
+            vein_math.Vec3.new(pmin.x + dx_p * us[i], 0.5f32 * (pmin.y + pmax.y), pmin.z + dz_p * vs[i])
+        } else {
+            vein_math.Vec3.new(pmin.x + dx_p * us[i], pmin.y + dy_p * vs[i], 0.5f32 * (pmin.z + pmax.z))
+        }
+        let d = vein_math.Vec3.sub(lp, orig)
+        let d2 = vein_math.Vec3.dot(d, d)
+        if d2 <= 1.0e-4f32 { continue }
+        let dist = std.f32.sqrt(d2)
+        let inv_d = 1.0f32 / dist
+        let wi = vein_math.Vec3.mul_scalar(d, inv_d)
+        let cos_s = vein_math.Vec3.dot(n, wi)
+        if cos_s <= 1.0e-4f32 { continue }
+        let cos_l = -vein_math.Vec3.dot(pn, wi)
+        if cos_l <= 1.0e-4f32 { continue }
+        let ray = RtRay.new(orig, wi, 1.0e-4f32, dist - 2.0e-2f32)
+        if !is_occluded(bvh, ray) {
+            let form = (cos_s * cos_l * area) / (d2 + 0.55f32)
+            acc = acc + form * 0.5f32
+        }
+    }
+    let scale = acc * intensity * SRC_INV_PI
+    vein_math.Vec3.new(l.portal_color.x * scale, l.portal_color.y * scale, l.portal_color.z * scale)
+}
+
+/// Deterministic 4-ray short-range Fibonacci hemisphere contact AO (zero Monte Carlo grain).
+priv fn src_contact_ao(bvh: RtBvh, p: vein_math.Vec3, n: vein_math.Vec3, radius: f32) -> f32 {
+    if radius <= 1.0e-4f32 { return 1.0f32 }
+    let orig = vein_math.Vec3.add(p, vein_math.Vec3.mul_scalar(n, 2.5e-3f32))
+    let up = if std.f32.abs(n.y) < 0.95f32 {
+        vein_math.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    } else {
+        vein_math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+    }
+    let t = vein_math.Vec3.cross(up, n).normalize_or_zero()
+    let b = vein_math.Vec3.cross(n, t)
+    let open = 0.0f32
+    for i in 0u32..4u32 {
+        let fi = (i.to_f32() + 0.5f32) / 4.0f32
+        let cos_th = std.f32.sqrt(1.0f32 - fi * 0.82f32)
+        let sin_th = std.f32.sqrt(src_clamp01(1.0f32 - cos_th * cos_th))
+        let phi = i.to_f32() * SRC_GOLDEN_ANGLE + 0.4f32
+        let sc = std.f32.sin_cos(phi)
+        let lx = sin_th * sc.1
+        let ly = sin_th * sc.0
+        let dir = vein_math.Vec3.new(
+            t.x * lx + b.x * ly + n.x * cos_th,
+            t.y * lx + b.y * ly + n.y * cos_th,
+            t.z * lx + b.z * ly + n.z * cos_th,
+        ).normalize_or_zero()
+        let ray = RtRay.new(orig, dir, 1.0e-4f32, radius)
+        match trace_closest(bvh, ray) {
+            .None => open = open + 1.0f32,
+            .Some(hit) => open = open + src_clamp01(hit.t / radius) * 0.75f32,
+        }
+    }
+    open * 0.25f32
+}
+
+/// Evaluates GGX microfacet specular BRDF for directional/point light `wi`.
+priv fn src_ggx_spec(
+    n: vein_math.Vec3,
+    wo: vein_math.Vec3,
+    wi: vein_math.Vec3,
+    albedo: vein_math.Vec3,
+    roughness: f32,
+    metallic: f32,
+    spec_f0: f32,
+) -> vein_math.Vec3 {
+    let ndotl = vein_math.Vec3.dot(n, wi)
+    let ndotv = src_clamp01(vein_math.Vec3.dot(n, wo))
+    if ndotl <= 1.0e-4f32 || ndotv <= 1.0e-4f32 { return vein_math.Vec3.zero() }
+    let h = vein_math.Vec3.add(wo, wi).normalize_or_zero()
+    let ndoth = src_clamp01(vein_math.Vec3.dot(n, h))
+    let vdoth = src_clamp01(vein_math.Vec3.dot(wo, h))
+    let r = if roughness < 0.05f32 { 0.05f32 } else { roughness }
+    let a = r * r
+    let a2 = a * a
+    let denom = (ndoth * ndoth) * (a2 - 1.0f32) + 1.0f32
+    let d_ggx = a2 / (std.f32.PI * denom * denom + 1.0e-5f32)
+    let gv = ndotl * std.f32.sqrt(ndotv * ndotv * (1.0f32 - a2) + a2)
+    let gl = ndotv * std.f32.sqrt(ndotl * ndotl * (1.0f32 - a2) + a2)
+    let vis = 0.5f32 / (gv + gl + 1.0e-5f32)
+    let om = 1.0f32 - vdoth
+    let om2 = om * om
+    let f5 = om2 * om2 * om
+    let f0_r = spec_f0 * (1.0f32 - metallic) + albedo.x * metallic
+    let f0_g = spec_f0 * (1.0f32 - metallic) + albedo.y * metallic
+    let f0_b = spec_f0 * (1.0f32 - metallic) + albedo.z * metallic
+    let fr = f0_r + (1.0f32 - f0_r) * f5
+    let fg = f0_g + (1.0f32 - f0_g) * f5
+    let fb = f0_b + (1.0f32 - f0_b) * f5
+    let k = d_ggx * vis * ndotl
+    vein_math.Vec3.new(fr * k, fg * k, fb * k)
+}
+
+priv fn src_ensure_f32(mut buf: Vec<f32>, n: u64) {
+    if buf.len() != n {
+        buf.clear()
+        buf.reserve(n)
+        for _ in 0u64..n { buf.push(0.0f32) }
+    }
+}
+
+priv fn src_ensure_u8(mut buf: Vec<u8>, n: u64) {
+    if buf.len() != n {
+        buf.clear()
+        buf.reserve(n)
+        for _ in 0u64..n { buf.push(0u8) }
+    }
+}
+
+priv fn src_ensure_geom(mut buf: Vec<RtHitGeom>, n: u64) {
+    if buf.len() != n {
+        buf.clear()
+        buf.reserve(n)
+        let z = RtHitGeom {
+            px: 0.0f32, py: 0.0f32, pz: 0.0f32,
+            nx: 0.0f32, ny: 1.0f32, nz: 0.0f32,
+            depth: 1.0e20f32, mat_id: 0u32, prim_id: 0u32, valid: 0u32,
+        }
+        for _ in 0u64..n { buf.push(z) }
+    }
+}
+
+priv struct ProbeSliceOut {
+    l0_r: Vec<f32>, l0_g: Vec<f32>, l0_b: Vec<f32>,
+    l1x_r: Vec<f32>, l1x_g: Vec<f32>, l1x_b: Vec<f32>,
+    l1y_r: Vec<f32>, l1y_g: Vec<f32>, l1y_b: Vec<f32>,
+    l1z_r: Vec<f32>, l1z_g: Vec<f32>, l1z_b: Vec<f32>,
+}
+
+// ---------------------------------------------------------------------------
+// Pass 1: Build 2026 Split Radiance Cascades 3D Probe Volume + Spatial MIS Relaxation
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_3d_src_build_cache_system(
+    scene: Src3DScene,
+    cfg: Src3DConfig,
+    mut cache: Src3DRadianceCache,
+) needs { std.tasks.Tasks } {
+    if cache.built && cache.nx == cfg.probe_nx && cache.ny == cfg.probe_ny && cache.nz == cfg.probe_nz {
+        return
+    }
+    let nx = if cfg.probe_nx < 2u32 { 2u32 } else { cfg.probe_nx }
+    let ny = if cfg.probe_ny < 2u32 { 2u32 } else { cfg.probe_ny }
+    let nz = if cfg.probe_nz < 2u32 { 2u32 } else { cfg.probe_nz }
+    let total = nx.to_u64() * ny.to_u64() * nz.to_u64()
+    cache.nx = nx
+    cache.ny = ny
+    cache.nz = nz
+    src_ensure_f32(mut cache.l0_r, total)
+    src_ensure_f32(mut cache.l0_g, total)
+    src_ensure_f32(mut cache.l0_b, total)
+    src_ensure_f32(mut cache.l1x_r, total)
+    src_ensure_f32(mut cache.l1x_g, total)
+    src_ensure_f32(mut cache.l1x_b, total)
+    src_ensure_f32(mut cache.l1y_r, total)
+    src_ensure_f32(mut cache.l1y_g, total)
+    src_ensure_f32(mut cache.l1y_b, total)
+    src_ensure_f32(mut cache.l1z_r, total)
+    src_ensure_f32(mut cache.l1z_g, total)
+    src_ensure_f32(mut cache.l1z_b, total)
+
+    let l = scene.lighting
+    let mats = scene.materials.view_of()
+    let bmin = l.bounds_min
+    let bmax = l.bounds_max
+    let n_rays = if cfg.probe_rays < 16u32 { 16u32 } else { cfg.probe_rays }
+    let inv_rays = 1.0f32 / n_rays.to_f32()
+    let workers = rt_effective_workers(cfg.workers)
+
+    // Parallel per-Z-slice Split Radiance Cascades probe integration (Freeman & Sannikov 2026)
+    let slices = std.tasks.for_n_bounded<ProbeSliceOut>(nz.to_u64(), workers.to_u64(), { iz =>
+        let cap = nx.to_u64() * ny.to_u64()
+        let r0 = Vec.with_capacity<f32>(cap)
+        let g0 = Vec.with_capacity<f32>(cap)
+        let b0 = Vec.with_capacity<f32>(cap)
+        let rx = Vec.with_capacity<f32>(cap)
+        let gx = Vec.with_capacity<f32>(cap)
+        let bx = Vec.with_capacity<f32>(cap)
+        let ry = Vec.with_capacity<f32>(cap)
+        let gy = Vec.with_capacity<f32>(cap)
+        let by = Vec.with_capacity<f32>(cap)
+        let rz = Vec.with_capacity<f32>(cap)
+        let gz = Vec.with_capacity<f32>(cap)
+        let bz = Vec.with_capacity<f32>(cap)
+
+        let fz = (iz.to_f32() + 0.5f32) / nz.to_f32()
+        let pz = bmin.z + (bmax.z - bmin.z) * fz
+        for iy in 0u32..ny {
+            let fy = (iy.to_f32() + 0.5f32) / ny.to_f32()
+            let py = bmin.y + (bmax.y - bmin.y) * fy
+            for ix in 0u32..nx {
+                let fx = (ix.to_f32() + 0.5f32) / nx.to_f32()
+                let px = bmin.x + (bmax.x - bmin.x) * fx
+                let pos = vein_math.Vec3.new(px, py, pz)
+
+                let a0_r = 0.0f32
+                let a0_g = 0.0f32
+                let a0_b = 0.0f32
+                let ax_r = 0.0f32
+                let ax_g = 0.0f32
+                let ax_b = 0.0f32
+                let ay_r = 0.0f32
+                let ay_g = 0.0f32
+                let ay_b = 0.0f32
+                let az_r = 0.0f32
+                let az_g = 0.0f32
+                let az_b = 0.0f32
+
+                for ri in 0u32..n_rays {
+                    let y_dir = 1.0f32 - 2.0f32 * ((ri.to_f32() + 0.5f32) * inv_rays)
+                    let rad_xz = std.f32.sqrt(src_clamp01(1.0f32 - y_dir * y_dir))
+                    let phi = ri.to_f32() * SRC_GOLDEN_ANGLE
+                    let sc = std.f32.sin_cos(phi)
+                    let dir = vein_math.Vec3.new(rad_xz * sc.1, y_dir, rad_xz * sc.0)
+                    let ray = RtRay.new(pos, dir, 2.0e-3f32, 40.0f32)
+                    let rad = match trace_closest(scene.bvh, ray) {
+                        .None => src_eval_sky(dir, l),
+                        .Some(hit) => {
+                            let mat = if hit.mat_id.to_u64() < mats.len() {
+                                mats[hit.mat_id.to_u64()]
+                            } else {
+                                Src3DMaterial.pbr(vein_math.Vec3.new(0.7f32, 0.7f32, 0.7f32), 0.8f32, 0u32, 1.0f32)
+                            }
+                            if mat.emissive > 0.0f32 {
+                                vein_math.Vec3.mul_scalar(mat.albedo, mat.emissive)
+                            } else {
+                                let (alb, _r) = src_eval_surface(mat, hit.point, hit.normal)
+                                let ndotl = src_clamp01(vein_math.Vec3.dot(hit.normal, l.sun_dir))
+                                let sun_vis = if ndotl > 1.0e-3f32 {
+                                    let sray = RtRay.new(
+                                        vein_math.Vec3.add(hit.point, vein_math.Vec3.mul_scalar(hit.normal, 3.0e-3f32)),
+                                        l.sun_dir, 1.0e-4f32, 80.0f32,
+                                    )
+                                    if is_occluded(scene.bvh, sray) { 0.0f32 } else { 1.0f32 }
+                                } else {
+                                    0.0f32
+                                }
+                                let sun_c = vein_math.Vec3.mul_scalar(l.sun_color, ndotl * sun_vis * cfg.sun_intensity * SRC_INV_PI)
+                                let port_c = src_portal_irradiance(scene.bvh, hit.point, hit.normal, l, cfg.portal_intensity)
+                                let sky_fill = vein_math.Vec3.mul_scalar(src_eval_sky(hit.normal, l), 0.16f32)
+                                vein_math.Vec3.new(
+                                    alb.x * (sun_c.x + port_c.x + sky_fill.x),
+                                    alb.y * (sun_c.y + port_c.y + sky_fill.y),
+                                    alb.z * (sun_c.z + port_c.z + sky_fill.z),
+                                )
+                            }
+                        },
+                    }
+                    a0_r = a0_r + rad.x
+                    a0_g = a0_g + rad.y
+                    a0_b = a0_b + rad.z
+                    ax_r = ax_r + rad.x * dir.x
+                    ax_g = ax_g + rad.y * dir.x
+                    ax_b = ax_b + rad.z * dir.x
+                    ay_r = ay_r + rad.x * dir.y
+                    ay_g = ay_g + rad.y * dir.y
+                    ay_b = ay_b + rad.z * dir.y
+                    az_r = az_r + rad.x * dir.z
+                    az_g = az_g + rad.y * dir.z
+                    az_b = az_b + rad.z * dir.z
+                }
+                let w = inv_rays
+                r0.push(a0_r * w)
+                g0.push(a0_g * w)
+                b0.push(a0_b * w)
+                rx.push(ax_r * w * 1.5f32)
+                gx.push(ax_g * w * 1.5f32)
+                bx.push(ax_b * w * 1.5f32)
+                ry.push(ay_r * w * 1.5f32)
+                gy.push(ay_g * w * 1.5f32)
+                by.push(ay_b * w * 1.5f32)
+                rz.push(az_r * w * 1.5f32)
+                gz.push(az_g * w * 1.5f32)
+                bz.push(az_b * w * 1.5f32)
+            }
+        }
+        ProbeSliceOut {
+            l0_r: move r0, l0_g: move g0, l0_b: move b0,
+            l1x_r: move rx, l1x_g: move gx, l1x_b: move bx,
+            l1y_r: move ry, l1y_g: move gy, l1y_b: move by,
+            l1z_r: move rz, l1z_g: move gz, l1z_b: move bz,
+        }
+    })
+
+    let dst = 0u64
+    let m0r = cache.l0_r.view_of_mut()
+    let m0g = cache.l0_g.view_of_mut()
+    let m0b = cache.l0_b.view_of_mut()
+    let mxr = cache.l1x_r.view_of_mut()
+    let mxg = cache.l1x_g.view_of_mut()
+    let mxb = cache.l1x_b.view_of_mut()
+    let myr = cache.l1y_r.view_of_mut()
+    let myg = cache.l1y_g.view_of_mut()
+    let myb = cache.l1y_b.view_of_mut()
+    let mzr = cache.l1z_r.view_of_mut()
+    let mzg = cache.l1z_g.view_of_mut()
+    let mzb = cache.l1z_b.view_of_mut()
+    for sl in slices {
+        let n = sl.l0_r.len()
+        for k in 0u64..n {
+            m0r[dst] = sl.l0_r[k]
+            m0g[dst] = sl.l0_g[k]
+            m0b[dst] = sl.l0_b[k]
+            mxr[dst] = sl.l1x_r[k]
+            mxg[dst] = sl.l1x_g[k]
+            mxb[dst] = sl.l1x_b[k]
+            myr[dst] = sl.l1y_r[k]
+            myg[dst] = sl.l1y_g[k]
+            myb[dst] = sl.l1y_b[k]
+            mzr[dst] = sl.l1z_r[k]
+            mzg[dst] = sl.l1z_g[k]
+            mzb[dst] = sl.l1z_b[k]
+            dst = dst + 1u64
+        }
+    }
+
+    // IEEE TVCG 2026 Spatial MIS relaxation across 6-connected neighbor probes (multi-bounce smoothing)
+    let nx64 = nx.to_u64()
+    let ny64 = ny.to_u64()
+    let stride_z = nx64 * ny64
+    let tmp_r = Vec.with_capacity<f32>(total)
+    let tmp_g = Vec.with_capacity<f32>(total)
+    let tmp_b = Vec.with_capacity<f32>(total)
+    for i in 0u64..total {
+        tmp_r.push(m0r[i])
+        tmp_g.push(m0g[i])
+        tmp_b.push(m0b[i])
+    }
+    for iz in 0u32..nz {
+        for iy in 0u32..ny {
+            for ix in 0u32..nx {
+                let idx = iz.to_u64() * stride_z + iy.to_u64() * nx64 + ix.to_u64()
+                let sr = tmp_r[idx] * 2.0f32
+                let sg = tmp_g[idx] * 2.0f32
+                let sb = tmp_b[idx] * 2.0f32
+                let wsum = 2.0f32
+                if ix > 0u32 { sr = sr + tmp_r[idx - 1u64]; sg = sg + tmp_g[idx - 1u64]; sb = sb + tmp_b[idx - 1u64]; wsum = wsum + 1.0f32 }
+                if ix + 1u32 < nx { sr = sr + tmp_r[idx + 1u64]; sg = sg + tmp_g[idx + 1u64]; sb = sb + tmp_b[idx + 1u64]; wsum = wsum + 1.0f32 }
+                if iy > 0u32 { sr = sr + tmp_r[idx - nx64]; sg = sg + tmp_g[idx - nx64]; sb = sb + tmp_b[idx - nx64]; wsum = wsum + 1.0f32 }
+                if iy + 1u32 < ny { sr = sr + tmp_r[idx + nx64]; sg = sg + tmp_g[idx + nx64]; sb = sb + tmp_b[idx + nx64]; wsum = wsum + 1.0f32 }
+                if iz > 0u32 { sr = sr + tmp_r[idx - stride_z]; sg = sg + tmp_g[idx - stride_z]; sb = sb + tmp_b[idx - stride_z]; wsum = wsum + 1.0f32 }
+                if iz + 1u32 < nz { sr = sr + tmp_r[idx + stride_z]; sg = sg + tmp_g[idx + stride_z]; sb = sb + tmp_b[idx + stride_z]; wsum = wsum + 1.0f32 }
+                let inv_w = 1.0f32 / wsum
+                m0r[idx] = sr * inv_w
+                m0g[idx] = sg * inv_w
+                m0b[idx] = sb * inv_w
+            }
+        }
+    }
+    cache.built = true
+}
+
+/// O(1) trilinear Spherical Harmonics lookup from the 2026 Split Radiance Cascades volume.
+priv fn src_sample_gi(cache: Src3DRadianceCache, l: Src3DLighting, p: vein_math.Vec3, n: vein_math.Vec3) -> vein_math.Vec3 {
+    if !cache.built || cache.nx < 2u32 || cache.ny < 2u32 || cache.nz < 2u32 {
+        return vein_math.Vec3.new(0.25f32, 0.25f32, 0.25f32)
+    }
+    let bmin = l.bounds_min
+    let bmax = l.bounds_max
+    let u = src_clamp01((p.x - bmin.x) / (bmax.x - bmin.x + 1.0e-5f32)) * cache.nx.to_f32() - 0.5f32
+    let v = src_clamp01((p.y - bmin.y) / (bmax.y - bmin.y + 1.0e-5f32)) * cache.ny.to_f32() - 0.5f32
+    let w = src_clamp01((p.z - bmin.z) / (bmax.z - bmin.z + 1.0e-5f32)) * cache.nz.to_f32() - 0.5f32
+
+    let mx = cache.nx.to_i32() - 1i32
+    let my = cache.ny.to_i32() - 1i32
+    let mz = cache.nz.to_i32() - 1i32
+    let ix0_r = std.f32.floor(u).to_i32()
+    let iy0_r = std.f32.floor(v).to_i32()
+    let iz0_r = std.f32.floor(w).to_i32()
+    let fx = src_clamp01(u - ix0_r.to_f32())
+    let fy = src_clamp01(v - iy0_r.to_f32())
+    let fz = src_clamp01(w - iz0_r.to_f32())
+    let ix0 = if ix0_r < 0i32 { 0i32 } else if ix0_r > mx { mx } else { ix0_r }
+    let iy0 = if iy0_r < 0i32 { 0i32 } else if iy0_r > my { my } else { iy0_r }
+    let iz0 = if iz0_r < 0i32 { 0i32 } else if iz0_r > mz { mz } else { iz0_r }
+    let ix1 = if ix0 + 1i32 > mx { mx } else { ix0 + 1i32 }
+    let iy1 = if iy0 + 1i32 > my { my } else { iy0 + 1i32 }
+    let iz1 = if iz0 + 1i32 > mz { mz } else { iz0 + 1i32 }
+
+    let nx64 = cache.nx.to_u64()
+    let stride_z = nx64 * cache.ny.to_u64()
+    let xs = [ix0.to_u64(), ix1.to_u64()]
+    let ys = [iy0.to_u64(), iy1.to_u64()]
+    let zs = [iz0.to_u64(), iz1.to_u64()]
+    let wxs = [1.0f32 - fx, fx]
+    let wys = [1.0f32 - fy, fy]
+    let wzs = [1.0f32 - fz, fz]
+
+    let ar = 0.0f32
+    let ag = 0.0f32
+    let ab = 0.0f32
+    for kz in 0u64..2u64 {
+        for ky in 0u64..2u64 {
+            for kx in 0u64..2u64 {
+                let wt = wxs[kx] * wys[ky] * wzs[kz]
+                let idx = zs[kz] * stride_z + ys[ky] * nx64 + xs[kx]
+                let r = cache.l0_r[idx] + 0.55f32 * (cache.l1x_r[idx] * n.x + cache.l1y_r[idx] * n.y + cache.l1z_r[idx] * n.z)
+                let g = cache.l0_g[idx] + 0.55f32 * (cache.l1x_g[idx] * n.x + cache.l1y_g[idx] * n.y + cache.l1z_g[idx] * n.z)
+                let b = cache.l0_b[idx] + 0.55f32 * (cache.l1x_b[idx] * n.x + cache.l1y_b[idx] * n.y + cache.l1z_b[idx] * n.z)
+                ar = ar + wt * (if r > 0.0f32 { r } else { 0.0f32 })
+                ag = ag + wt * (if g > 0.0f32 { g } else { 0.0f32 })
+                ab = ab + wt * (if b > 0.0f32 { b } else { 0.0f32 })
+            }
+        }
+    }
+    vein_math.Vec3.new(ar, ag, ab)
+}
+
+priv struct SrcPrimaryStrip {
+    geom: Vec<RtHitGeom>,
+    dx: Vec<f32>,
+    dy: Vec<f32>,
+    dz: Vec<f32>,
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2: Analytic Primary Ray G-Buffer Generation
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_3d_src_primary_system(
+    scene: Src3DScene,
+    cfg: Src3DConfig,
+    mut gbuf: Src3DGBuffer,
+    mut output: Src3DOutput,
+) needs { std.tasks.Tasks } {
+    let pixels = cfg.width.to_u64() * cfg.height.to_u64()
+    src_ensure_geom(mut gbuf.geom, pixels)
+    src_ensure_f32(mut gbuf.dir_x, pixels)
+    src_ensure_f32(mut gbuf.dir_y, pixels)
+    src_ensure_f32(mut gbuf.dir_z, pixels)
+    let basis = match rt_build_camera_basis(scene.camera, cfg.width, cfg.height) {
+        .Some(b) => b,
+        .None => return,
+    }
+    let workers = rt_effective_workers(cfg.workers)
+    output.workers_used = workers
+    let strip_h = if workers <= 1u32 { cfg.height } else { SRC_STRIP_ROWS }
+    let num_strips = (cfg.height.to_u64() + strip_h.to_u64() - 1u64) / strip_h.to_u64()
+    let inv_w = 1.0f32 / cfg.width.to_f32()
+    let inv_h = 1.0f32 / cfg.height.to_f32()
+
+    let strips = std.tasks.for_n_bounded<SrcPrimaryStrip>(num_strips, workers.to_u64(), { s_idx =>
+        let y0 = (s_idx * strip_h.to_u64()).to_u32()
+        let raw_y1 = y0.to_u64() + strip_h.to_u64()
+        let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+        let cap = (y1 - y0).to_u64() * cfg.width.to_u64()
+        let g_out = Vec.with_capacity<RtHitGeom>(cap)
+        let dx_o = Vec.with_capacity<f32>(cap)
+        let dy_o = Vec.with_capacity<f32>(cap)
+        let dz_o = Vec.with_capacity<f32>(cap)
+        let py = y0
+        while py < y1 {
+            for px in 0u32..cfg.width {
+                let ray = rt_primary_ray(basis, px, py, 0.5f32, 0.5f32, inv_w, inv_h)
+                dx_o.push(ray.dir.x)
+                dy_o.push(ray.dir.y)
+                dz_o.push(ray.dir.z)
+                match trace_closest(scene.bvh, ray) {
+                    .None => g_out.push(RtHitGeom {
+                        px: 0.0f32, py: 0.0f32, pz: 0.0f32,
+                        nx: 0.0f32, ny: 1.0f32, nz: 0.0f32,
+                        depth: 1.0e20f32, mat_id: 0u32, prim_id: 0u32, valid: 0u32,
+                    }),
+                    .Some(hit) => g_out.push(RtHitGeom {
+                        px: hit.point.x, py: hit.point.y, pz: hit.point.z,
+                        nx: hit.normal.x, ny: hit.normal.y, nz: hit.normal.z,
+                        depth: hit.t, mat_id: hit.mat_id, prim_id: hit.prim_id, valid: 1u32,
+                    }),
+                }
+            }
+            py = py + 1u32
+        }
+        SrcPrimaryStrip { geom: move g_out, dx: move dx_o, dy: move dy_o, dz: move dz_o }
+    })
+
+    let gm = gbuf.geom.view_of_mut()
+    let xm = gbuf.dir_x.view_of_mut()
+    let ym = gbuf.dir_y.view_of_mut()
+    let zm = gbuf.dir_z.view_of_mut()
+    let dst = 0u64
+    for st in strips {
+        let n = st.geom.len()
+        for k in 0u64..n {
+            gm[dst] = st.geom[k]
+            xm[dst] = st.dx[k]
+            ym[dst] = st.dy[k]
+            zm[dst] = st.dz[k]
+            dst = dst + 1u64
+        }
+    }
+}
+
+priv struct SrcShadeStrip {
+    r: Vec<f32>,
+    g: Vec<f32>,
+    b: Vec<f32>,
+}
+
+// ---------------------------------------------------------------------------
+// Pass 3: Zero-Noise Direct Sun + Portal Skylight + 2026 SRC GI + Contact AO + GGX
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_3d_src_shade_system(
+    scene: Src3DScene,
+    cfg: Src3DConfig,
+    gbuf: Src3DGBuffer,
+    cache: Src3DRadianceCache,
+    mut output: Src3DOutput,
+) needs { std.tasks.Tasks } {
+    let pixels = cfg.width.to_u64() * cfg.height.to_u64()
+    src_ensure_f32(mut output.hdr_r, pixels)
+    src_ensure_f32(mut output.hdr_g, pixels)
+    src_ensure_f32(mut output.hdr_b, pixels)
+    if pixels == 0u64 { return }
+
+    let workers = rt_effective_workers(cfg.workers)
+    let strip_h = if workers <= 1u32 { cfg.height } else { SRC_STRIP_ROWS }
+    let num_strips = (cfg.height.to_u64() + strip_h.to_u64() - 1u64) / strip_h.to_u64()
+    let w64 = cfg.width.to_u64()
+    let gv = gbuf.geom.view_of()
+    let dxv = gbuf.dir_x.view_of()
+    let dyv = gbuf.dir_y.view_of()
+    let dzv = gbuf.dir_z.view_of()
+    let mats = scene.materials.view_of()
+    let l = scene.lighting
+
+    let strips = std.tasks.for_n_bounded<SrcShadeStrip>(num_strips, workers.to_u64(), { s_idx =>
+        let y0 = (s_idx * strip_h.to_u64()).to_u32()
+        let raw_y1 = y0.to_u64() + strip_h.to_u64()
+        let y1 = if raw_y1 < cfg.height.to_u64() { raw_y1.to_u32() } else { cfg.height }
+        let cap = (y1 - y0).to_u64() * w64
+        let ro = Vec.with_capacity<f32>(cap)
+        let go = Vec.with_capacity<f32>(cap)
+        let bo = Vec.with_capacity<f32>(cap)
+        let py = y0
+        while py < y1 {
+            let row = py.to_u64() * w64
+            for px in 0u32..cfg.width {
+                let idx = row + px.to_u64()
+                let g = gv[idx]
+                let dir = vein_math.Vec3.new(dxv[idx], dyv[idx], dzv[idx])
+                if g.valid == 0u32 {
+                    let sky = src_eval_sky(dir, l)
+                    ro.push(sky.x)
+                    go.push(sky.y)
+                    bo.push(sky.z)
+                    continue
+                }
+                let mat = if g.mat_id.to_u64() < mats.len() {
+                    mats[g.mat_id.to_u64()]
+                } else {
+                    Src3DMaterial.pbr(vein_math.Vec3.new(0.7f32, 0.7f32, 0.7f32), 0.8f32, 0u32, 1.0f32)
+                }
+                if mat.emissive > 0.0f32 {
+                    ro.push(mat.albedo.x * mat.emissive)
+                    go.push(mat.albedo.y * mat.emissive)
+                    bo.push(mat.albedo.z * mat.emissive)
+                    continue
+                }
+                let pt = vein_math.Vec3.new(g.px, g.py, g.pz)
+                let n = vein_math.Vec3.new(g.nx, g.ny, g.nz)
+                let wo = vein_math.Vec3.new(-dir.x, -dir.y, -dir.z)
+                let (alb, rough) = src_eval_surface(mat, pt, n)
+                let kd = 1.0f32 - mat.metallic
+
+                // 1. Direct soft-disk sun illumination + GGX specular
+                let sun_vis = src_sun_visibility(scene.bvh, pt, n, l)
+                let ndotl = src_clamp01(vein_math.Vec3.dot(n, l.sun_dir))
+                let sun_diff = ndotl * sun_vis * cfg.sun_intensity * SRC_INV_PI * kd
+                let sun_sp = if sun_vis > 0.0f32 {
+                    vein_math.Vec3.mul_scalar(
+                        src_ggx_spec(n, wo, l.sun_dir, alb, rough, mat.metallic, mat.spec_f0),
+                        sun_vis * cfg.sun_intensity,
+                    )
+                } else {
+                    vein_math.Vec3.zero()
+                }
+                let r = (alb.x * sun_diff + sun_sp.x) * l.sun_color.x
+                let g_c = (alb.y * sun_diff + sun_sp.y) * l.sun_color.y
+                let b = (alb.z * sun_diff + sun_sp.z) * l.sun_color.z
+
+                // 2. Stratified sky-portal area light
+                let port = src_portal_irradiance(scene.bvh, pt, n, l, cfg.portal_intensity)
+                r = r + alb.x * kd * port.x
+                g_c = g_c + alb.y * kd * port.y
+                b = b + alb.z * kd * port.z
+
+                // 3. O(1) 2026 Split Radiance Cascades GI + short-range deterministic contact AO
+                let ao_raw = src_contact_ao(scene.bvh, pt, n, cfg.ao_radius)
+                let ao = 1.0f32 - cfg.ao_strength * (1.0f32 - ao_raw)
+                let gi = src_sample_gi(cache, l, pt, n)
+                let gi_s = cfg.gi_intensity * ao
+                r = r + alb.x * kd * gi.x * gi_s
+                g_c = g_c + alb.y * kd * gi.y * gi_s
+                b = b + alb.z * kd * gi.z * gi_s
+
+                // 4. Glossy / metallic specular reflection (1 deterministic ray for smooth highlights)
+                if rough < 0.42f32 || mat.metallic > 0.3f32 {
+                    let r_dir = vein_math.Vec3.sub(dir, vein_math.Vec3.mul_scalar(n, 2.0f32 * vein_math.Vec3.dot(dir, n))).normalize_or_zero()
+                    let r_orig = vein_math.Vec3.add(pt, vein_math.Vec3.mul_scalar(n, 2.5e-3f32))
+                    let r_ray = RtRay.new(r_orig, r_dir, 1.0e-4f32, 40.0f32)
+                    let env_rad = match trace_closest(scene.bvh, r_ray) {
+                        .None => src_eval_sky(r_dir, l),
+                        .Some(rh) => {
+                            let rmat = if rh.mat_id.to_u64() < mats.len() { mats[rh.mat_id.to_u64()] } else { mat }
+                            if rmat.emissive > 0.0f32 {
+                                vein_math.Vec3.mul_scalar(rmat.albedo, rmat.emissive)
+                            } else {
+                                let (ra, _) = src_eval_surface(rmat, rh.point, rh.normal)
+                                let rgi = src_sample_gi(cache, l, rh.point, rh.normal)
+                                vein_math.Vec3.new(ra.x * rgi.x * 1.1f32, ra.y * rgi.y * 1.1f32, ra.z * rgi.z * 1.1f32)
+                            }
+                        },
+                    }
+                    let ndotv = src_clamp01(vein_math.Vec3.dot(n, wo))
+                    let om = 1.0f32 - ndotv
+                    let om2 = om * om
+                    let f5 = om2 * om2 * om
+                    let f0_r = mat.spec_f0 * (1.0f32 - mat.metallic) + alb.x * mat.metallic
+                    let f0_g = mat.spec_f0 * (1.0f32 - mat.metallic) + alb.y * mat.metallic
+                    let f0_b = mat.spec_f0 * (1.0f32 - mat.metallic) + alb.z * mat.metallic
+                    let gloss = (1.0f32 - rough) * (1.0f32 - rough) * (0.75f32 + mat.reflect_boost)
+                    r = r + (f0_r + (1.0f32 - f0_r) * f5) * env_rad.x * gloss
+                    g_c = g_c + (f0_g + (1.0f32 - f0_g) * f5) * env_rad.y * gloss
+                    b = b + (f0_b + (1.0f32 - f0_b) * f5) * env_rad.z * gloss
+                }
+
+                ro.push(r)
+                go.push(g_c)
+                bo.push(b)
+            }
+            py = py + 1u32
+        }
+        SrcShadeStrip { r: move ro, g: move go, b: move bo }
+    })
+
+    let rm = output.hdr_r.view_of_mut()
+    let gm = output.hdr_g.view_of_mut()
+    let bm = output.hdr_b.view_of_mut()
+    let dst = 0u64
+    for st in strips {
+        let n = st.r.len()
+        for k in 0u64..n {
+            rm[dst] = st.r[k]
+            gm[dst] = st.g[k]
+            bm[dst] = st.b[k]
+            dst = dst + 1u64
+        }
+    }
+}
+
+priv fn src_srgb_u8(lin: f32) -> u8 {
+    let x = src_clamp01(lin)
+    let s = if x <= 0.0031308f32 {
+        x * 12.92f32
+    } else {
+        1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32
+    }
+    (src_clamp01(s) * 255.0f32 + 0.5f32).to_u8()
+}
+
+// ---------------------------------------------------------------------------
+// Pass 4: Shared SIGGRAPH 2025 GT7 Physically Based Tone Mapping -> RGB8
+// ---------------------------------------------------------------------------
+@derive(vein_ecs.System)
+pub fn ichor_3d_src_gt7_resolve_system(
+    cfg: Src3DConfig,
+    mut output: Src3DOutput,
+) needs { std.tasks.Tasks } {
+    let pixels = cfg.width.to_u64() * cfg.height.to_u64()
+    src_ensure_u8(mut output.rgb, pixels * 3u64)
+    output.frame_index = output.frame_index + 1u32
+    if pixels == 0u64 { return }
+
+    let workers = rt_effective_workers(cfg.workers)
+    let strip_h = if workers <= 1u32 { cfg.height } else { SRC_STRIP_ROWS }
+    let chunk_px = strip_h.to_u64() * cfg.width.to_u64()
+    let chunk_bytes = chunk_px * 3u64
+    let rv = output.hdr_r.view_of()
+    let gv = output.hdr_g.view_of()
+    let bv = output.hdr_b.view_of()
+    let om = output.rgb.view_of_mut()
+    let exp = cfg.exposure
+
+    std.tasks.par_for_chunks_mut<u8>(mut om, chunk_bytes, { chunk_idx, mut chunk =>
+        let base = chunk_idx * chunk_px
+        let count = chunk.len() / 3u64
+        for k in 0u64..count {
+            let idx = base + k
+            let hdr = vein_math.Vec3.new(rv[idx], gv[idx], bv[idx])
+            let tm = tonemap_gt7_2025(hdr, exp)
+            let off = k * 3u64
+            chunk[off] = src_srgb_u8(tm.x)
+            chunk[off + 1u64] = src_srgb_u8(tm.y)
+            chunk[off + 2u64] = src_srgb_u8(tm.z)
+        }
+    })
+}

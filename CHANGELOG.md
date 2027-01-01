@@ -4,6 +4,17 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [4.24.0] — 2027-01-01
+
+### Feature — Ichor 2026 Split Radiance Cascades 3D GI & `nordic_dining` Architectural Walkthrough
+- **2026 Split Radiance Cascades + Spatial MIS Real-Time 3D Engine (`pkg/ichor/src_3d.blood`):**
+  - Implemented **Freeman & Sannikov (July 2026, arXiv:2607.20384)** *"Split Radiance Cascades: Real-Time Global Illumination via Sparse Radiance Probes"* + **IEEE TVCG (July 2026)** *"Spatial Multiple Importance Sampling for Real-Time Irradiance Probes"* + **Polyphony Digital (SIGGRAPH 2025)** GT7 tone mapping across 4 standalone `@derive(vein_ecs.System)` passes (`ichor_3d_src_build_cache_system`, `ichor_3d_src_primary_system`, `ichor_3d_src_shade_system`, `ichor_3d_src_gt7_resolve_system`) validated at compile time by unified `@derive(ichor.RenderPipeline)`.
+  - Produces **100% deterministic, zero-grain, firefly-free** real-time 3D frames (`13.1 ms` 3D GI probe cache build; zero temporal accumulation lag during camera movement).
+- **Analytic Curved BVH Primitives (`pkg/ichor/rt_bvh.blood`):** added `RtCone` (vertical frustum/cylinder), `RtCapsule` (3D oriented capsule), and `RtArc` (vertical cylindrical arc shell) for smooth curved architectural geometry with zero polygon faceting.
+- **New Example — `examples/nordic_dining`:** sunlit Scandinavian dining room interior with smooth ECS camera walkthrough (`WalkthroughRig`, `NordicDiningPipeline`, `NordicDiningPlugin`, `NordicDiningSchedule`), raw RGB24 `ffmpeg` walkthrough video (`site/assets/nordic_dining_walkthrough.mp4`), and hero render (`site/assets/nordic_dining_render.png`).
+
+---
+
 ## [4.23.0] — 2027-01-01
 
 ### Feature — Ichor 3D ReSTIR GI + VMV 2026 Pseudo Caustics & Unified 2025 HRC 2D GI

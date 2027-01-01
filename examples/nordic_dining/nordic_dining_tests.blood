@@ -1,0 +1,39 @@
+namespace nordic_dining
+
+test "nordic_dining compile-time RenderPipeline and Schedule validate and render walkthrough frames" {
+    assert NordicDiningPipeline.pass_count() == 5u64
+    assert NordicDiningSchedule.system_count() == 6u64
+    let plan = NordicDiningPipeline.pipeline_plan()
+    assert plan.contains("walkthrough_camera_system")
+    assert plan.contains("ichor_3d_src_build_cache_system")
+    assert plan.contains("ichor_3d_src_primary_system")
+    assert plan.contains("ichor_3d_src_shade_system")
+    assert plan.contains("ichor_3d_src_gt7_resolve_system")
+
+    provide { std.tasks.Tasks.Deterministic } {
+        let scene = build_dining_room_scene(12u32, 8u32)
+        let cfg = ichor.Src3DConfig {
+            probe_nx: 2u32,
+            probe_ny: 2u32,
+            probe_nz: 2u32,
+            probe_rays: 16u32,
+            workers: 1u32,
+            ..ichor.Src3DConfig.default_for(12u32, 8u32)
+        }
+        let cache = ichor.Src3DRadianceCache.new()
+        let gbuf = ichor.Src3DGBuffer.new()
+        let out = ichor.Src3DOutput.new()
+        let rig = WalkthroughRig { frame_idx: 0u64, total_frames: 2u64, stream: false }
+
+        ichor.ichor_3d_src_build_cache_system(scene, cfg, mut cache)
+        walkthrough_camera_system(cfg, mut rig, mut scene)
+        ichor.ichor_3d_src_primary_system(scene, cfg, mut gbuf, mut out)
+        ichor.ichor_3d_src_shade_system(scene, cfg, gbuf, cache, mut out)
+        ichor.ichor_3d_src_gt7_resolve_system(cfg, mut out)
+
+        assert cache.built
+        assert rig.frame_idx == 1u64
+        assert out.frame_index == 1u32
+        assert out.rgb.len() == 12u64 * 8u64 * 3u64
+    }
+}
