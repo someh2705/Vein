@@ -1,0 +1,46 @@
+namespace vein_app
+
+@derive(Copy, Show, vein_ecs.Resource)
+priv struct GameTestCounter {
+    syncs: u64,
+}
+
+@derive(vein_ecs.System)
+priv fn game_test_sync(physics_2d: osteon.Physics2DState, mut counter: GameTestCounter) {
+    counter.syncs = physics_2d.ticks
+}
+
+@derive(Game)
+priv struct GameTest2D {
+    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
+    update: game_test_sync.System,
+}
+
+test "vein_app.Game synthesizes World for Physics2D + Render2D plugins and runs stages" {
+    assert GameTest2D.system_count() == 3u64
+    let plan = GameTest2D.plan()
+    assert plan.contains("World:[")
+    assert plan.contains("physics_2d")
+    assert plan.contains("render_2d")
+    assert plan.contains("counter")
+
+    let pw = osteon.PhysicsWorld2DRot.new()
+    let pcfg = osteon.RotStepConfig2D.default_config()
+    let scene = ichor.Ichor2DScene.with_disk_capacity(16u64)
+    let rcfg = ichor.Ichor2DConfig.default_for(32u32, 32u32, 10.0f32)
+
+    let world = GameTest2D.World {
+        physics_2d: osteon.Physics2DState.new(move pw, pcfg, 1.0f32 / 60.0f32),
+        render_2d: ichor.Render2DState.new(move scene, rcfg, true),
+        counter: GameTestCounter { syncs: 0u64 },
+    }
+
+    world = GameTest2D.step_fixed(move world)
+    assert world.physics_2d.ticks == 1u64
+
+    provide { std.tasks.Tasks.Deterministic } {
+        world = GameTest2D.step_update(move world)
+    }
+    assert world.counter.syncs == 1u64
+    assert world.render_2d.frames_rendered == 1u64
+}

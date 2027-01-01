@@ -1,16 +1,14 @@
 namespace coin_cascade
 
-test "coin_cascade compile-time schedule validates and simulates spinning coins with tight pin joints" {
-    assert CoinCascadeSchedule.system_count() == 8u64
-    assert CoinCascadeRenderPipeline.pass_count() == 5u64
-    let plan = CoinCascadeSchedule.plan()
+test "coin_cascade compile-time Game synthesizes World and simulates spinning coins with tight pin joints" {
+    assert CoinCascadeGame.system_count() == 5u64
+    let plan = CoinCascadeGame.plan()
+    assert plan.contains("World:[")
     assert plan.contains("coin_dispenser_system")
     assert plan.contains("gear_motor_system")
-    assert plan.contains("physics_2d_system")
-    assert plan.contains("ichor_2d_sdf_raster_system")
-    assert plan.contains("ichor_2d_hrc_gi_system")
-    assert plan.contains("ichor_2d_gt7_resolve_system")
-    assert CoinCascadePlugin.plugin_name().contains("CoinCascadePlugin")
+    assert plan.contains("osteon_step_physics_2d_system")
+    assert plan.contains("sync_2d_scene_system")
+    assert plan.contains("ichor_render_2d_system")
 
     provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
         let spec = CascadeSpec {

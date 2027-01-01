@@ -128,6 +128,7 @@ pub fn derive_rt_pipeline(s: std.meta.Schema) -> std.meta.DerivePlan {
         let reads = ""
         let writes = ""
         for sf in pfields {
+            if sf.name == "_args" { continue }
             let wrapper = rp_named_def(s, sf.ty)
             let is_cap = false
             for ci in 0u64..4u64 {

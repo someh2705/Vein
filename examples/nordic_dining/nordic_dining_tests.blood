@@ -1,14 +1,12 @@
 namespace nordic_dining
 
-test "nordic_dining compile-time RenderPipeline and Schedule validate and render walkthrough frames" {
-    assert NordicDiningPipeline.pass_count() == 5u64
-    assert NordicDiningSchedule.system_count() == 6u64
-    let plan = NordicDiningPipeline.pipeline_plan()
+test "nordic_dining compile-time Game synthesizes World and renders walkthrough frames" {
+    assert NordicDiningGame.system_count() == 3u64
+    let plan = NordicDiningGame.plan()
+    assert plan.contains("World:[")
     assert plan.contains("walkthrough_camera_system")
-    assert plan.contains("ichor_3d_src_build_cache_system")
-    assert plan.contains("ichor_3d_src_primary_system")
-    assert plan.contains("ichor_3d_src_shade_system")
-    assert plan.contains("ichor_3d_src_gt7_resolve_system")
+    assert plan.contains("ichor_render_3d_init_system")
+    assert plan.contains("ichor_render_3d_system")
 
     provide { std.tasks.Tasks.Deterministic } {
         let scene = build_dining_room_scene(12u32, 8u32)
@@ -20,20 +18,17 @@ test "nordic_dining compile-time RenderPipeline and Schedule validate and render
             workers: 1u32,
             ..ichor.Src3DConfig.default_for(12u32, 8u32)
         }
-        let cache = ichor.Src3DRadianceCache.new()
-        let gbuf = ichor.Src3DGBuffer.new()
-        let out = ichor.Src3DOutput.new()
-        let rig = WalkthroughRig { frame_idx: 0u64, total_frames: 2u64, stream: false }
+        let world = NordicDiningGame.World {
+            rig: WalkthroughRig { frame_idx: 0u64, total_frames: 2u64, stream: false },
+            render_3d: ichor.Render3DState.new(move scene, cfg),
+        }
 
-        ichor.ichor_3d_src_build_cache_system(scene, cfg, mut cache)
-        walkthrough_camera_system(cfg, mut rig, mut scene)
-        ichor.ichor_3d_src_primary_system(scene, cfg, mut gbuf, mut out)
-        ichor.ichor_3d_src_shade_system(scene, cfg, gbuf, cache, mut out)
-        ichor.ichor_3d_src_gt7_resolve_system(cfg, mut out)
+        world = NordicDiningGame.step_startup(move world)
+        world = NordicDiningGame.step_update(move world)
 
-        assert cache.built
-        assert rig.frame_idx == 1u64
-        assert out.frame_index == 1u32
-        assert out.rgb.len() == 12u64 * 8u64 * 3u64
+        assert world.render_3d.cache.built
+        assert world.rig.frame_idx == 1u64
+        assert world.render_3d.output.frame_index == 1u32
+        assert world.render_3d.output.rgb.len() == 12u64 * 8u64 * 3u64
     }
 }

@@ -20,19 +20,14 @@ See also: [Home](../README.md) · [Live Showcase](https://someh2705.github.io/Ve
 
 ## Example Structure
 
-A Vein game separates pure simulation logic from platform output, keeping scenes easy to test and reuse.
+A Vein game declares only its update steps and engine plugins — Vein automatically manages memory layout, registers systems, and compiles the update loop.
 
 ```blood
-@derive(vein_app.Plugin)
-pub struct MyGamePlugin {
-    fixed_update: (move_player_system.System, physics_step_system.System),
-    post_update: render_scene_system.System,
-}
-
-@derive(vein_app.Schedule)
-pub struct MyGameSchedule {
-    world: MyGameWorld,
-    plugins: MyGamePlugin,
+@derive(vein_app.Game)
+pub struct MyGame {
+    fixed_update: move_player_system.System,
+    update: sync_scene_system.System,
+    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
 }
 ```
 

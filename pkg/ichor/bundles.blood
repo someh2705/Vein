@@ -1,0 +1,139 @@
+namespace ichor
+
+// ---------------------------------------------------------------------------
+// Engine-managed Ichor rendering plugins (`ichor.Render2D`, `ichor.Render3D`,
+// `ichor.PathTrace3D`).
+//
+// Encapsulate all multi-pass intermediate buffers (2D SDF + HRC GI, 3D SRC
+// radiance cache + G-buffer, 3D ReSTIR-CGNS hit/reservoir buffers) behind
+// 1-line plugins for `@derive(vein_app.Game)` — zero RenderPipeline boilerplate
+// in application code.
+// ---------------------------------------------------------------------------
+
+/// Engine-managed 2D SDF + Holographic Radiance Cascades GI + GT7 renderer state.
+@derive(vein_ecs.Resource)
+pub struct Render2DState {
+    pub scene: Ichor2DScene,
+    pub cfg: Ichor2DConfig,
+    pub sdf: Ichor2DSdfBuffer,
+    pub hrc: Ichor2DHrcBuffer,
+    pub output: Ichor2DOutput,
+    pub enabled: bool,
+    pub frames_rendered: u64,
+}
+
+/// Allocates all internal 2D rendering buffers for `cfg` and `scene`.
+pub fn Render2DState.new(move scene: Ichor2DScene, cfg: Ichor2DConfig, enabled: bool) -> Render2DState {
+    Render2DState {
+        scene,
+        cfg,
+        sdf: Ichor2DSdfBuffer.new(),
+        hrc: Ichor2DHrcBuffer.new(),
+        output: Ichor2DOutput.new(),
+        enabled,
+        frames_rendered: 0u64,
+    }
+}
+
+/// Runs the full 3-pass 2D Ichor pipeline (SDF raster -> HRC GI -> GT7 resolve).
+@derive(vein_ecs.System)
+pub fn ichor_render_2d_system(mut render_2d: Render2DState) needs { std.tasks.Tasks } {
+    if !render_2d.enabled { return }
+    ichor_2d_sdf_raster_system(render_2d.scene, render_2d.cfg, mut render_2d.sdf, mut render_2d.output)
+    ichor_2d_hrc_gi_system(render_2d.cfg, render_2d.sdf, mut render_2d.hrc)
+    ichor_2d_gt7_resolve_system(render_2d.cfg, render_2d.sdf, render_2d.hrc, mut render_2d.output)
+    render_2d.frames_rendered = render_2d.frames_rendered + 1u64
+}
+
+/// 1-line 2D rendering plugin for `@derive(vein_app.Game)`.
+pub struct Render2DPlugin {
+    post_update: ichor_render_2d_system.System,
+}
+
+/// Engine-managed real-time 3D Surface Radiance Cache + GT7 renderer state.
+@derive(vein_ecs.Resource)
+pub struct Render3DState {
+    pub scene: Src3DScene,
+    pub cfg: Src3DConfig,
+    pub cache: Src3DRadianceCache,
+    pub gbuf: Src3DGBuffer,
+    pub output: Src3DOutput,
+    pub frames_rendered: u64,
+}
+
+/// Allocates all internal 3D SRC rendering buffers for `cfg` and `scene`.
+pub fn Render3DState.new(move scene: Src3DScene, cfg: Src3DConfig) -> Render3DState {
+    Render3DState {
+        scene,
+        cfg,
+        cache: Src3DRadianceCache.new(),
+        gbuf: Src3DGBuffer.new(),
+        output: Src3DOutput.new(),
+        frames_rendered: 0u64,
+    }
+}
+
+/// Startup pass: precomputes the 3D Surface Radiance Cache for the static scene.
+@derive(vein_ecs.System)
+pub fn ichor_render_3d_init_system(mut render_3d: Render3DState) needs { std.tasks.Tasks } {
+    ichor_3d_src_build_cache_system(render_3d.scene, render_3d.cfg, mut render_3d.cache)
+}
+
+/// Per-frame pass: primary G-buffer -> SRC shading -> GT7 tone-map resolve.
+@derive(vein_ecs.System)
+pub fn ichor_render_3d_system(mut render_3d: Render3DState) needs { std.tasks.Tasks } {
+    ichor_3d_src_primary_system(render_3d.scene, render_3d.cfg, mut render_3d.gbuf, mut render_3d.output)
+    ichor_3d_src_shade_system(render_3d.scene, render_3d.cfg, render_3d.gbuf, render_3d.cache, mut render_3d.output)
+    ichor_3d_src_gt7_resolve_system(render_3d.cfg, mut render_3d.output)
+    render_3d.frames_rendered = render_3d.frames_rendered + 1u64
+}
+
+/// 1-line real-time 3D SRC rendering plugin for `@derive(vein_app.Game)`.
+pub struct Render3DPlugin {
+    startup: ichor_render_3d_init_system.System,
+    update: ichor_render_3d_system.System,
+}
+
+/// Engine-managed 3D ReSTIR-CGNS path-tracing renderer state.
+@derive(vein_ecs.Resource)
+pub struct PathTrace3DState {
+    pub scene: CompiledRtScene,
+    pub cfg: RtRestirConfig,
+    pub hits: RtHitBuffer,
+    pub reservoirs: RtReservoirBuffer,
+    pub output: RtFrameOutput,
+    pub frames_rendered: u64,
+}
+
+/// Allocates all internal 3D ReSTIR-CGNS buffers for `cfg` and `scene`.
+pub fn PathTrace3DState.new(
+    move scene: CompiledRtScene,
+    cfg: RtRestirConfig,
+    sky_horizon: vein_math.Vec3,
+    sky_zenith: vein_math.Vec3,
+) -> PathTrace3DState {
+    PathTrace3DState {
+        scene,
+        cfg,
+        hits: RtHitBuffer.new(sky_horizon, sky_zenith),
+        reservoirs: RtReservoirBuffer.new(),
+        output: RtFrameOutput.new(),
+        frames_rendered: 0u64,
+    }
+}
+
+/// Runs the full 5-pass ReSTIR-CGNS + À-Trous + GT7 path-tracing pipeline.
+@derive(vein_ecs.System)
+pub fn ichor_pathtrace_3d_system(mut pathtrace_3d: PathTrace3DState) needs { std.tasks.Tasks } {
+    rt_primary_and_specular_system(pathtrace_3d.scene, pathtrace_3d.cfg, mut pathtrace_3d.hits, mut pathtrace_3d.output)
+    rt_restir_initial_ris_system(pathtrace_3d.scene, pathtrace_3d.cfg, pathtrace_3d.hits, mut pathtrace_3d.reservoirs, mut pathtrace_3d.output)
+    rt_restir_temporal_system(pathtrace_3d.cfg, pathtrace_3d.hits, mut pathtrace_3d.reservoirs, pathtrace_3d.output)
+    rt_restir_spatial_cgns_system(pathtrace_3d.scene, pathtrace_3d.cfg, pathtrace_3d.hits, mut pathtrace_3d.reservoirs, mut pathtrace_3d.output)
+    rt_gt7_resolve_system(pathtrace_3d.cfg, pathtrace_3d.hits, pathtrace_3d.reservoirs, mut pathtrace_3d.output)
+    pathtrace_3d.frames_rendered = pathtrace_3d.frames_rendered + 1u64
+}
+
+/// 1-line 3D ReSTIR-CGNS path-tracing plugin for `@derive(vein_app.Game)`.
+pub struct PathTrace3DPlugin {
+    update: ichor_pathtrace_3d_system.System,
+}

@@ -20,46 +20,20 @@ pub struct Dispenser {
     pub rate_per_tick: u64,
 }
 
-@derive(Copy, Show, vein_ecs.Resource)
-pub struct CascadeTimings {
-    pub physics_ns: u64,
-    pub render_ns: u64,
-}
-
-/// World owning all Coin Cascade SoA component tables and unified Ichor 2D ECS resources.
-pub struct CascadeWorld {
-    pub coins: Coin.SoA,
-    pub gears: Gear.SoA,
-    pub disp: Dispenser,
-    pub physics: osteon.PhysicsWorld2DRot,
-    pub avbd_cfg: osteon.AvbdConfig2D,
-    pub avbd_dual: osteon.AvbdJointDualState,
-    pub rng: CascadeRng,
-    pub cfg: osteon.RotStepConfig2D,
-    pub spec: CascadeSpec,
-    pub scene: ichor.Ichor2DScene,
-    pub render_cfg: ichor.Ichor2DConfig,
-    pub sdf: ichor.Ichor2DSdfBuffer,
-    pub hrc: ichor.Ichor2DHrcBuffer,
-    pub output: ichor.Ichor2DOutput,
-    pub stats: osteon.RotStepStats2D,
-    pub timings: CascadeTimings,
-    pub stream: bool,
-}
-
-// Systems declare exact read/write parameters; `@derive(vein_ecs.System)` infers access.
+// Systems declare only the components/resources they touch; `@derive(vein_ecs.System)`
+// infers read/write access and `@derive(vein_app.Game)` synthesizes `CoinCascadeGame.World`.
 @derive(vein_ecs.System)
 pub fn coin_dispenser_system(
     mut coins: Coin.SoA,
     mut disp: Dispenser,
-    mut physics: osteon.PhysicsWorld2DRot,
+    mut physics_2d: osteon.Physics2DState,
     mut rng: CascadeRng,
 ) {
     if disp.spawned >= disp.target_total { return }
     let rem = disp.target_total - disp.spawned
     let batch = if disp.rate_per_tick < rem { disp.rate_per_tick } else { rem }
-    let next = spawn_coin_batch(mut physics, mut rng, batch, disp.spawned)
-    let wd = physics.disks.view_of()
+    let next = spawn_coin_batch(mut physics_2d.world, mut rng, batch, disp.spawned)
+    let wd = physics_2d.world.disks.view_of()
     for i in disp.spawned..next {
         coins.push(Coin { kind: wd.kind[i], radius: wd.radius[i] })
     }
@@ -67,9 +41,9 @@ pub fn coin_dispenser_system(
 }
 
 @derive(vein_ecs.System)
-pub fn gear_motor_system(gears: Gear.SoA, mut physics: osteon.PhysicsWorld2DRot) {
+pub fn gear_motor_system(gears: Gear.SoA, mut physics_2d: osteon.Physics2DState) {
     let gv = gears.view_of()
-    let gm = physics.gears.view_of_mut()
+    let gm = physics_2d.world.gears.view_of_mut()
     for i in 0u64..gears.len() {
         let idx = gv.gear_idx[i]
         if idx < gm.len() { gm[idx].motor_omega = gv.motor_omega[i] }
@@ -77,67 +51,21 @@ pub fn gear_motor_system(gears: Gear.SoA, mut physics: osteon.PhysicsWorld2DRot)
 }
 
 @derive(vein_ecs.System)
-pub fn physics_2d_system(
-    mut physics: osteon.PhysicsWorld2DRot,
-    cfg: osteon.RotStepConfig2D,
-    spec: CascadeSpec,
-    mut stats: osteon.RotStepStats2D,
-    mut timings: CascadeTimings,
-) needs { std.sys.Clock } {
-    let t0 = std.sys.Clock.now()
-    stats = physics.step(spec.dt, cfg)
-    timings.physics_ns = timings.physics_ns + (std.sys.Clock.now() - t0)
-}
-
-@derive(vein_ecs.System)
 pub fn sync_2d_scene_system(
-    physics: osteon.PhysicsWorld2DRot,
-    mut scene: ichor.Ichor2DScene,
+    physics_2d: osteon.Physics2DState,
+    mut render_2d: ichor.Render2DState,
 ) {
-    sync_render_buffers(physics, mut scene)
+    if !render_2d.enabled { return }
+    sync_render_buffers(physics_2d.world, mut render_2d.scene)
 }
 
-@derive(vein_ecs.System)
-pub fn stream_2d_frame_system(
-    stream: bool,
-    output: ichor.Ichor2DOutput,
-) needs { std.sys.Stdio } {
-    if stream {
-        let _ = try { std.sys.Stdio.write_out_or_broken_pipe(output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
-    }
-}
-
-/// Unified compile-time 2D render graph (`@derive(ichor.RenderPipeline)`) — exact same deriver as Ichor 3D!
-@derive(ichor.RenderPipeline)
-pub struct CoinCascadeRenderPipeline {
-    world: CascadeWorld,
-    passes: (
-        sync_2d_scene_system.System,
-        ichor.ichor_2d_sdf_raster_system.System,
-        ichor.ichor_2d_hrc_gi_system.System,
-        ichor.ichor_2d_gt7_resolve_system.System,
-        stream_2d_frame_system.System,
-    ),
-}
-
-/// Reusable compile-time plugin grouping the Coin Cascade simulation and unified Ichor 2D HRC+GT7 renderer.
-@derive(vein_app.Plugin)
-pub struct CoinCascadePlugin {
-    fixed_update: (coin_dispenser_system.System, gear_motor_system.System, physics_2d_system.System),
-    post_update: (
-        sync_2d_scene_system.System,
-        ichor.ichor_2d_sdf_raster_system.System,
-        ichor.ichor_2d_hrc_gi_system.System,
-        ichor.ichor_2d_gt7_resolve_system.System,
-        stream_2d_frame_system.System,
-    ),
-}
-
-/// Compile-time validated schedule binding `CascadeWorld` to `CoinCascadePlugin`.
-@derive(vein_app.Schedule)
-pub struct CoinCascadeSchedule {
-    world: CascadeWorld,
-    plugins: CoinCascadePlugin,
+/// Complete Coin Cascade game: engine synthesizes `CoinCascadeGame.World`,
+/// registers all plugin + user systems, and compiles zero-dispatch stage runners.
+@derive(vein_app.Game)
+pub struct CoinCascadeGame {
+    fixed_update: (coin_dispenser_system.System, gear_motor_system.System),
+    update: sync_2d_scene_system.System,
+    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
 }
 
 @derive(Copy, Eq, Show)
@@ -152,82 +80,69 @@ pub struct CascadeResult {
     pub render_ns: u64,
 }
 
-/// Runs the Coin Cascade simulation via `Runner.headless(...).run_fixed(...)` with unified Ichor 2D HRC+GT7 passes.
+/// Runs the Coin Cascade simulation using the engine-synthesized `CoinCascadeGame` runners.
 pub fn run_cascade_sim(
     spec: CascadeSpec,
     mode: CascadeMode,
 ) -> CascadeResult needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
-    let physics = osteon.PhysicsWorld2DRot.new()
-    build_cascade_machine(mut physics)
+    let pw = osteon.PhysicsWorld2DRot.new()
+    build_cascade_machine(mut pw)
     let gears = Gear.SoA.new()
-    for i in 0u64..physics.gear_count() {
-        gears.push(Gear { gear_idx: i, motor_omega: physics.gears[i].motor_omega })
+    for i in 0u64..pw.gear_count() {
+        gears.push(Gear { gear_idx: i, motor_omega: pw.gears[i].motor_omega })
     }
+    let physics_2d = osteon.Physics2DState.new(move pw, CascadeSpec.physics_config(), spec.dt)
+    physics_2d.use_avbd = true
+    physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 0u64, base_omega: 1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 0.0f32, max_torque: 95.0f32 })
+    physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 1u64, base_omega: 0.0f32, swing_amp: 9.2f32, swing_freq: 5.2f32, phase: 1.1f32, max_torque: 85.0f32 })
+    physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 2u64, base_omega: 0.0f32, swing_amp: 11.0f32, swing_freq: 6.4f32, phase: 2.2f32, max_torque: 75.0f32 })
+    physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 3u64, base_omega: -1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 3.14f32, max_torque: 95.0f32 })
+    physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 4u64, base_omega: 0.0f32, swing_amp: 9.2f32, swing_freq: 5.2f32, phase: 4.24f32, max_torque: 85.0f32 })
+    physics_2d.avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 5u64, base_omega: 0.0f32, swing_amp: 11.0f32, swing_freq: 6.4f32, phase: 5.34f32, max_torque: 75.0f32 })
+
     let render_cfg = ichor.Ichor2DConfig {
         workers: spec.workers,
         show_grid: true,
         ..ichor.Ichor2DConfig.default_for(spec.width, spec.height, spec.world_height)
     }
-    let avbd_dual = osteon.AvbdJointDualState.new()
-    // Vigorous counter-whipping motorized torque on both 3-link articulated arms
-    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 0u64, base_omega: 1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 0.0f32, max_torque: 95.0f32 })
-    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 1u64, base_omega: 0.0f32, swing_amp: 9.2f32, swing_freq: 5.2f32, phase: 1.1f32, max_torque: 85.0f32 })
-    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 2u64, base_omega: 0.0f32, swing_amp: 11.0f32, swing_freq: 6.4f32, phase: 2.2f32, max_torque: 75.0f32 })
-    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 3u64, base_omega: -1.4f32, swing_amp: 7.5f32, swing_freq: 3.8f32, phase: 3.14f32, max_torque: 95.0f32 })
-    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 4u64, base_omega: 0.0f32, swing_amp: 9.2f32, swing_freq: 5.2f32, phase: 4.24f32, max_torque: 85.0f32 })
-    avbd_dual.add_motor(osteon.LinkMotor2D { link_index: 5u64, base_omega: 0.0f32, swing_amp: 11.0f32, swing_freq: 6.4f32, phase: 5.34f32, max_torque: 75.0f32 })
+    let scene = ichor.Ichor2DScene.with_disk_capacity(spec.total_coins)
+    let stream = mode == .StreamVideo
 
-    let world = CascadeWorld {
+    let world = CoinCascadeGame.World {
         coins: Coin.SoA.new(),
-        gears: move gears,
         disp: Dispenser { spawned: 0u64, target_total: spec.total_coins, rate_per_tick: spec.coins_per_tick },
-        physics: move physics,
-        avbd_cfg: osteon.AvbdConfig2D.default_stiff(),
-        avbd_dual: move avbd_dual,
+        physics_2d: move physics_2d,
         rng: CascadeRng { state: spec.seed },
-        cfg: CascadeSpec.physics_config(),
-        spec,
-        scene: ichor.Ichor2DScene.with_disk_capacity(spec.total_coins),
-        render_cfg,
-        sdf: ichor.Ichor2DSdfBuffer.new(),
-        hrc: ichor.Ichor2DHrcBuffer.new(),
-        output: ichor.Ichor2DOutput.new(),
-        stats: osteon.RotStepStats2D {
-            disk_count: 0u64, active_disk_pairs: 0u64, gear_hits: 0u64,
-            capsule_hits: 0u64, segment_hits: 0u64, max_joint_error: 0.0f32, max_speed: 0.0f32,
-        },
-        timings: CascadeTimings { physics_ns: 0u64, render_ns: 0u64 },
-        stream: mode == .StreamVideo,
+        gears: move gears,
+        render_2d: ichor.Render2DState.new(move scene, render_cfg, stream),
     }
 
-    let done = vein_app.Runner.headless(spec.total_ticks, 60u32).run_fixed(
-        move world,
-        { mut w, move _time => {
-            coin_dispenser_system(mut w.coins, mut w.disp, mut w.physics, mut w.rng)
-            gear_motor_system(w.gears, mut w.physics)
-            osteon.osteon_avbd_motor_system(w.avbd_cfg, mut w.avbd_dual, mut w.physics)
-            physics_2d_system(mut w.physics, w.cfg, w.spec, mut w.stats, mut w.timings)
-            osteon.osteon_avbd_joints_system(w.avbd_cfg, mut w.avbd_dual, mut w.physics)
-        } },
-        { mut w, move _time, move frame, mut _ctrl => {
-            if !w.stream && !frame.is_last { return }
-            let t0 = std.sys.Clock.now()
-            sync_2d_scene_system(w.physics, mut w.scene)
-            ichor.ichor_2d_sdf_raster_system(w.scene, w.render_cfg, mut w.sdf, mut w.output)
-            ichor.ichor_2d_hrc_gi_system(w.render_cfg, w.sdf, mut w.hrc)
-            ichor.ichor_2d_gt7_resolve_system(w.render_cfg, w.sdf, w.hrc, mut w.output)
-            w.timings.render_ns = w.timings.render_ns + (std.sys.Clock.now() - t0)
-            stream_2d_frame_system(w.stream, w.output)
-        } },
-    )
+    let physics_ns = 0u64
+    let render_ns = 0u64
+    for tick in 0u64..spec.total_ticks {
+        let t0 = std.sys.Clock.now()
+        world = CoinCascadeGame.step_fixed(move world)
+        physics_ns = physics_ns + (std.sys.Clock.now() - t0)
+
+        let is_last = tick + 1u64 == spec.total_ticks
+        world.render_2d.enabled = stream || is_last
+        if world.render_2d.enabled {
+            let r0 = std.sys.Clock.now()
+            world = CoinCascadeGame.step_update(move world)
+            render_ns = render_ns + (std.sys.Clock.now() - r0)
+            if stream {
+                let _ = try { std.sys.Stdio.write_out_or_broken_pipe(world.render_2d.output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
+            }
+        }
+    }
 
     CascadeResult {
-        coins: move done.coins,
-        world: move done.physics,
-        rgb: move done.output.rgb,
-        stats: done.stats,
-        physics_ns: done.timings.physics_ns,
-        render_ns: done.timings.render_ns,
+        coins: move world.coins,
+        world: move world.physics_2d.world,
+        rgb: move world.render_2d.output.rgb,
+        stats: world.physics_2d.stats,
+        physics_ns,
+        render_ns,
     }
 }
 

@@ -196,6 +196,7 @@ pub fn derive_schedule(s: std.meta.Schema) -> std.meta.DerivePlan {
         let writes = ""
         let caps = ""
         for sf in sfields {
+            if sf.name == "_args" { continue }
             let wrapper = named_def(s, sf.ty)
             let handled = false
             for ci in 0u64..4u64 {

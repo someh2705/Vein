@@ -1,0 +1,123 @@
+namespace osteon
+
+// ---------------------------------------------------------------------------
+// Engine-managed Osteon physics plugins (`osteon.Physics2D`, `osteon.Physics3D`).
+//
+// Encapsulate all internal solver buffers (AVBD dual multipliers, broadphase
+// grids, sub-step accumulators) behind a single 1-line plugin in
+// `@derive(vein_app.Game)` — zero solver-stage boilerplate in application code.
+// ---------------------------------------------------------------------------
+
+/// Engine-managed 2D rigid-body + SIGGRAPH 2025 AVBD solver state.
+@derive(vein_ecs.Resource)
+pub struct Physics2DState {
+    pub world: PhysicsWorld2DRot,
+    pub cfg: RotStepConfig2D,
+    pub avbd_cfg: AvbdConfig2D,
+    pub avbd_dual: AvbdJointDualState,
+    pub dt: f32,
+    pub stats: RotStepStats2D,
+    pub ticks: u64,
+    pub use_avbd: bool,
+}
+
+/// Creates a `Physics2DState` with default AVBD dual state ready for `osteon.Physics2D`.
+pub fn Physics2DState.new(
+    move world: PhysicsWorld2DRot,
+    cfg: RotStepConfig2D,
+    dt: f32,
+) -> Physics2DState {
+    Physics2DState {
+        world,
+        cfg,
+        avbd_cfg: AvbdConfig2D.default_stiff(),
+        avbd_dual: AvbdJointDualState.new(),
+        dt,
+        stats: RotStepStats2D {
+            disk_count: 0u64,
+            active_disk_pairs: 0u64,
+            gear_hits: 0u64,
+            capsule_hits: 0u64,
+            segment_hits: 0u64,
+            max_joint_error: 0.0f32,
+            max_speed: 0.0f32,
+        },
+        ticks: 0u64,
+        use_avbd: false,
+    }
+}
+
+/// Steps the 2D physics world by one fixed tick (including optional AVBD joint/motor passes).
+@derive(vein_ecs.System)
+pub fn osteon_step_physics_2d_system(mut physics_2d: Physics2DState) {
+    if physics_2d.use_avbd {
+        osteon_avbd_motor_system(physics_2d.avbd_cfg, mut physics_2d.avbd_dual, mut physics_2d.world)
+    }
+    physics_2d.stats = physics_2d.world.step(physics_2d.dt, physics_2d.cfg)
+    if physics_2d.use_avbd {
+        osteon_avbd_joints_system(physics_2d.avbd_cfg, mut physics_2d.avbd_dual, mut physics_2d.world)
+    }
+    physics_2d.ticks = physics_2d.ticks + 1u64
+}
+
+/// 1-line 2D physics plugin for `@derive(vein_app.Game)`.
+pub struct Physics2DPlugin {
+    fixed_update: osteon_step_physics_2d_system.System,
+}
+
+/// Engine-managed 3D buoyant/rigid-body solver state.
+@derive(vein_ecs.Resource)
+pub struct Physics3DState {
+    pub world: BuoyancyWorld3D,
+    pub waves: vein_math.OceanWaveField,
+    pub cfg: BuoyancyConfig,
+    pub dt: f32,
+    pub last_stats: BuoyancyStepStats,
+    pub peak_accel_g: f32,
+    pub active_contacts: u64,
+    pub ticks: u64,
+}
+
+/// Creates a `Physics3DState` ready for `osteon.Physics3DPlugin`.
+pub fn Physics3DState.new(
+    move world: BuoyancyWorld3D,
+    move waves: vein_math.OceanWaveField,
+    cfg: BuoyancyConfig,
+    dt: f32,
+) -> Physics3DState {
+    Physics3DState {
+        world,
+        waves,
+        cfg,
+        dt,
+        last_stats: BuoyancyStepStats {
+            body_count: 0u64,
+            substeps: 0u32,
+            active_contacts: 0u64,
+            peak_accel_g: 0.0f32,
+            avg_submerged: 0.0f32,
+            grid_cols: 0u32,
+            grid_rows: 0u32,
+        },
+        peak_accel_g: 0.0f32,
+        active_contacts: 0u64,
+        ticks: 0u64,
+    }
+}
+
+/// Steps the 3D buoyant/rigid-body world by one fixed tick in parallel.
+@derive(vein_ecs.System)
+pub fn osteon_step_physics_3d_system(mut physics_3d: Physics3DState) needs { std.tasks.Tasks } {
+    let st = physics_3d.world.step(physics_3d.waves, physics_3d.dt, physics_3d.cfg)
+    if st.peak_accel_g > physics_3d.peak_accel_g {
+        physics_3d.peak_accel_g = st.peak_accel_g
+    }
+    physics_3d.active_contacts = st.active_contacts
+    physics_3d.last_stats = st
+    physics_3d.ticks = physics_3d.ticks + 1u64
+}
+
+/// 1-line 3D physics plugin for `@derive(vein_app.Game)`.
+pub struct Physics3DPlugin {
+    fixed_update: osteon_step_physics_3d_system.System,
+}

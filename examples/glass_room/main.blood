@@ -188,45 +188,11 @@ pub fn run_glass_room_app(
     }
 }
 
-/// ECS World for the 2025-2026 ReSTIR-CGNS real-time path tracer on the exact same Glass Room scene.
-pub struct GlassRoomRestirWorld {
-    pub scene: ichor.CompiledRtScene,
-    pub cfg: ichor.RtRestirConfig,
-    pub hits: ichor.RtHitBuffer,
-    pub reservoirs: ichor.RtReservoirBuffer,
-    pub output: ichor.RtFrameOutput,
-}
-
-/// Compile-time validated 5-pass 3D render graph (`@derive(ichor.RenderPipeline)`).
-@derive(ichor.RenderPipeline)
-pub struct GlassRoomRestirPipeline {
-    world: GlassRoomRestirWorld,
-    passes: (
-        ichor.rt_primary_and_specular_system.System,
-        ichor.rt_restir_initial_ris_system.System,
-        ichor.rt_restir_temporal_system.System,
-        ichor.rt_restir_spatial_cgns_system.System,
-        ichor.rt_gt7_resolve_system.System,
-    ),
-}
-
-/// Reusable ECS Plugin grouping the 5 ReSTIR-CGNS ray-tracing passes.
-@derive(vein_app.Plugin)
-pub struct GlassRoomRestirPlugin {
-    update: (
-        ichor.rt_primary_and_specular_system.System,
-        ichor.rt_restir_initial_ris_system.System,
-        ichor.rt_restir_temporal_system.System,
-        ichor.rt_restir_spatial_cgns_system.System,
-        ichor.rt_gt7_resolve_system.System,
-    ),
-}
-
-/// Compile-time validated ECS Schedule binding `GlassRoomRestirWorld` to `GlassRoomRestirPlugin`.
-@derive(vein_app.Schedule)
-pub struct GlassRoomRestirSchedule {
-    world: GlassRoomRestirWorld,
-    plugins: GlassRoomRestirPlugin,
+/// Complete Glass Room 3D path-tracing game: engine synthesizes `GlassRoomGame.World`
+/// and runs the full 5-pass ReSTIR-CGNS + À-Trous + GT7 pipeline via `ichor.PathTrace3DPlugin`.
+@derive(vein_app.Game)
+pub struct GlassRoomGame {
+    plugins: ichor.PathTrace3DPlugin,
 }
 
 /// Result of running the 2025-2026 ReSTIR-CGNS real-time path tracer on `glass_room`.
@@ -238,7 +204,7 @@ pub struct GlassRoomRestirResult {
     pub rgb: Vec<u8>,
 }
 
-/// Runs `frames` real-time ReSTIR-CGNS frames on the exact same Glass Room chamber via `Runner.headless`.
+/// Runs `frames` real-time ReSTIR-CGNS frames on the Glass Room chamber using `GlassRoomGame`.
 pub fn run_glass_room_restir(
     width: u32,
     height: u32,
@@ -251,36 +217,27 @@ pub fn run_glass_room_restir(
         firefly_clamp: preset.firefly_clamp,
         ..ichor.RtRestirConfig.default_for(width, height, preset.seed)
     }
-    let world = GlassRoomRestirWorld {
-        scene: move scene,
-        cfg,
-        hits: ichor.RtHitBuffer.new(
+    let world = GlassRoomGame.World {
+        pathtrace_3d: ichor.PathTrace3DState.new(
+            move scene,
+            cfg,
             vein_math.Vec3.new(1.35f32, 0.88f32, 0.56f32),
             vein_math.Vec3.new(0.08f32, 0.22f32, 0.54f32),
         ),
-        reservoirs: ichor.RtReservoirBuffer.new(),
-        output: ichor.RtFrameOutput.new(),
     }
     let total_ns = 0u64
-    let done = vein_app.Runner.headless(frames, 60u32).run_update(
-        move world,
-        { mut w, move _time, move _frame, mut _ctrl => {
-            let t0 = std.sys.Clock.now()
-            ichor.rt_primary_and_specular_system(w.scene, w.cfg, mut w.hits, mut w.output)
-            ichor.rt_restir_initial_ris_system(w.scene, w.cfg, w.hits, mut w.reservoirs, mut w.output)
-            ichor.rt_restir_temporal_system(w.cfg, w.hits, mut w.reservoirs, w.output)
-            ichor.rt_restir_spatial_cgns_system(w.scene, w.cfg, w.hits, mut w.reservoirs, mut w.output)
-            ichor.rt_gt7_resolve_system(w.cfg, w.hits, w.reservoirs, mut w.output)
-            let t1 = std.sys.Clock.now()
-            if t1 >= t0 { total_ns = total_ns + (t1 - t0) }
-        } },
-    )
+    for _fi in 0u64..frames {
+        let t0 = std.sys.Clock.now()
+        world = GlassRoomGame.step_update(move world)
+        let t1 = std.sys.Clock.now()
+        if t1 >= t0 { total_ns = total_ns + (t1 - t0) }
+    }
     GlassRoomRestirResult {
         frames,
         total_ns,
-        total_rays: done.output.total_rays,
-        workers: done.output.workers_used,
-        rgb: move done.output.rgb,
+        total_rays: world.pathtrace_3d.output.total_rays,
+        workers: world.pathtrace_3d.output.workers_used,
+        rgb: move world.pathtrace_3d.output.rgb,
     }
 }
 

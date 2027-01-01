@@ -49,86 +49,58 @@
     {
       label: "Coin Cascade",
       file: "examples/coin_cascade/main.blood",
-      desc: "Declarative components, focused update steps, and automatic schedule checks.",
+      desc: "Engine-managed memory layout, automatic system registration, and 1-line physics and rendering plugins.",
       code: `@derive(Copy, std.SoA, Show, vein_ecs.Component)
 pub struct Coin { pub kind: u32, pub radius: f32 }
 
 @derive(vein_ecs.System)
 pub fn coin_dispenser_system(
     mut coins: Coin.SoA, mut disp: Dispenser,
-    mut physics: osteon.PhysicsWorld2DRot, mut rng: CascadeRng,
+    mut physics_2d: osteon.Physics2DState, mut rng: CascadeRng,
 ) { ... }
 
-@derive(vein_app.Plugin)
-pub struct CoinCascadePlugin {
-    fixed_update: (coin_dispenser_system.System, gear_motor_system.System, physics_2d_system.System),
-    post_update: raster_frame_system.System,
+@derive(vein_app.Game)
+pub struct CoinCascadeGame {
+    fixed_update: (coin_dispenser_system.System, gear_motor_system.System),
+    update: sync_2d_scene_system.System,
+    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
 }
 
-@derive(vein_app.Schedule)
-pub struct CoinCascadeSchedule { world: CascadeWorld, plugins: CoinCascadePlugin }
-
-let done = vein_app.Runner.headless(spec.total_ticks, 60u32).run_fixed(
-    move world,
-    { mut w, move _time => {
-        coin_dispenser_system(mut w.coins, mut w.disp, mut w.physics, mut w.rng)
-        gear_motor_system(w.gears, mut w.physics)
-        physics_2d_system(mut w.physics, w.cfg, w.spec, mut w.stats, mut w.timings)
-    } },
-    { mut w, move _time, move frame, mut _ctrl =>
-        raster_frame_system(w.physics, w.spec, w.stream, frame, mut w.bufs, mut w.timings)
+// Vein synthesizes CoinCascadeGame.World and compiled stage runners:
+world = CoinCascadeGame.step_fixed(move world)
+world = CoinCascadeGame.step_update(move world)`,
     },
-)`,
+    {
+      label: "Nordic Dining",
+      file: "examples/nordic_dining/main.blood",
+      desc: "Drop in the 3D rendering plugin and a camera system — no manual buffers or pipeline wiring.",
+      code: `@derive(vein_ecs.System)
+pub fn walkthrough_camera_system(
+    mut rig: WalkthroughRig,
+    mut render_3d: ichor.Render3DState,
+) { ... }
+
+@derive(vein_app.Game)
+pub struct NordicDiningGame {
+    pre_update: walkthrough_camera_system.System,
+    plugins: ichor.Render3DPlugin,
+}
+
+world = NordicDiningGame.step_startup(move world)
+world = NordicDiningGame.step_update(move world)`,
     },
     {
       label: "Glass Room",
       file: "examples/glass_room/main.blood",
-      desc: "Composing scene setup, lighting, and output into a single reusable plugin.",
-      code: `@derive(vein_app.Plugin)
-pub struct GlassRoomPlugin {
-    startup: build_chamber_system.System,
-    update: render_frame_system.System,
-    post_update: write_ppm_system.System,
+      desc: "Real-time 3D path tracing in three lines with zero manual world or pipeline definitions.",
+      code: `@derive(vein_app.Game)
+pub struct GlassRoomGame {
+    plugins: ichor.PathTrace3DPlugin,
 }
 
-@derive(vein_app.Schedule)
-pub struct GlassRoomSchedule { world: GlassRoomWorld, plugins: GlassRoomPlugin }
-
-let done = vein_app.Runner.once().run_stages(
-    move world,
-    { mut w => build_chamber_system(w.preset, w.dims, mut w.scene) },
-    { mut _w, move _time => {} },
-    { mut w, move _time, move _frame, mut _ctrl =>
-        render_frame_system(w.scene, w.preset, mut w.image, mut w.metrics)
-    },
-    { mut w, move _time, move _frame, mut _ctrl =>
-        write_ppm_system(w.scene, w.image, w.preset, mut w.metrics, w.write_output, w.output_path, mut w.report)
-    },
-)`,
-    },
-    {
-      label: "Ocean Balls",
-      file: "examples/ocean_balls/main.blood",
-      desc: "Connecting ocean wave physics and rendering inside a clean game loop.",
-      code: `@derive(vein_app.Plugin)
-pub struct OceanBallsPlugin {
-    fixed_update: ocean_physics_system.System,
-    post_update: (broadphase_bench_system.System, ocean_render_system.System),
-}
-
-@derive(vein_app.Schedule)
-pub struct OceanSchedule { world: OceanWorld, plugins: OceanBallsPlugin }
-
-let done = vein_app.Runner.headless(spec.sim.ticks.to_u64(), 60u32).run_fixed(
-    move world,
-    { mut w, move _time =>
-        ocean_physics_system(mut w.physics, w.waves, w.cfg, w.sim, mut w.metrics)
-    },
-    { mut w, move _time, move frame, mut _ctrl => {
-        broadphase_bench_system(w.physics, w.sim, frame, mut w.bp_cmp)
-        ocean_render_system(w.physics, w.waves, w.materials, w.render, frame, mut w.image, mut w.metrics)
-    } },
-)`,
+for _fi in 0u64..frames {
+    world = GlassRoomGame.step_update(move world)
+}`,
     },
   ];
 

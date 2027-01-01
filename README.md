@@ -38,7 +38,7 @@ Coins pouring through spinning gears and jointed arms with soft 2D global lighti
 
 ## Clean, Declarative Game Code
 
-Define your data, write focused update steps, and let Vein validate your scene schedule before your game even runs.
+Write your components and update steps, plug in physics and rendering, and let Vein synthesize the world layout and schedule for you automatically.
 
 ```blood
 @derive(Copy, std.SoA, Show, vein_ecs.Component)
@@ -47,17 +47,15 @@ pub struct Coin { pub kind: u32, pub radius: f32 }
 @derive(vein_ecs.System)
 pub fn coin_dispenser_system(
     mut coins: Coin.SoA, mut disp: Dispenser,
-    mut physics: osteon.PhysicsWorld2DRot, mut rng: CascadeRng,
+    mut physics_2d: osteon.Physics2DState, mut rng: CascadeRng,
 ) { ... }
 
-@derive(vein_app.Plugin)
-pub struct CoinCascadePlugin {
-    fixed_update: (coin_dispenser_system.System, gear_motor_system.System, physics_2d_system.System),
-    post_update: raster_frame_system.System,
+@derive(vein_app.Game)
+pub struct CoinCascadeGame {
+    fixed_update: (coin_dispenser_system.System, gear_motor_system.System),
+    update: sync_2d_scene_system.System,
+    plugins: (osteon.Physics2DPlugin, ichor.Render2DPlugin),
 }
-
-@derive(vein_app.Schedule)
-pub struct CoinCascadeSchedule { world: CascadeWorld, plugins: CoinCascadePlugin }
 ```
 
 ## Try It Yourself

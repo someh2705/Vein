@@ -102,6 +102,7 @@ pub fn derive_physics_pipeline(s: std.meta.Schema) -> std.meta.DerivePlan {
         let reads = ""
         let writes = ""
         for sf in sfields {
+            if sf.name == "_args" { continue }
             let wrapper = pp_named_def(s, sf.ty)
             let is_cap = false
             for ci in 0u64..4u64 {

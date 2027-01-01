@@ -32,109 +32,11 @@ pub fn OceanDemoSpec.flagship_with(sim: OceanSimSpec, render: OceanRenderSpec) -
     OceanDemoSpec { sim, render, waves: vein_math.OceanWaveField.sunlit_swell(), materials: build_coastal_palette(), output_ppm_path: OUTPUT_PPM_PATH }
 }
 
-/// Accumulated simulation and rendering metrics owned by `OceanWorld`.
-@derive(Copy, Show, vein_ecs.Resource)
-pub struct OceanMetrics {
-    pub effective_substeps: u32,
-    pub wb_ns: u64,
-    pub contacts_ns: u64,
-    pub active_contacts: u64,
-    pub peak_accel_g: f32,
-    pub bvh_nodes: u64,
-    pub render_ns: u64,
-    pub eff_workers: u32,
-}
-
-/// World owning all ocean simulation bodies, wave field, materials, and metrics.
-pub struct OceanWorld {
-    pub physics: osteon.BuoyancyWorld3D,
-    pub waves: vein_math.OceanWaveField,
-    pub cfg: osteon.BuoyancyConfig,
-    pub sim: OceanSimSpec,
-    pub render: OceanRenderSpec,
-    pub materials: Vec<ichor.RtMaterial>,
-    pub metrics: OceanMetrics,
-    pub bp_cmp: Option<BroadphaseComparison>,
-    pub image: Option<ichor.RtImage>,
-}
-
-// Systems declare exact read/write parameters; `@derive(vein_ecs.System)` infers access.
-@derive(vein_ecs.System)
-pub fn ocean_physics_system(
-    mut physics: osteon.BuoyancyWorld3D,
-    waves: vein_math.OceanWaveField,
-    cfg: osteon.BuoyancyConfig,
-    sim: OceanSimSpec,
-    mut metrics: OceanMetrics,
-) needs { std.sys.Clock, std.tasks.Tasks } {
-    let subs = if cfg.substeps < 1u32 { 1u32 } else { cfg.substeps }
-    if sim.min_radius < 0.15f32 && subs < 2u32 { subs = 2u32 }
-    let h = sim.dt / subs.to_f32()
-    for _ in 0u32..subs {
-        physics.sim_time = physics.sim_time + h
-        let t0 = std.sys.Clock.now()
-        let (ag, _) = physics.step_buoyancy_stage(waves, h, cfg)
-        let t1 = std.sys.Clock.now()
-        if ag > metrics.peak_accel_g { metrics.peak_accel_g = ag }
-        if t1 >= t0 { metrics.wb_ns = metrics.wb_ns + (t1 - t0) }
-        let (ac, _, _) = physics.step_contacts_stage(cfg)
-        let t2 = std.sys.Clock.now()
-        metrics.active_contacts = ac
-        if t2 >= t1 { metrics.contacts_ns = metrics.contacts_ns + (t2 - t1) }
-    }
-    metrics.effective_substeps = subs
-}
-
-@derive(vein_ecs.System)
-pub fn broadphase_bench_system(
-    physics: osteon.BuoyancyWorld3D,
-    sim: OceanSimSpec,
-    frame: vein_app.Frame,
-    mut bp_cmp: Option<BroadphaseComparison>,
-) needs { std.sys.Clock } {
-    if frame.is_last {
-        bp_cmp = .Some(benchmark_broadphase(physics, sim))
-    }
-}
-
-@derive(vein_ecs.System)
-pub fn ocean_render_system(
-    physics: osteon.BuoyancyWorld3D,
-    waves: vein_math.OceanWaveField,
-    materials: Vec<ichor.RtMaterial>,
-    render: OceanRenderSpec,
-    frame: vein_app.Frame,
-    mut image: Option<ichor.RtImage>,
-    mut metrics: OceanMetrics,
-) needs { std.sys.Clock, std.tasks.Tasks } {
-    if !frame.is_last { return }
-    let bvh = build_spheres_bvh(physics)
-    let nodes = bvh.node_count()
-    let cam = build_ocean_camera(render.width, render.height)
-    let rcfg = to_ocean_render_config(render, physics.sim_time)
-    let eff_w = ichor.rt_effective_workers(render.workers)
-    let rgb = Vec.with_capacity<u8>(render.width.to_u64() * render.height.to_u64() * 3u64)
-    let t0 = std.sys.Clock.now()
-    let stats = ichor.render_ocean_rgb24_into(bvh, materials.view_of(), waves, cam, rcfg, render.fast_mode, render.workers, mut rgb)
-    let t1 = std.sys.Clock.now()
-    image = .Some(ichor.RtImage { width: render.width, height: render.height, rgb: move rgb, stats })
-    metrics.bvh_nodes = nodes
-    metrics.render_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
-    metrics.eff_workers = eff_w
-}
-
-/// Reusable compile-time plugin grouping the Ocean Balls systems.
-@derive(vein_app.Plugin)
-pub struct OceanBallsPlugin {
-    fixed_update: ocean_physics_system.System,
-    post_update: (broadphase_bench_system.System, ocean_render_system.System),
-}
-
-/// Compile-time validated schedule binding `OceanWorld` to `OceanBallsPlugin`.
-@derive(vein_app.Schedule)
-pub struct OceanSchedule {
-    world: OceanWorld,
-    plugins: OceanBallsPlugin,
+/// Complete Ocean Balls game: engine synthesizes `OceanBallsGame.World`
+/// and runs the parallel 3D buoyancy & collision solver via `osteon.Physics3DPlugin`.
+@derive(vein_app.Game)
+pub struct OceanBallsGame {
+    plugins: osteon.Physics3DPlugin,
 }
 
 pub struct OceanOutput {
@@ -154,60 +56,66 @@ pub struct OceanOutput {
     pub eff_workers: u32,
 }
 
-/// Runs the Ocean simulation via `Runner.headless(...).run_fixed(...)` (zero match dispatch).
+/// Runs the Ocean simulation using the engine-synthesized `OceanBallsGame` runner.
 pub fn run_ocean_app(
     move spec: OceanDemoSpec,
 ) -> OceanOutput needs { std.sys.Clock, std.tasks.Tasks } {
-    let physics = spawn_ocean_bodies(spec.sim, spec.waves)
+    let pw = spawn_ocean_bodies(spec.sim, spec.waves)
     let cfg = to_buoyancy_config(spec.sim)
-    let eff_substeps = if cfg.substeps < 1u32 { 1u32 } else { cfg.substeps }
-    let world = OceanWorld {
-        physics: move physics,
-        waves: spec.waves,
-        cfg,
-        sim: spec.sim,
-        render: spec.render,
-        materials: move spec.materials,
-        metrics: OceanMetrics {
-            effective_substeps: eff_substeps,
-            wb_ns: 0u64,
-            contacts_ns: 0u64,
-            active_contacts: 0u64,
-            peak_accel_g: 0.0f32,
-            bvh_nodes: 0u64,
-            render_ns: 0u64,
-            eff_workers: 1u32,
-        },
-        bp_cmp: .None,
-        image: .None,
+    let world = OceanBallsGame.World {
+        physics_3d: osteon.Physics3DState.new(move pw, spec.waves.clone(), cfg, spec.sim.dt),
     }
 
-    let done = vein_app.Runner.headless(spec.sim.ticks.to_u64(), 60u32).run_fixed(
-        move world,
-        { mut w, move _time =>
-            ocean_physics_system(mut w.physics, w.waves, w.cfg, w.sim, mut w.metrics)
-        },
-        { mut w, move _time, move frame, mut _ctrl => {
-            broadphase_bench_system(w.physics, w.sim, frame, mut w.bp_cmp)
-            ocean_render_system(w.physics, w.waves, w.materials, w.render, frame, mut w.image, mut w.metrics)
-        } },
+    let sim_ns = 0u64
+    for _tick in 0u32..spec.sim.ticks {
+        let t0 = std.sys.Clock.now()
+        world = OceanBallsGame.step_fixed(move world)
+        let t1 = std.sys.Clock.now()
+        if t1 >= t0 { sim_ns = sim_ns + (t1 - t0) }
+    }
+
+    let bp_cmp: Option<BroadphaseComparison> = .Some(benchmark_broadphase(world.physics_3d.world, spec.sim))
+    let bvh = build_spheres_bvh(world.physics_3d.world)
+    let bvh_nodes = bvh.node_count()
+    let cam = build_ocean_camera(spec.render.width, spec.render.height)
+    let rcfg = to_ocean_render_config(spec.render, world.physics_3d.world.sim_time)
+    let eff_workers = ichor.rt_effective_workers(spec.render.workers)
+    let rgb = Vec.with_capacity<u8>(spec.render.width.to_u64() * spec.render.height.to_u64() * 3u64)
+    let r0 = std.sys.Clock.now()
+    let stats = ichor.render_ocean_rgb24_into(
+        bvh,
+        spec.materials.view_of(),
+        world.physics_3d.waves,
+        cam,
+        rcfg,
+        spec.render.fast_mode,
+        spec.render.workers,
+        mut rgb,
     )
+    let r1 = std.sys.Clock.now()
+    let render_ns = if r1 >= r0 { r1 - r0 } else { 0u64 }
+    let image: Option<ichor.RtImage> = .Some(ichor.RtImage {
+        width: spec.render.width,
+        height: spec.render.height,
+        rgb: move rgb,
+        stats,
+    })
 
     OceanOutput {
-        world: move done.physics,
-        waves: done.waves,
-        sim: done.sim,
-        render: done.render,
-        effective_substeps: done.metrics.effective_substeps,
-        wb_ns: done.metrics.wb_ns,
-        contacts_ns: done.metrics.contacts_ns,
-        active_contacts: done.metrics.active_contacts,
-        peak_accel_g: done.metrics.peak_accel_g,
-        bp_cmp: done.bp_cmp,
-        image: done.image,
-        bvh_nodes: done.metrics.bvh_nodes,
-        render_ns: done.metrics.render_ns,
-        eff_workers: done.metrics.eff_workers,
+        world: move world.physics_3d.world,
+        waves: world.physics_3d.waves,
+        sim: spec.sim,
+        render: spec.render,
+        effective_substeps: world.physics_3d.last_stats.substeps,
+        wb_ns: sim_ns,
+        contacts_ns: 0u64,
+        active_contacts: world.physics_3d.active_contacts,
+        peak_accel_g: world.physics_3d.peak_accel_g,
+        bp_cmp,
+        image,
+        bvh_nodes,
+        render_ns,
+        eff_workers,
     }
 }
 

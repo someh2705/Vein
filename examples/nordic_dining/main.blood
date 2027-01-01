@@ -8,86 +8,32 @@ pub struct WalkthroughRig {
     pub stream: bool,
 }
 
-/// Cumulative timing metrics (`@derive(Copy, Show, vein_ecs.Resource)`).
-@derive(Copy, Show, vein_ecs.Resource)
-pub struct WalkthroughMetrics {
-    pub cache_ns: u64,
-    pub render_ns: u64,
-}
-
-/// ECS World owning the sunlit architectural dining room and Ichor 2026 SRC resources.
-pub struct DiningWorld {
-    pub scene: ichor.Src3DScene,
-    pub cfg: ichor.Src3DConfig,
-    pub cache: ichor.Src3DRadianceCache,
-    pub gbuf: ichor.Src3DGBuffer,
-    pub output: ichor.Src3DOutput,
-    pub rig: WalkthroughRig,
-    pub metrics: WalkthroughMetrics,
-}
-
 /// Advances the smooth walkthrough camera along the architectural dining room trajectory.
 @derive(vein_ecs.System)
 pub fn walkthrough_camera_system(
-    cfg: ichor.Src3DConfig,
     mut rig: WalkthroughRig,
-    mut scene: ichor.Src3DScene,
+    mut render_3d: ichor.Render3DState,
 ) {
     let t = if rig.total_frames <= 1u64 {
         0.0f32
     } else {
         rig.frame_idx.to_f32() / (rig.total_frames - 1u64).to_f32()
     }
-    scene.camera = if rig.total_frames <= 1u64 {
-        hero_camera(cfg.width, cfg.height)
+    render_3d.scene.camera = if rig.total_frames <= 1u64 {
+        hero_camera(render_3d.cfg.width, render_3d.cfg.height)
     } else {
-        walkthrough_camera(t, cfg.width, cfg.height)
+        walkthrough_camera(t, render_3d.cfg.width, render_3d.cfg.height)
     }
     rig.frame_idx = rig.frame_idx + 1u64
 }
 
-/// Streams raw RGB24 frame bytes to stdout when recording walkthrough video via `ffmpeg`.
-@derive(vein_ecs.System)
-pub fn stream_video_frame_system(
-    rig: WalkthroughRig,
-    output: ichor.Src3DOutput,
-) needs { std.sys.Stdio } {
-    if rig.stream {
-        let _ = try { std.sys.Stdio.write_out_or_broken_pipe(output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
-    }
-}
-
-/// Unified compile-time 3D render graph (`@derive(ichor.RenderPipeline)`) validating all 5 passes.
-@derive(ichor.RenderPipeline)
-pub struct NordicDiningPipeline {
-    world: DiningWorld,
-    passes: (
-        walkthrough_camera_system.System,
-        ichor.ichor_3d_src_build_cache_system.System,
-        ichor.ichor_3d_src_primary_system.System,
-        ichor.ichor_3d_src_shade_system.System,
-        ichor.ichor_3d_src_gt7_resolve_system.System,
-    ),
-}
-
-/// Reusable ECS Plugin grouping the walkthrough camera and 2026 Ichor SRC 3D passes.
-@derive(vein_app.Plugin)
-pub struct NordicDiningPlugin {
-    startup: ichor.ichor_3d_src_build_cache_system.System,
-    update: (
-        walkthrough_camera_system.System,
-        ichor.ichor_3d_src_primary_system.System,
-        ichor.ichor_3d_src_shade_system.System,
-        ichor.ichor_3d_src_gt7_resolve_system.System,
-    ),
-    post_update: stream_video_frame_system.System,
-}
-
-/// Compile-time validated ECS Schedule binding `DiningWorld` to `NordicDiningPlugin`.
-@derive(vein_app.Schedule)
-pub struct NordicDiningSchedule {
-    world: DiningWorld,
-    plugins: NordicDiningPlugin,
+/// Complete Nordic Dining Room game: engine synthesizes `NordicDiningGame.World`,
+/// builds the 3D radiance cache on `startup`, advances the camera in `pre_update`,
+/// and renders every frame in `update`.
+@derive(vein_app.Game)
+pub struct NordicDiningGame {
+    pre_update: walkthrough_camera_system.System,
+    plugins: ichor.Render3DPlugin,
 }
 
 /// Result of running the Nordic Dining Room walkthrough or hero frame.
@@ -99,7 +45,7 @@ pub struct DiningRunResult {
     pub rgb: Vec<u8>,
 }
 
-/// Runs `frames` of the 2026 Split Radiance Cascades walkthrough via `Runner.headless`.
+/// Runs `frames` of the 2026 Split Radiance Cascades walkthrough using `NordicDiningGame`.
 pub fn run_dining_walkthrough(
     width: u32,
     height: u32,
@@ -116,45 +62,33 @@ pub fn run_dining_walkthrough(
         workers,
         ..ichor.Src3DConfig.default_for(width, height)
     }
-    let world = DiningWorld {
-        scene: move scene,
-        cfg,
-        cache: ichor.Src3DRadianceCache.new(),
-        gbuf: ichor.Src3DGBuffer.new(),
-        output: ichor.Src3DOutput.new(),
+    let world = NordicDiningGame.World {
         rig: WalkthroughRig { frame_idx: 0u64, total_frames: frames, stream },
-        metrics: WalkthroughMetrics { cache_ns: 0u64, render_ns: 0u64 },
+        render_3d: ichor.Render3DState.new(move scene, cfg),
     }
 
-    let done = vein_app.Runner.headless(frames, 30u32).run_stages(
-        move world,
-        { mut w => {
-            let t0 = std.sys.Clock.now()
-            ichor.ichor_3d_src_build_cache_system(w.scene, w.cfg, mut w.cache)
-            let t1 = std.sys.Clock.now()
-            if t1 >= t0 { w.metrics.cache_ns = t1 - t0 }
-        } },
-        { mut _w, move _time => {} },
-        { mut w, move _time, move _frame, mut _ctrl => {
-            let t0 = std.sys.Clock.now()
-            walkthrough_camera_system(w.cfg, mut w.rig, mut w.scene)
-            ichor.ichor_3d_src_primary_system(w.scene, w.cfg, mut w.gbuf, mut w.output)
-            ichor.ichor_3d_src_shade_system(w.scene, w.cfg, w.gbuf, w.cache, mut w.output)
-            ichor.ichor_3d_src_gt7_resolve_system(w.cfg, mut w.output)
-            let t1 = std.sys.Clock.now()
-            if t1 >= t0 { w.metrics.render_ns = w.metrics.render_ns + (t1 - t0) }
-        } },
-        { mut w, move _time, move _frame, mut _ctrl =>
-            stream_video_frame_system(w.rig, w.output)
-        },
-    )
+    let c0 = std.sys.Clock.now()
+    world = NordicDiningGame.step_startup(move world)
+    let c1 = std.sys.Clock.now()
+    let cache_ns = if c1 >= c0 { c1 - c0 } else { 0u64 }
+
+    let render_ns = 0u64
+    for _fi in 0u64..frames {
+        let r0 = std.sys.Clock.now()
+        world = NordicDiningGame.step_update(move world)
+        let r1 = std.sys.Clock.now()
+        if r1 >= r0 { render_ns = render_ns + (r1 - r0) }
+        if stream {
+            let _ = try { std.sys.Stdio.write_out_or_broken_pipe(world.render_3d.output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
+        }
+    }
 
     DiningRunResult {
         frames,
-        cache_ns: done.metrics.cache_ns,
-        render_ns: done.metrics.render_ns,
-        workers: done.output.workers_used,
-        rgb: move done.output.rgb,
+        cache_ns,
+        render_ns,
+        workers: world.render_3d.output.workers_used,
+        rgb: move world.render_3d.output.rgb,
     }
 }
 
@@ -164,7 +98,7 @@ pub fn run_dining_walkthrough_range(
     total_frames: u64,
     start_f: u64,
     end_f: u64,
-) needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+) needs { std.tasks.Tasks, std.sys.Stdio } {
     let scene = build_dining_room_scene(width, height)
     let cfg = ichor.Src3DConfig {
         exposure: 1.18f32,
@@ -174,18 +108,15 @@ pub fn run_dining_walkthrough_range(
         workers: 0u32,
         ..ichor.Src3DConfig.default_for(width, height)
     }
-    let cache = ichor.Src3DRadianceCache.new()
-    let gbuf = ichor.Src3DGBuffer.new()
-    let output = ichor.Src3DOutput.new()
-    ichor.ichor_3d_src_build_cache_system(scene, cfg, mut cache)
-    let rig = WalkthroughRig { frame_idx: start_f, total_frames, stream: true }
+    let world = NordicDiningGame.World {
+        rig: WalkthroughRig { frame_idx: start_f, total_frames, stream: true },
+        render_3d: ichor.Render3DState.new(move scene, cfg),
+    }
+    world = NordicDiningGame.step_startup(move world)
     let fi = start_f
     while fi < end_f {
-        walkthrough_camera_system(cfg, mut rig, mut scene)
-        ichor.ichor_3d_src_primary_system(scene, cfg, mut gbuf, mut output)
-        ichor.ichor_3d_src_shade_system(scene, cfg, gbuf, cache, mut output)
-        ichor.ichor_3d_src_gt7_resolve_system(cfg, mut output)
-        stream_video_frame_system(rig, output)
+        world = NordicDiningGame.step_update(move world)
+        let _ = try { std.sys.Stdio.write_out_or_broken_pipe(world.render_3d.output.rgb.view_of())? } catch { std.sys.IoError { .. } => false }
         fi = fi + 1u64
     }
 }
@@ -203,13 +134,11 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
         }
         let video_4k = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_4k_video.flag")? } catch { std.sys.IoError { .. } => false }
         if video_4k {
-            // Stream 180 frames (15.0 s @ 12 FPS) of native 3840x2160 raw RGB24 directly to stdout for ffmpeg
             let _ = run_dining_walkthrough(3840u32, 2160u32, 180u64, true, 0u32)
             return
         }
         let video_mode = try { std.sys.Fs.exists("/tmp/vein_nordic_dining_video.flag")? } catch { std.sys.IoError { .. } => false }
         if video_mode {
-            // Stream 120 frames (4.0 s @ 30 FPS) of 768x432 raw RGB24 directly to stdout for ffmpeg
             let _ = run_dining_walkthrough(768u32, 432u32, 120u64, true, 0u32)
             return
         }

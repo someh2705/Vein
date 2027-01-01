@@ -4,6 +4,21 @@ All notable changes to **Vein** are documented in this file. The project follows
 
 ---
 
+## [5.1.0] — 2027-01-01
+
+### Feature — 2025–2026 Engine-Managed ECS (`@derive(vein_ecs.App)` & `@derive(vein_app.Game)`) + 1-Line Engine Plugins
+- **Engine-Synthesized Memory Layout & Zero-Dispatch Stage Runners (`pkg/vein_ecs/app_derive.blood`, `pkg/vein_app/game_derive.blood`, `pkg/vein_ecs/system.blood`):**
+  - Grounded in **Redmond et al. (2025, Core ECS)** and **Tian Zhao et al. (ACM SAC 2026, The Essence of ECS)**.
+  - `@derive(vein_ecs.System)` now emits zero-copy `{T}.Args` packs and inlined `vein_ecs.SystemExec` dispatch hooks.
+  - `@derive(vein_ecs.App)` and `@derive(vein_app.Game)` automatically synthesize `struct {T}.World` from the deduplicated union of component tables (`T.SoA`) and resources across all plugins and systems, and compile zero-dispatch `step_startup`, `step_fixed`, and `step_update` runners with automatic `needs { std.tasks.Tasks }` inference — eliminating manual `World` structs, manual `Schedule` structs, and manual `Runner` dispatch closures from application code.
+- **1-Line Ichor & Osteon Engine Plugins (`pkg/ichor/bundles.blood`, `pkg/osteon/bundles.blood`):**
+  - Encapsulated all internal multi-pass rendering buffers (`Ichor2DSdfBuffer`, `Ichor2DHrcBuffer`, `Src3DRadianceCache`, `Src3DGBuffer`, `RtHitBuffer`, `RtReservoirBuffer`) and physics solver state (`AvbdJointDualState`, `BuoyancyWorld3D`) behind 1-line plugins: `ichor.Render2DPlugin`, `ichor.Render3DPlugin`, `ichor.PathTrace3DPlugin`, `osteon.Physics2DPlugin`, and `osteon.Physics3DPlugin`.
+- **Zero-Boilerplate Examples & Updated Docs:**
+  - Refactored all 4 showcase apps (`examples/{coin_cascade,nordic_dining,glass_room,ocean_balls}/main.blood`) to `@derive(vein_app.Game)`, removing `CascadeWorld`, `DiningWorld`, `OceanWorld`, `GlassRoomRestirWorld`, `CoinCascadeRenderPipeline`, `NordicDiningPipeline`, `GlassRoomRestirPipeline`, and all manual `*Schedule`/`*Plugin` boilerplate.
+  - Updated code snippets in `README.md`, `docs/AGENDA.md`, and `site/app.js`.
+
+---
+
 ## [5.0.0] — 2027-01-01
 
 ### Breaking & Feature — Unified **Osteon** Physics Engine (2025–2026 Core) + 15-Second 4K Showcases
